@@ -1,0 +1,146 @@
+// A generated declaration checked by tsc against code that uses it as the README shows.
+// tests/generated.browser.test.ts runs the module of the same template.
+
+import { execFile } from "node:child_process";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { promisify } from "node:util";
+import { afterAll, beforeAll, describe, expect, test } from "vitest";
+import { generateTypeDeclarationBlock } from "../src/codegen.ts";
+import { parseAstroBindings } from "../src/parser.ts";
+
+const here = path.dirname(fileURLToPath(import.meta.url));
+
+const parsed = parseAstroBindings(
+	await readFile(
+		path.join(here, "fixtures/components/OrderForm.astro"),
+		"utf8",
+	),
+).bindings;
+
+/** Tags lib.dom maps in each of its tag name maps, and tags it does not. */
+const TAGS = `<div>
+	<a id="link"></a>
+	<article id="article"></article>
+	<marquee id="ticker"></marquee>
+	<svg id="icon"><linearGradient id="gradient" /><a id="svg-link" /></svg>
+	<math id="formula"><mi id="symbol">x</mi></math>
+	<my-el id="custom"></my-el>
+	<other-el id="undeclared"></other-el>
+</div>`;
+describe("the generated declaration", () => {
+	let dir: string;
+
+	beforeAll(async () => {
+		dir = await mkdtemp(path.join(tmpdir(), "starbind-types-"));
+	});
+
+	afterAll(async () => {
+		await rm(dir, { recursive: true, force: true });
+	});
+
+	test("types a controller and rejects what the template does not say", async () => {
+		await writeFile(
+			path.join(dir, "types.d.ts"),
+			generateTypeDeclarationBlock(
+				"components/OrderForm",
+				"src/components/OrderForm.astro",
+				parsed,
+			) +
+				"\n" +
+				generateTypeDeclarationBlock(
+					"components/Tags",
+					"src/components/Tags.astro",
+					parseAstroBindings(TAGS).bindings,
+				) +
+				"\n" +
+				generateTypeDeclarationBlock(
+					"pages/[slug]",
+					"src/pages/[slug].astro",
+					parseAstroBindings(`<article><h1 id="title"></h1></article>`)
+						.bindings,
+				),
+		);
+		await writeFile(
+			path.join(dir, "tags.ts"),
+			`import type { Refs } from "starbind:components/Tags";
+import type { Refs as SlugRefs } from "starbind:pages/[slug]";
+
+declare global {
+	interface MyEl extends HTMLElement {
+		greet(): void;
+	}
+	interface HTMLElementTagNameMap {
+		"my-el": MyEl;
+	}
+}
+
+type Equal<A, B> = (<T>() => T extends A ? 1 : 2) extends <T>() => T extends B ? 1 : 2 ? true : false;
+type Is<A, B> = Equal<A, B> extends true ? true : never;
+
+export const checks: true[] = [
+	true satisfies Is<Refs["link"], HTMLAnchorElement>,
+	true satisfies Is<Refs["article"], HTMLElement>,
+	true satisfies Is<Refs["ticker"], HTMLMarqueeElement>,
+	true satisfies Is<Refs["icon"], SVGSVGElement>,
+	true satisfies Is<Refs["gradient"], SVGLinearGradientElement>,
+	true satisfies Is<Refs["svgLink"], SVGAElement>,
+	true satisfies Is<SlugRefs["title"], HTMLHeadingElement>,
+	true satisfies Is<Refs["formula"], MathMLElement>,
+	true satisfies Is<Refs["symbol"], MathMLElement>,
+	true satisfies Is<Refs["custom"], MyEl>,
+	true satisfies Is<Refs["undeclared"], HTMLElement>,
+];
+`,
+		);
+		await writeFile(
+			path.join(dir, "use.ts"),
+			`import { bind, type Refs } from "starbind:components/OrderForm";
+
+export class Controller {
+	constructor(readonly ui: Refs) {
+		const plan: string = ui.planType.value;
+		ui.selectedCount.value = plan;
+		for (const card of ui.photoCards.children) card.remove(); // HTMLDivElement
+		if (ui.promoBanner) ui.promoBanner.hidden = true;
+		// @ts-expect-error A conditional element may be absent.
+		ui.promoBanner.hidden = true;
+		// @ts-expect-error The template binds no such element.
+		ui.missing;
+		// @ts-expect-error A required element is readonly.
+		ui.planType = ui.planType;
+		// @ts-expect-error A <select> has no "checked".
+		ui.planType.checked;
+	}
+}
+
+new Controller(bind(document));
+`,
+		);
+		await writeFile(
+			path.join(dir, "tsconfig.json"),
+			JSON.stringify({
+				compilerOptions: {
+					module: "preserve",
+					target: "es2022",
+					lib: ["es2022", "dom", "dom.iterable"],
+					types: [],
+					noEmit: true,
+					strict: true,
+					noUncheckedIndexedAccess: true,
+					exactOptionalPropertyTypes: true,
+					verbatimModuleSyntax: true,
+				},
+				include: ["types.d.ts", "use.ts", "tags.ts"],
+			}),
+		);
+		const tsc = path.join(here, "../node_modules/.bin/tsc");
+		const result = await promisify(execFile)(tsc, ["-p", dir]).then(
+			() => "",
+			(err: { stdout: string }) => err.stdout,
+		);
+		expect(result).toBe("");
+	});
+});

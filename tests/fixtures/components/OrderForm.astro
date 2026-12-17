@@ -1,0 +1,9 @@
+---
+const { showPromo, photos } = Astro.props;
+---
+<form>
+	{showPromo && <div id="promo-banner">promo</div>}
+	<select id="plan-type"><option value="a">a</option></select>
+	<div id="photo-cards">{photos.map((p) => <button type="button">{p}</button>)}</div>
+	<output id="selected-count">0</output>
+</form>
