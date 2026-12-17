@@ -83,7 +83,7 @@ A script works with its own component's elements. Looking into a parent's or a c
 - **Required vs. nullable.** An element is required when the template always renders it — in the markup, or in every branch of a ternary (`{a ? <input id="x" /> : <textarea id="x" />}`). It is nullable anywhere it may be absent (`{a && …}`, a component's children or props, a `<slot>`'s fallback). Conditional getters are live: elements rendered after `bind` are found, and removed ones are not kept.
 - **Repeated elements.** An `id` rendered many times (such as inside `.map`) is still one reference, and `bind` finds the first. To reach repeated items, put the `id` on the element that holds them (`ui.photoCards.children`).
 
-For the full rules — static `id` forms, character references, inert elements, Astro directives (`set:html`, `set:text`, `is:raw`), and SVG / MathML namespaces — see [docs/specification.md](https://github.com/koji-1009/starbind/blob/main/docs/specification.md).
+For the full rules — static `id` forms, character references, inert elements, `<script>` and `<style>`, Astro directives (`set:html`, `set:text`, `is:raw`), and SVG / MathML namespaces — see [docs/specification.md](https://github.com/koji-1009/starbind/blob/main/docs/specification.md).
 
 ## `bind`
 

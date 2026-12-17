@@ -103,14 +103,20 @@ describe("generateTypeDeclarationBlock", () => {
 	});
 
 	test("an id cannot end its doc comment", () => {
-		const block = generateTypeDeclarationBlock(
-			"Plain",
-			"src/Plain.astro",
-			bindingsOf(`<p id="a*/b"></p>`),
-		);
-		expect(block).toContain(
-			'/** Bound to <p> `id="a*\\/b"` (eager required) in `src/Plain.astro` */',
-		);
+		expect(
+			generateTypeDeclarationBlock(
+				"Plain",
+				"src/Plain.astro",
+				bindingsOf(`<p id="a*/b"></p>`),
+			),
+		).toBe(`declare module "starbind:Plain" {
+	export interface Refs {
+		/** Bound to <p> \`id="a*\\/b"\` (eager required) in \`src/Plain.astro\` */
+		readonly "aB": ${dom("p")};
+	}
+
+	export function bind(root: ParentNode): Refs;
+}`);
 	});
 
 	test("a template that binds nothing declares empty refs", () => {

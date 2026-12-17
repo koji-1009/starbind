@@ -38,7 +38,7 @@ export function resolveDomType(tagName: string, namespace: Namespace): string {
  */
 export function toCamelCaseIdentifier(raw: string): string {
 	const camel = raw
-		.split(/[^\p{ID_Continue}]+|_+/u)
+		.split(/[^\p{ID_Continue}]|_/u)
 		.filter((word) => word !== "")
 		.map((word, i) =>
 			i === 0 ? word : word.charAt(0).toUpperCase() + word.slice(1),

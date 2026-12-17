@@ -6,9 +6,14 @@ const renderedAt = new Date().toISOString();
 	<output id="bound-at" data-rendered-at={renderedAt}>not bound</output>
 </p>
 
+<!-- Rendered as written, so bound; Astro processes the <style>, so it is not. -->
+<script type="application/json" id="clock-options" set:html={JSON.stringify({ label: "bound" })}></script>
+<style id="clock-style">output { font-family: monospace; }</style>
+
 <script>
 	import { bind } from "starbind:components/ServerClock";
 
 	const ui = bind(document);
-	ui.boundAt.value = `bound (rendered at ${ui.boundAt.dataset.renderedAt})`;
+	const { label } = JSON.parse(ui.clockOptions.text) as { label: string }; // HTMLScriptElement
+	ui.boundAt.value = `${label} (rendered at ${ui.boundAt.dataset.renderedAt})`;
 </script>

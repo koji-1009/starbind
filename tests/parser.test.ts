@@ -60,15 +60,30 @@ const { show, items } = Astro.props;
 		]);
 	});
 
-	test("ignores the frontmatter, scripts, styles and spread attributes", () => {
+	test("ignores the frontmatter, the content of scripts and styles, the styles Astro processes, and spread attributes", () => {
 		const parsed = parseAstroBindings(`---
 const html = '<p id="in-frontmatter"></p>';
 ---
 <div {...Astro.props}></div>
 <script>document.body.id = "x"; const s = '<p id="in-script">';</script>
-<style>#in-style { color: red; }</style>`);
+<style id="processed">#in-style { color: red; }</style>
+<style is:global id="global">p { color: red; }</style>`);
 		expect(parsed.bindings).toEqual([]);
 		expect(parsed.diagnostics).toEqual([]);
+	});
+
+	test("a <script> with an attribute other than src, and a <style is:inline>, are rendered as written: their ids are bound", () => {
+		const parsed = parseAstroBindings(
+			`<script id="data" type="application/json">[1]</script><script is:inline id="inline">const s = '<p id="in-script">';</script><style is:inline id="inline-style"></style>`,
+		);
+		expect(parsed.diagnostics).toEqual([]);
+		expect(
+			parsed.bindings.map((b) => [b.propName, b.domTypes, b.isNullable]),
+		).toEqual([
+			["data", [dom("script")], false],
+			["inline", [dom("script")], false],
+			["inlineStyle", [dom("style")], false],
+		]);
 	});
 
 	test("an id that is not a static string, or is not on an element of this template, is not bound", () => {
@@ -140,12 +155,12 @@ const html = '<p id="in-frontmatter"></p>';
 
 	test("an id is named as the browser reads it: Astro escapes an expression's string", () => {
 		const parsed = parseAstroBindings(
-			`<p id='c\r\nd'></p><p id={"e&amp;f\\rg\\0"}></p><p id="h\fi"></p><p id={"a&b"}></p>`,
+			`<p id='c\r\nd\re'></p><p id={"e&amp;f\\rg\\0"}></p><p id="h\fi"></p><p id={"a&b"}></p>`,
 		);
 		expect(parsed.diagnostics).toEqual([]);
 		expect(parsed.bindings.map((b) => [b.propName, b.id])).toEqual([
 			// A CR is read as LF, and NUL as U+FFFD.
-			["cD", "c\nd"],
+			["cDE", "c\nd\ne"],
 			["eAmpFG", "e&amp;f\ng\uFFFD"],
 			["hI", "h\fi"],
 			["aB", "a&b"],
@@ -286,6 +301,7 @@ const html = '<p id="in-frontmatter"></p>';
 	{a ? <p id="only-one" /> : null}
 	{a ? <p id="in-call" /> : (b ?? <p id="in-call" />)}
 	{a ? <><p id="nested" /></> : <div><p id="nested" /></div>}
+	{f(<p id="in-test" />) ? <i /> : null}
 </div>`);
 			expect(parsed.diagnostics).toEqual([]);
 			expect(
@@ -296,6 +312,8 @@ const html = '<p id="in-frontmatter"></p>';
 				["onlyOne", ["p"], true],
 				["inCall", ["p"], true],
 				["nested", ["p"], false],
+				// The test of a ternary is not rendered: a call in it may render the element.
+				["inTest", ["p"], true],
 			]);
 		});
 
@@ -350,8 +368,8 @@ const html = '<p id="in-frontmatter"></p>';
 		test("the content of an HTML integration point in SVG or MathML is HTML", () => {
 			const parsed = parseAstroBindings(`<div>
 	<svg>
-		<desc><span id="in-desc"></span></desc>
-		<title><span id="in-title"></span></title>
+		<desc><a id="in-desc"></a></desc>
+		<title><a id="in-title"></a></title>
 	</svg>
 	<math>
 		<mi><a id="in-mi"></a></mi>
@@ -363,11 +381,12 @@ const html = '<p id="in-frontmatter"></p>';
 		<annotation-xml encoding="Application/XHTML+XML"><b id="in-xhtml-annotation"></b></annotation-xml>
 		<annotation-xml><mi id="in-annotation"></mi></annotation-xml>
 		<annotation-xml encoding={e}><mi id="in-unknown-annotation"></mi></annotation-xml>
+		<annotation-xml><svg id="svg-in-annotation"></svg></annotation-xml>
 	</math>
 </div>`);
 			expect(parsed.bindings.map((b) => [b.propName, b.domTypes[0]])).toEqual([
-				["inDesc", dom("span")],
-				["inTitle", dom("span")],
+				["inDesc", dom("a")],
+				["inTitle", dom("a")],
 				["inMi", dom("a")],
 				["inMo", dom("b")],
 				["inMn", dom("b")],
@@ -377,6 +396,7 @@ const html = '<p id="in-frontmatter"></p>';
 				["inXhtmlAnnotation", dom("b")],
 				["inAnnotation", dom("mi", "mathml")],
 				["inUnknownAnnotation", dom("mi", "mathml")],
+				["svgInAnnotation", dom("svg", "svg")],
 			]);
 		});
 
@@ -384,7 +404,9 @@ const html = '<p id="in-frontmatter"></p>';
 			const parsed = parseAstroBindings(`<div>
 	<svg><g><span id="breaks"></span></g><circle id="after"></circle></svg>
 	<svg><circle id="before"></circle><font color="red" id="font-breaks"></font></svg>
-	<svg><font id="font-stays"></font></svg>
+	<svg><font face="serif" id="face-breaks"></font></svg>
+	<svg><font size="2" id="size-breaks"></font></svg>
+	<svg><font id="font-stays"></font><g color="red" id="colored-stays"></g></svg>
 	<math><mi><span id="in-mi"></span></mi><mn id="mn"></mn></math>
 </div>`);
 			expect(parsed.bindings.map((b) => [b.propName, b.domTypes[0]])).toEqual([
@@ -392,19 +414,23 @@ const html = '<p id="in-frontmatter"></p>';
 				["after", dom("circle")],
 				["before", dom("circle", "svg")],
 				["fontBreaks", dom("font")],
+				["faceBreaks", dom("font")],
+				["sizeBreaks", dom("font")],
 				["fontStays", dom("font", "svg")],
+				["coloredStays", dom("g", "svg")],
 				["inMi", dom("span")],
 				["mn", dom("mn", "mathml")],
 			]);
 		});
 
-		test("only HTML elements hold their content as text: in SVG, <textarea> and <title> are elements", () => {
+		test("only HTML elements hold their content as text or out of the document: in SVG, <textarea>, <title> and <template> are elements", () => {
 			const parsed = parseAstroBindings(
-				`<svg><textarea><g id="in-textarea"></g></textarea><title><g id="in-title"></g></title></svg>`,
+				`<svg><textarea><g id="in-textarea"></g></textarea><title><g id="in-title"></g></title><template><g id="in-template"></g></template></svg>`,
 			);
 			expect(parsed.bindings.map((b) => b.propName)).toEqual([
 				"inTextarea",
 				"inTitle",
+				"inTemplate",
 			]);
 		});
 
@@ -414,12 +440,18 @@ const html = '<p id="in-frontmatter"></p>';
 	<svg><foreignObject><svg><p></p></svg></foreignObject><circle id="closed-by-inner-end"></circle></svg>
 	<math><annotation-xml><svg><p></p></svg></annotation-xml><mi id="in-annotation"></mi></math>
 	<math><mi><svg><p></p></svg></mi><mi id="stays"></mi></math>
-</div>`);
+	<math><annotation-xml encoding="text/html"><svg><p></p></svg></annotation-xml><mi id="after-html-annotation"></mi></math>
+	<svg><foreignObject><img /></foreignObject><circle id="after-void"></circle></svg>
+</div>
+<svg></svg><circle id="after-top-level-svg"></circle>`);
 			expect(parsed.bindings.map((b) => [b.propName, b.domTypes])).toEqual([
 				["nested", [dom("circle")]],
 				["closedByInnerEnd", [dom("circle")]],
 				["inAnnotation", [dom("mi")]],
 				["stays", [dom("mi", "mathml")]],
+				["afterHtmlAnnotation", [dom("mi", "mathml")]],
+				["afterVoid", [dom("circle", "svg")]],
+				["afterTopLevelSvg", [dom("circle")]],
 			]);
 		});
 
@@ -428,22 +460,25 @@ const html = '<p id="in-frontmatter"></p>';
 	<math><mi><mglyph id="glyph"></mglyph></mi><mtext><malignmark id="mark"></malignmark></mtext></math>
 	<svg><math id="math-in-svg"></math></svg>
 	<math><svg id="svg-in-math"></svg></math>
+	<math><mrow><svg id="svg-in-mrow"></svg></mrow></math>
 </div>`);
 			expect(parsed.bindings.map((b) => [b.propName, b.domTypes])).toEqual([
 				["glyph", [dom("mglyph", "mathml")]],
 				["mark", [dom("malignmark", "mathml")]],
 				["mathInSvg", [dom("math", "svg")]],
 				["svgInMath", [dom("svg", "mathml")]],
+				["svgInMrow", [dom("svg", "mathml")]],
 			]);
 		});
 
-		test("SVG tag names get the case the browser gives them, <foreignObject> included", () => {
+		test("SVG tag names get the case the browser gives them, <foreignObject> included; MathML tag names keep theirs", () => {
 			const parsed = parseAstroBindings(
-				`<svg><foreignobject><a id="html-link"></a></foreignobject><clippath id="clip"></clippath></svg>`,
+				`<svg><foreignobject><a id="html-link"></a></foreignobject><clippath id="clip"></clippath></svg><math><clippath id="math-clip"></clippath></math>`,
 			);
 			expect(parsed.bindings.map((b) => [b.propName, b.domTypes])).toEqual([
 				["htmlLink", [dom("a")]],
 				["clip", [dom("clipPath", "svg")]],
+				["mathClip", [dom("clippath", "mathml")]],
 			]);
 		});
 
@@ -474,14 +509,15 @@ const html = '<p id="in-frontmatter"></p>';
 	<svg><circle id=raw-circle /><p id='raw-out'></p></svg>
 	<textarea><b id="in-text"></b></textarea>
 	<template><b id="in-template"></b></template>
-	<b id="raw-b" ID="ignored"></b><b id></b>
+	<template><svg><p id="breaks-out"></p></svg><b id="after-breakout"></b></template>
+	<b id="raw-b" ID="ignored"></b><b id></b><b class="c" id="after-class"></b><b id=it's></b>
 	<p id="--"></p>
-	<script id="raw-script">var a = "<b id='in-script'>";</script><style id=raw-style></style>
+	<script id="raw-script">var a = "<b id='in-script'>";</script><style id=raw-style><b id='in-style'></b></style>
 </div>`);
 			expect(parsed.diagnostics).toEqual([
 				{
 					message: '`id="--"` on <p> has no letter or digit to name it by.',
-					line: 8,
+					line: 9,
 				},
 			]);
 			expect(
@@ -498,6 +534,8 @@ const html = '<p id="in-frontmatter"></p>';
 				["rawCircle", ["circle"], [dom("circle", "svg")], false],
 				["rawOut", ["p"], [dom("p")], false],
 				["rawB", ["b"], [dom("b")], false],
+				["afterClass", ["b"], [dom("b")], false],
+				["itS", ["b"], [dom("b")], false],
 				["rawScript", ["script"], [dom("script")], false],
 				["rawStyle", ["style"], [dom("style")], false],
 			]);
@@ -509,6 +547,46 @@ const html = '<p id="in-frontmatter"></p>';
 			);
 			expect(parsed.bindings.map((b) => [b.propName, b.domTypes])).toEqual([
 				["after", [dom("circle")]],
+			]);
+		});
+
+		test("void elements, and SVG and MathML elements written self-closing, close as they open", () => {
+			const parsed = parseAstroBindings(
+				`<div is:raw><svg><foreignObject><img></foreignObject><circle id="after-void"></circle></svg><svg/><circle id="after-svg"></circle><svg><foreignObject/><circle id="after-foreign-object"></circle></svg></div>`,
+			);
+			expect(parsed.bindings.map((b) => [b.propName, b.domTypes])).toEqual([
+				["afterVoid", [dom("circle", "svg")]],
+				["afterSvg", [dom("circle")]],
+				["afterForeignObject", [dom("circle", "svg")]],
+			]);
+		});
+
+		test("an end tag with no HTML element of its name open after the nearest HTML element is ignored", () => {
+			const parsed = parseAstroBindings(
+				`<div is:raw><svg><g><foreignObject><p></g><a id="after-g"></a></p></foreignObject></g></svg><svg><a><foreignObject><p></a><circle id="after-a"></circle></p></foreignObject></a></svg></div>`,
+			);
+			expect(parsed.bindings.map((b) => [b.propName, b.domTypes])).toEqual([
+				["afterG", [dom("a")]],
+				["afterA", [dom("circle")]],
+			]);
+		});
+
+		test("a CDATA section is skipped in SVG and MathML; in HTML, `<![CDATA[` starts a comment up to `>`", () => {
+			const parsed = parseAstroBindings(
+				`<div is:raw><p><svg><![CDATA[a>b<i id="in-cdata"></i>]]></svg></p><![CDATA[a>b<i id="after-comment"></i>]]></div>`,
+			);
+			expect(parsed.bindings.map((b) => b.propName)).toEqual(["afterComment"]);
+		});
+
+		test("ids in markup read in more than one way are in the order of the template", () => {
+			const parsed = parseAstroBindings(
+				`<svg>{c ? <p></p> : <g></g>}<g is:raw><textarea><b id="in-textarea"></b></textarea><b id="after-textarea"></b></g></svg>`,
+			);
+			expect(
+				parsed.bindings.map((b) => [b.propName, b.domTypes, b.isNullable]),
+			).toEqual([
+				["inTextarea", [dom("b")], true],
+				["afterTextarea", [dom("b")], false],
 			]);
 		});
 

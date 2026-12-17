@@ -21,7 +21,9 @@ Not bound:
 - A component's `id` prop (`<Card id="x" />`), or an `id` on `<slot>` (`<slot is:inline>` is an element and is bound).
 - Anything inside `<template>`, `<noscript>`, `<textarea>`, `<title>`, `<iframe>`, `<xmp>`, `<noembed>`, `<noframes>`, or `<plaintext>` (as HTML elements, not inside SVG or MathML), whose content the browser does not make elements.
 - Anything inside an element, a component, or `<Fragment>` with `set:html` or `set:text`, which Astro renders in place of the children (a `<slot>` renders its own children either way).
-- `<script>` and `<style>`, which Astro processes itself, and the frontmatter (except inside `is:raw`, below).
+- A `<style>` without `is:inline`, which Astro processes itself; the content of a `<script>` or `<style>`; and the frontmatter (except inside `is:raw`, below).
+
+A `<script>` with an `id` is rendered as written (Astro processes only a `<script>` with no attribute but `src`), and so is a `<style is:inline>`: their `id`s are bound.
 
 ### `is:raw`
 

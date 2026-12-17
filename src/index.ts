@@ -20,13 +20,14 @@ function toPosixPath(p: string): string {
 }
 
 export default function starbind(): AstroIntegration {
-	let srcDir = "";
-	let rootDir = "";
+	// Set by astro:config:setup, which Astro runs first.
+	let srcDir: string;
+	let rootDir: string;
 	/** Set by astro:config:done, which Astro runs before it starts the dev server. */
-	let typesPath = "";
+	let typesPath: string;
 	let typesTimestamp = -1;
 	/** `astro dev`: an error in the types fails no start; loading the module shows it. */
-	let dev = false;
+	let dev: boolean;
 
 	const relFromRoot = (absFile: string) =>
 		toPosixPath(path.relative(rootDir, absFile));
