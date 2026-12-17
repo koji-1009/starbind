@@ -1,6 +1,6 @@
 # AGENTS.md
 
-How to change starbind without breaking `README.md`, which is the user-facing contract.
+How to change starbind without breaking `README.md`, which is the user-facing contract, and `docs/specification.md`, which holds its exact template rules.
 
 ## Scope
 
@@ -65,7 +65,7 @@ pnpm build    # dist/
 3. **Types follow the template**, as closely as TypeScript allows: an element is required only where the template always renders it.
 4. **One component's template.** A diagnostic exists only where a file's types would otherwise not match what its template renders. How components combine on a page is not modelled.
 5. **100% coverage with behaviour tests.** Remove a branch no input reaches instead of testing it artificially.
-6. **The README is the contract.** A user-observable change (generated code, types, diagnostics) updates `README.md` in the same change.
+6. **The README is the contract.** A user-observable change (generated code, types, diagnostics) updates `README.md`, and `docs/specification.md` where it changes how a template is read, typed or looked up, in the same change.
 7. **Biome** formats and lints (`pnpm format`); a `biome-ignore` needs a reason that holds.
 8. **Generated modules are tested in a browser.** A test of what runs in an app's page is named `*.browser.test.ts` and runs in Chromium through Playwright (`vitest.config.ts`); every other test runs in Node. `tests/astro.test.ts` runs in Node, because it starts Astro, and opens the fixture's page in Chromium itself.
 
