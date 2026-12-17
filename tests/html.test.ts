@@ -33,12 +33,16 @@ describe("nextTag", () => {
 
 	test("skips doctypes and other markup declarations up to `>`, and CDATA sections where they exist", () => {
 		expect(tags("<!doctype html><![CDATA[a>b<p>]]>")).toEqual(["p"]);
+		expect(tags("<!x <i>><b>")).toEqual(["b"]);
 		expect(tags("<![CDATA[a>b<p>]]><i>", true)).toEqual(["i"]);
+		expect(tags("a]]><![CDATA[<p>]]><i>", true)).toEqual(["i"]);
+		expect(tags("<!x><i>", true)).toEqual(["i"]);
 		expect(tags("<![CDATA[<p>", true)).toEqual([]);
 	});
 
-	test("`<` before anything but a letter is text, `</` starts a comment up to `>`, and `</>` is dropped", () => {
+	test("`<` before anything but a letter is text, `</` and `<?` start a comment up to `>`, and `</>` is dropped", () => {
 		expect(tags("<?x><i></><b></ x><u>a<3<s></")).toEqual(["i", "b", "u", "s"]);
+		expect(tags("<?x <i>><b></ <u>><s>")).toEqual(["b", "s"]);
 		expect(tags("</ x")).toEqual([]);
 	});
 
@@ -66,6 +70,24 @@ describe("nextTag", () => {
 		expect(nextTag("<a h= b>", 0, false)?.attrs).toEqual([
 			{ name: "h", text: "b", start: 6 },
 		]);
+		// A quoted value ends at its quote, spaces included.
+		expect(nextTag(`<a b='c d' e="f g">`, 0, false)?.attrs).toEqual([
+			{ name: "b", text: "'c d'", start: 5 },
+			{ name: "e", text: '"f g"', start: 13 },
+		]);
+	});
+
+	test("space, LF, tab, FF and CR separate a tag's name and attributes", () => {
+		expect(nextTag("<a\fb\rc\td\ne f>", 0, false)).toMatchObject({
+			name: "a",
+			attrs: [
+				{ name: "b", text: null, start: 3 },
+				{ name: "c", text: null, start: 5 },
+				{ name: "d", text: null, start: 7 },
+				{ name: "e", text: null, start: 9 },
+				{ name: "f", text: null, start: 11 },
+			],
+		});
 	});
 
 	test("a tag is self-closing when `/` is right before `>`", () => {
@@ -77,6 +99,7 @@ describe("nextTag", () => {
 		expect(tags("<a")).toEqual([]);
 		expect(tags("<a b")).toEqual([]);
 		expect(tags(`<a b="c>`)).toEqual([]);
+		expect(tags("<a b=c")).toEqual([]);
 	});
 });
 
