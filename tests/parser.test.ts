@@ -60,15 +60,30 @@ const { show, items } = Astro.props;
 		]);
 	});
 
-	test("ignores the frontmatter, scripts, styles and spread attributes", () => {
+	test("ignores the frontmatter, the content of scripts and styles, the styles Astro processes, and spread attributes", () => {
 		const parsed = parseAstroBindings(`---
 const html = '<p id="in-frontmatter"></p>';
 ---
 <div {...Astro.props}></div>
 <script>document.body.id = "x"; const s = '<p id="in-script">';</script>
-<style>#in-style { color: red; }</style>`);
+<style id="processed">#in-style { color: red; }</style>
+<style is:global id="global">p { color: red; }</style>`);
 		expect(parsed.bindings).toEqual([]);
 		expect(parsed.diagnostics).toEqual([]);
+	});
+
+	test("a <script> with an attribute other than src, and a <style is:inline>, are rendered as written: their ids are bound", () => {
+		const parsed = parseAstroBindings(
+			`<script id="data" type="application/json">[1]</script><script is:inline id="inline">const s = '<p id="in-script">';</script><style is:inline id="inline-style"></style>`,
+		);
+		expect(parsed.diagnostics).toEqual([]);
+		expect(
+			parsed.bindings.map((b) => [b.propName, b.domTypes, b.isNullable]),
+		).toEqual([
+			["data", [dom("script")], false],
+			["inline", [dom("script")], false],
+			["inlineStyle", [dom("style")], false],
+		]);
 	});
 
 	test("an id that is not a static string, or is not on an element of this template, is not bound", () => {

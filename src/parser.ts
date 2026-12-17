@@ -252,12 +252,13 @@ export function parseAstroBindings(source: string): ParsedAstroBindings {
 	function visitElement(node: AstNode, ctx: Context, states: States): States {
 		const opening = node.openingElement as AstNode;
 		const tagName = getJsxName(opening.name as AstNode);
-		// Astro processes <script> and <style> itself.
-		if (tagName === "script" || tagName === "style") return states;
 		const allAttrs = opening.attributes as AstNode[];
 		// A JSXSpreadAttribute (`{...props}`) names nothing to bind.
 		const attrs = allAttrs.filter((a) => a.type === "JSXAttribute");
 		const names = attrs.map((a) => getJsxName(a.name as AstNode));
+		// Astro processes a <style> itself, unless it is:inline. A <script> it processes has
+		// no attribute but `src`, so no id: one with an id is rendered as written.
+		if (tagName === "style" && !names.includes("is:inline")) return states;
 		const closing = node.closingElement as AstNode | null;
 		const visitChildren = (c: Context, s: States) =>
 			!names.includes("is:raw")
