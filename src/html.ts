@@ -1,0 +1,297 @@
+// How the browser's HTML parser reads markup: the tags of a text, and the element each
+// start tag makes, in the namespace the open elements give it.
+
+import type { Namespace } from "./dom-types.ts";
+
+/** An element the parser has open. */
+export interface OpenElement {
+	/** The tag name the element has: `div`, `foreignObject`. */
+	tag: string;
+	ns: Namespace;
+	/**
+	 * How a start tag in it is parsed, for SVG and MathML elements that take HTML:
+	 * `html`, as HTML (`<foreignObject>`); `text`, as HTML but `<mglyph>` and `<malignmark>`
+	 * (`<mi>`); `annotation`, as MathML but `<svg>` (`<annotation-xml>`).
+	 */
+	takes: "html" | "text" | "annotation" | null;
+}
+
+/** The open elements, outermost first. Below them is the HTML element the template is in. */
+export type OpenElements = readonly OpenElement[];
+
+/** What a start tag makes: the element's tag name and namespace, and the open elements after it. */
+export interface Placed {
+	tag: string;
+	ns: Namespace;
+	open: OpenElements;
+}
+
+/** SVG tag names the parser gives their case, by their lower case. */
+const SVG_TAG_NAMES = new Map(
+	"altGlyph altGlyphDef altGlyphItem animateColor animateMotion animateTransform clipPath feBlend feColorMatrix feComponentTransfer feComposite feConvolveMatrix feDiffuseLighting feDisplacementMap feDistantLight feDropShadow feFlood feFuncA feFuncB feFuncG feFuncR feGaussianBlur feImage feMerge feMergeNode feMorphology feOffset fePointLight feSpecularLighting feSpotLight feTile feTurbulence foreignObject glyphRef linearGradient radialGradient textPath"
+		.split(" ")
+		.map((tag) => [tag.toLowerCase(), tag]),
+);
+
+/** HTML tags that end SVG and MathML (`<font>` with these attributes). */
+const BREAKOUT_TAGS = new Set(
+	"b big blockquote body br center code dd div dl dt em embed h1 h2 h3 h4 h5 h6 head hr i img li listing menu meta nobr ol p pre ruby s small span strong strike sub sup table tt u ul var".split(
+		" ",
+	),
+);
+const FONT_BREAKOUT_ATTRS = ["color", "face", "size"];
+
+/** HTML elements the parser closes as it makes them. */
+const VOID_ELEMENTS = new Set(
+	"area base basefont bgsound br col embed frame hr img input keygen link meta param source track wbr".split(
+		" ",
+	),
+);
+
+/** HTML elements whose content is text: up to their end tag, or to the end for `<plaintext>`. */
+const TEXT_CONTENT = new Set([
+	"script",
+	"style",
+	"textarea",
+	"title",
+	"iframe",
+	"xmp",
+	"noembed",
+	"noframes",
+	"noscript",
+	"plaintext",
+]);
+
+/** Whether the element's content is text. */
+export function holdsText(element: Placed): boolean {
+	return element.ns === "html" && TEXT_CONTENT.has(element.tag);
+}
+
+/** Whether the element is a `<template>`, whose content is not in the document. */
+export function isTemplate(element: Placed | OpenElement): boolean {
+	return element.ns === "html" && element.tag === "template";
+}
+
+function takes(
+	tag: string,
+	ns: Namespace,
+	attrs: ReadonlyMap<string, string | null>,
+): OpenElement["takes"] {
+	if (ns === "svg")
+		return tag === "foreignObject" || tag === "desc" || tag === "title"
+			? "html"
+			: null;
+	if (["mi", "mo", "mn", "ms", "mtext"].includes(tag)) return "text";
+	if (tag !== "annotation-xml") return null;
+	const encoding = attrs.get("encoding")?.toLowerCase();
+	return encoding === "text/html" || encoding === "application/xhtml+xml"
+		? "html"
+		: "annotation";
+}
+
+/** Whether a start tag in this element is parsed as HTML. */
+function takesHtml(element: OpenElement | undefined, tag: string): boolean {
+	if (element === undefined || element.ns === "html") return true;
+	switch (element.takes) {
+		case "html":
+			return true;
+		case "text":
+			return tag !== "mglyph" && tag !== "malignmark";
+		case "annotation":
+			return tag === "svg";
+		default:
+			return false;
+	}
+}
+
+/**
+ * The element a start tag makes. `tag` is in lower case, and `attrs` maps the names of its
+ * attributes, in lower case, to their values as written (null when set at run time).
+ */
+export function start(
+	open: OpenElements,
+	tag: string,
+	attrs: ReadonlyMap<string, string | null>,
+	selfClosing: boolean,
+): Placed {
+	let rest = open;
+	const current = open.at(-1);
+	if (!takesHtml(current, tag)) {
+		const { ns } = current as OpenElement;
+		if (
+			!BREAKOUT_TAGS.has(tag) &&
+			!(tag === "font" && FONT_BREAKOUT_ATTRS.some((a) => attrs.has(a)))
+		) {
+			const name = ns === "svg" ? (SVG_TAG_NAMES.get(tag) ?? tag) : tag;
+			const element = { tag: name, ns, takes: takes(name, ns, attrs) };
+			return { tag: name, ns, open: selfClosing ? open : [...open, element] };
+		}
+		// An HTML tag closes SVG and MathML elements up to one whose content is HTML.
+		const kept = open.findLastIndex(
+			(e) => e.ns === "html" || e.takes === "html" || e.takes === "text",
+		);
+		rest = open.slice(0, kept + 1);
+	}
+	const ns: Namespace =
+		tag === "svg" ? "svg" : tag === "math" ? "mathml" : "html";
+	const closed = ns === "html" ? VOID_ELEMENTS.has(tag) : selfClosing;
+	const element = { tag, ns, takes: null };
+	return { tag, ns, open: closed ? rest : [...rest, element] };
+}
+
+/**
+ * The open elements after an end tag, `tag` in lower case. Among SVG and MathML elements it
+ * closes the nearest of that name; in HTML, the nearest HTML element of that name, as in
+ * markup whose end tags match its start tags.
+ */
+export function end(open: OpenElements, tag: string): OpenElements {
+	for (let i = open.length - 1; i >= 0; i--) {
+		const element = open[i] as OpenElement;
+		if (element.ns === "html") break;
+		if (element.tag.toLowerCase() === tag) return open.slice(0, i);
+	}
+	const i = open.findLastIndex((e) => e.ns === "html" && e.tag === tag);
+	return i < 0 ? open : open.slice(0, i);
+}
+
+/** An attribute of a tag. */
+export interface TagAttribute {
+	/** In lower case. */
+	name: string;
+	/** The value as written, quotes included; null when there is none. */
+	text: string | null;
+	/** Where the value, or else the name, starts. */
+	start: number;
+}
+
+export interface Tag {
+	/** In lower case. */
+	name: string;
+	isEnd: boolean;
+	/** The first attribute of each name, as the parser keeps it. */
+	attrs: TagAttribute[];
+	selfClosing: boolean;
+	/** Where the text after the tag starts. */
+	next: number;
+}
+
+function isSpace(c: string | undefined): boolean {
+	return c === " " || c === "\n" || c === "\t" || c === "\f" || c === "\r";
+}
+
+const COMMENT_END = /--!?>/g;
+
+/** Where the text after `<!…` starts: a comment, a CDATA section, or up to `>`. */
+function skipDeclaration(text: string, at: number, cdata: boolean): number {
+	if (text.startsWith("<!--", at)) {
+		// `<!-->` and `<!--->` are whole comments.
+		const abrupt = /^-?>/.exec(text.slice(at + 4, at + 6));
+		if (abrupt !== null) return at + 4 + abrupt[0].length;
+		COMMENT_END.lastIndex = at + 4;
+		const close = COMMENT_END.exec(text);
+		return close === null ? text.length : close.index + close[0].length;
+	}
+	if (cdata && text.startsWith("<![CDATA[", at)) {
+		const close = text.indexOf("]]>", at + 9);
+		return close < 0 ? text.length : close + 3;
+	}
+	return skipPast(text, ">", at);
+}
+
+function skipPast(text: string, char: string, at: number): number {
+	const i = text.indexOf(char, at);
+	return i < 0 ? text.length : i + 1;
+}
+
+/** The tag whose name starts at `nameAt`; null when the text ends in it. */
+function readTag(text: string, nameAt: number, isEnd: boolean): Tag | null {
+	let j = nameAt;
+	while (
+		j < text.length &&
+		!isSpace(text[j]) &&
+		!"/>".includes(text[j] as string)
+	)
+		j++;
+	const name = text.slice(nameAt, j).toLowerCase();
+	const attrs: TagAttribute[] = [];
+	let selfClosing = false;
+	for (;;) {
+		while (isSpace(text[j])) j++;
+		const c = text[j];
+		if (c === undefined) return null;
+		if (c === ">") return { name, isEnd, attrs, selfClosing, next: j + 1 };
+		if (c === "/") {
+			j++;
+			selfClosing = text[j] === ">";
+			continue;
+		}
+		// The first character of a name may be `=`.
+		const nameStart = j++;
+		while (
+			j < text.length &&
+			!isSpace(text[j]) &&
+			!"/>=".includes(text[j] as string)
+		)
+			j++;
+		const attrName = text.slice(nameStart, j).toLowerCase();
+		while (isSpace(text[j])) j++;
+		let value: string | null = null;
+		let valueStart = nameStart;
+		if (text[j] === "=") {
+			j++;
+			while (isSpace(text[j])) j++;
+			valueStart = j;
+			const quote = text[j];
+			if (quote === '"' || quote === "'") {
+				const close = text.indexOf(quote, j + 1);
+				if (close < 0) return null;
+				j = close + 1;
+			} else
+				while (j < text.length && !isSpace(text[j]) && text[j] !== ">") j++;
+			value = text.slice(valueStart, j);
+		}
+		if (!attrs.some((a) => a.name === attrName))
+			attrs.push({ name: attrName, text: value, start: valueStart });
+	}
+}
+
+/**
+ * The next tag in `text` from `from`, read as the browser reads markup outside an element
+ * whose content is text; null when there is none. Comments, doctypes and, with `cdata` (in
+ * SVG and MathML), CDATA sections are skipped.
+ */
+export function nextTag(
+	text: string,
+	from: number,
+	cdata: boolean,
+): Tag | null {
+	let at = from;
+	for (;;) {
+		at = text.indexOf("<", at);
+		if (at < 0) return null;
+		const next = text[at + 1];
+		if (next === "!") {
+			at = skipDeclaration(text, at, cdata);
+			continue;
+		}
+		if (next === "?") {
+			at = skipPast(text, ">", at);
+			continue;
+		}
+		const isEnd = next === "/";
+		const nameAt = isEnd ? at + 2 : at + 1;
+		if (/^[A-Za-z]/.test(text.slice(nameAt, nameAt + 1)))
+			return readTag(text, nameAt, isEnd);
+		// `</>` is dropped, and `</` before anything but a letter starts a comment up to `>`;
+		// `<` before anything but a letter is text.
+		at = isEnd ? skipPast(text, ">", nameAt) : nameAt;
+	}
+}
+
+/** Where the text content of an element ends: at its end tag, or at the end. */
+export function textEnd(text: string, from: number, tag: string): number {
+	if (tag === "plaintext") return text.length;
+	const close = new RegExp(`</${tag}[\\t\\n\\f\\r />]`, "gi");
+	close.lastIndex = from;
+	return close.exec(text)?.index ?? text.length;
+}
