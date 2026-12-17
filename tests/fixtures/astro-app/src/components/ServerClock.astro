@@ -1,0 +1,14 @@
+---
+const renderedAt = new Date().toISOString();
+---
+
+<p>
+	<output id="bound-at" data-rendered-at={renderedAt}>not bound</output>
+</p>
+
+<script>
+	import { bind } from "starbind:components/ServerClock";
+
+	const ui = bind(document);
+	ui.boundAt.value = `bound (rendered at ${ui.boundAt.dataset.renderedAt})`;
+</script>

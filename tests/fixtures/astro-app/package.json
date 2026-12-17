@@ -1,0 +1,13 @@
+{
+	"name": "starbind-fixture-astro-app",
+	"private": true,
+	"type": "module",
+	"dependencies": {
+		"astro": "^7.5.2",
+		"starbind": "workspace:*"
+	},
+	"devDependencies": {
+		"@astrojs/check": "^0.9.12",
+		"typescript": "^6.0.3"
+	}
+}

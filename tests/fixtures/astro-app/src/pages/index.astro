@@ -1,0 +1,10 @@
+---
+import DynamicOrderForm from "../components/DynamicOrderForm.astro";
+import ServerClock from "../components/ServerClock.astro";
+import Layout from "../layouts/Layout.astro";
+---
+
+<Layout title="starbind fixture">
+	<DynamicOrderForm showPromo photos={["a", "b"]} />
+	<ServerClock />
+</Layout>

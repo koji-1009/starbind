@@ -1,0 +1,21 @@
+---
+const { showPromo = false, photos } = Astro.props as {
+	showPromo?: boolean;
+	photos: string[];
+};
+---
+
+<form>
+	{showPromo && <div id="promo-banner">promo</div>}
+	<select id="plan-type"><option value="personal">personal</option></select>
+	<fieldset id="personal-fields" hidden></fieldset>
+	<div id="photo-cards">{photos.map((photo) => <button type="button">{photo}</button>)}</div>
+	<output id="selected-count">0</output>
+</form>
+
+<script>
+	import { bind } from "starbind:components/DynamicOrderForm";
+	import { OrderFormController } from "./OrderFormController";
+
+	new OrderFormController(bind(document));
+</script>

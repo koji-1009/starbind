@@ -1,0 +1,122 @@
+// starbind in a real Astro project, as an app installs it (the built package, dist/):
+// tests/fixtures/astro-app. astro check compiles its scripts against the injected
+// declarations; the page that astro build and astro dev serve binds in Chromium.
+
+import { execFile, spawn } from "node:child_process";
+import { readFile, writeFile } from "node:fs/promises";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { promisify } from "node:util";
+import { chromium } from "playwright";
+import { describe, expect, test } from "vitest";
+
+const app = fileURLToPath(new URL("fixtures/astro-app/", import.meta.url));
+const astro = path.join(app, "node_modules/.bin/astro");
+/** Astro run as in an app: without the test runner's environment (`astro dev` serves 404s under it). */
+const options = {
+	cwd: app,
+	env: Object.fromEntries(
+		Object.entries(process.env).filter(
+			([name]) => name !== "NODE_ENV" && !name.startsWith("VITEST"),
+		),
+	),
+};
+
+/** The output of a command that fails, or "" when it succeeds. */
+function run(command: string): Promise<string> {
+	return promisify(execFile)(astro, [command], options).then(
+		() => "",
+		(err: { stdout: string; stderr: string }) => err.stdout + err.stderr,
+	);
+}
+
+/** Runs `astro <command>`, a server, until `use` is done with the URL it serves. */
+async function serve(
+	command: "dev" | "preview",
+	use: (url: string) => Promise<void>,
+): Promise<void> {
+	// --ignore-lock: in the foreground, which Astro leaves when it detects a coding agent.
+	const server = spawn(astro, [command, "--ignore-lock"], options);
+	try {
+		const url = await new Promise<string>((resolve, reject) => {
+			let output = "";
+			const read = (chunk: Buffer) => {
+				output += chunk;
+				const found = /http:\/\/localhost:\d+/.exec(output);
+				if (found) resolve(found[0]);
+			};
+			server.stdout.on("data", read);
+			server.stderr.on("data", read);
+			server.on("exit", () => reject(new Error(output)));
+		});
+		await use(url);
+	} finally {
+		server.kill();
+	}
+}
+
+/** What the fixture's scripts do with their bindings, read in Chromium, and the page's errors. */
+async function boundPage(url: string) {
+	const browser = await chromium.launch();
+	try {
+		const page = await browser.newPage();
+		const errors: string[] = [];
+		page.on("pageerror", (err) => errors.push(err.message));
+		let loads = 0;
+		page.on("load", () => {
+			loads += 1;
+		});
+		await page.goto(url);
+		/** The text of a bound element, once a script has set it (dev transforms on request). */
+		const text = (id: string) =>
+			expect.poll(() => page.locator(`#${id}`).textContent(), {
+				timeout: 30_000,
+			});
+		// Each script has bound its elements and used them.
+		await text("page-status").toBe("ready");
+		await text("selected-count").toBe("2");
+		await text("bound-at").toMatch(/^bound \(rendered at /);
+		return { errors, loads };
+	} finally {
+		await browser.close();
+	}
+}
+
+describe("an Astro project using starbind", { timeout: 120_000 }, () => {
+	test("astro check passes", async () => {
+		expect(await run("check")).toBe("");
+	});
+
+	test("the page astro build makes binds in a browser", async () => {
+		expect(await run("build")).toBe("");
+		await serve("preview", async (url) => {
+			expect(await boundPage(url)).toEqual({ errors: [], loads: 1 });
+		});
+	});
+
+	test("the page astro dev serves binds in a browser, on the first load", async () => {
+		await serve("dev", async (url) => {
+			expect(await boundPage(url)).toEqual({ errors: [], loads: 1 });
+		});
+	});
+
+	test("in astro dev, an edit to a component reaches its module", async () => {
+		const file = path.join(app, "src/components/ServerClock.astro");
+		const original = await readFile(file, "utf8");
+		await serve("dev", async (url) => {
+			const module = () =>
+				fetch(`${url}/@id/__x00__starbind:components/ServerClock`).then((r) =>
+					r.text(),
+				);
+			expect(await module()).not.toContain('"addedLater"');
+			try {
+				await writeFile(file, `${original}\n<i id="added-later"></i>\n`);
+				await expect
+					.poll(module, { timeout: 30_000 })
+					.toContain('"addedLater"');
+			} finally {
+				await writeFile(file, original);
+			}
+		});
+	});
+});
