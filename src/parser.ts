@@ -39,11 +39,7 @@ interface AstNode {
 }
 
 function isNode(value: unknown): value is AstNode {
-	return (
-		typeof value === "object" &&
-		value !== null &&
-		typeof (value as { type?: unknown }).type === "string"
-	);
+	return typeof (value as { type?: unknown } | null)?.type === "string";
 }
 
 /** An expression without the parentheses around it. */
@@ -106,12 +102,9 @@ interface Context {
 type States = OpenElements[];
 
 function distinct(states: States): States {
-	const byKey = new Map<string, OpenElements>();
-	for (const open of states) {
-		const key = open.map((e) => `${e.ns}:${e.tag}:${e.takes}`).join(" ");
-		if (!byKey.has(key)) byKey.set(key, open);
-	}
-	return [...byKey.values()];
+	return [
+		...new Map(states.map((open) => [JSON.stringify(open), open])).values(),
+	];
 }
 
 /** One element with an id, before elements with the same id are merged. */

@@ -280,7 +280,7 @@ export function nextTag(
 		}
 		const isEnd = next === "/";
 		const nameAt = isEnd ? at + 2 : at + 1;
-		if (/^[A-Za-z]/.test(text.slice(nameAt, nameAt + 1)))
+		if (/[A-Za-z]/.test(text.slice(nameAt, nameAt + 1)))
 			return readTag(text, nameAt, isEnd);
 		// `</>` is dropped, and `</` before anything but a letter starts a comment up to `>`;
 		// `<` before anything but a letter is text.
