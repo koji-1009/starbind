@@ -1,0 +1,55 @@
+{
+	"name": "starbind",
+	"version": "0.1.0",
+	"description": "Typed references to the elements of an Astro component, generated from its template",
+	"keywords": [
+		"astro",
+		"astro-integration",
+		"dom",
+		"binding",
+		"typescript"
+	],
+	"homepage": "https://github.com/koji-1009/starbind#readme",
+	"bugs": "https://github.com/koji-1009/starbind/issues",
+	"license": "MIT",
+	"author": "Koji Wakamiya",
+	"repository": {
+		"type": "git",
+		"url": "git+https://github.com/koji-1009/starbind.git"
+	},
+	"type": "module",
+	"packageManager": "pnpm@12.29.0",
+	"exports": {
+		".": "./dist/index.js"
+	},
+	"sideEffects": false,
+	"files": [
+		"dist"
+	],
+	"scripts": {
+		"build": "node -e \"require('node:fs').rmSync('dist', { recursive: true, force: true })\" && tsc -p tsconfig.build.json",
+		"prepack": "pnpm build",
+		"typecheck": "tsc -p tsconfig.json",
+		"lint": "biome ci .",
+		"format": "biome check --write .",
+		"test": "pnpm typecheck && pnpm lint && pnpm test:unit",
+		"test:unit": "pnpm build && vitest run --coverage"
+	},
+	"dependencies": {
+		"@astrojs/compiler-rs": "^0.6.0"
+	},
+	"peerDependencies": {
+		"astro": "^7.0.0"
+	},
+	"devDependencies": {
+		"@biomejs/biome": "2.6.11",
+		"@types/node": "^26.6.12",
+		"@vitest/browser-playwright": "^5.1.2",
+		"@vitest/coverage-v8": "^5.1.2",
+		"astro": "^7.5.2",
+		"playwright": "^1.66.0",
+		"typescript": "^7.0.2",
+		"vite": "^8.4.4",
+		"vitest": "^5.1.2"
+	}
+}

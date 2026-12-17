@@ -1,0 +1,22 @@
+{
+	// The library (src/) and its tests, as Node runs them directly (type stripping), with
+	// nothing built first. tsconfig.build.json compiles src/ into dist/. The default lib
+	// includes the DOM, which the browser tests use.
+	"compilerOptions": {
+		"module": "nodenext",
+		"target": "esnext",
+		"types": ["node"],
+		"noEmit": true,
+		"allowImportingTsExtensions": true,
+		"erasableSyntaxOnly": true,
+
+		"noUncheckedIndexedAccess": true,
+		"exactOptionalPropertyTypes": true,
+
+		"verbatimModuleSyntax": true,
+		"skipLibCheck": true
+	},
+	"include": ["src", "tests", "vitest.config.ts"],
+	// An Astro project with its own tsconfig, checked by astro check (tests/astro.test.ts).
+	"exclude": ["tests/fixtures/astro-app"]
+}
