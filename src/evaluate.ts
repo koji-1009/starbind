@@ -211,6 +211,13 @@ function evaluate(
 					property.kind !== "init"
 				)
 					return null;
+				// `__proto__:` sets the prototype, which gives the object no property of its own.
+				if (
+					keyOf(property) === "__proto__" &&
+					!property.shorthand &&
+					!property.method
+				)
+					continue;
 				// Of two values for a key, the object keeps the last.
 				const value = inner(property.value);
 				if (value === null) object.delete(keyOf(property));

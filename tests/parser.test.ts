@@ -304,6 +304,10 @@ const CALLED = make();
 const IDS = { a: "a", f() {} } as const;
 const DUPLICATE = { a: "a", a: make() } as const;
 const CUSTOM = { toString() { return "custom"; } } as const;
+const PROTO = { __proto__: { a: "a" } as const, b: "b" } as const;
+const PROTO_KEY = { "__proto__": "p" } as const;
+const __proto__ = "own";
+const OWN = { __proto__ } as const;
 ---
 <p id={fromProps}></p>
 <p id={mutable}></p>
@@ -323,7 +327,12 @@ const CUSTOM = { toString() { return "custom"; } } as const;
 <p id={IDS.a.length}></p>
 <p id={undeclared}></p>
 <p id={DUPLICATE.a}></p>
-<p id={CUSTOM}></p>`);
+<p id={CUSTOM}></p>
+<p id={PROTO.__proto__}></p>
+<p id={PROTO.a}></p>
+<p id={PROTO.b}></p>
+<p id={PROTO_KEY.__proto__}></p>
+<p id={OWN.__proto__}></p>`);
 			expect(parsed.diagnostics).toEqual([]);
 			expect(ids(parsed)).toEqual([
 				["fromProps", "{fromProps}"],
@@ -348,6 +357,13 @@ const CUSTOM = { toString() { return "custom"; } } as const;
 				["DUPLICATEA", "{DUPLICATEA}"],
 				// An object of its own `toString` or `valueOf` may render anything.
 				["CUSTOM", "{CUSTOM}"],
+				// `__proto__:` sets the prototype, whose properties are not the object's own.
+				["PROTOProto", "{PROTOProto}"],
+				["PROTOA", "{PROTOA}"],
+				["b", "b"],
+				["PROTOKEYProto", "{PROTOKEYProto}"],
+				// A shorthand `__proto__` is a property.
+				["own", "own"],
 			]);
 		});
 
