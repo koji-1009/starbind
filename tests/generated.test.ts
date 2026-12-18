@@ -61,12 +61,24 @@ describe("the generated declaration", () => {
 					"src/pages/[slug].astro",
 					parseAstroBindings(`<article><h1 id="title"></h1></article>`)
 						.bindings,
+				) +
+				"\n" +
+				generateTypeDeclarationBlock(
+					"components/Rows",
+					"src/components/Rows.astro",
+					parseAstroBindings(
+						await readFile(
+							path.join(here, "fixtures/components/Rows.astro"),
+							"utf8",
+						),
+					).bindings,
 				),
 		);
 		await writeFile(
 			path.join(dir, "tags.ts"),
 			`import type { Refs } from "starbind:components/Tags";
 import type { Refs as SlugRefs } from "starbind:pages/[slug]";
+import type { Refs as RowRefs } from "starbind:components/Rows";
 
 declare global {
 	interface MyEl extends HTMLElement {
@@ -92,6 +104,10 @@ export const checks: true[] = [
 	true satisfies Is<Refs["symbol"], MathMLElement>,
 	true satisfies Is<Refs["custom"], MyEl>,
 	true satisfies Is<Refs["undeclared"], HTMLElement>,
+	// An id set at run time: a function of its values, typed by every element whose id they may make.
+	true satisfies Is<Parameters<RowRefs["row"]>, [itemId: string | number]>,
+	true satisfies Is<ReturnType<RowRefs["row"]>, HTMLLIElement | HTMLParagraphElement | null>,
+	true satisfies Is<ReturnType<RowRefs["slug"]>, HTMLParagraphElement | HTMLLIElement | null>,
 ];
 `,
 		);
@@ -113,6 +129,14 @@ export class Controller {
 		ui.planType = ui.planType;
 		// @ts-expect-error A <select> has no "checked".
 		ui.planType.checked;
+	}
+
+	rows(ui: import("starbind:components/Rows").Refs) {
+		ui.row(1)?.remove();
+		// @ts-expect-error The element may be absent.
+		ui.row("a").remove();
+		// @ts-expect-error The function is passed the value its id is made with.
+		ui.row();
 	}
 }
 

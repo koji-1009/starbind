@@ -3,6 +3,14 @@
 import { parse } from "@astrojs/compiler-rs";
 import { resolveDomType, toCamelCaseIdentifier } from "./dom-types.ts";
 import {
+	type AstNode,
+	evaluateId,
+	frontmatterScope,
+	isNode,
+	type ModuleReader,
+	type Scope,
+} from "./evaluate.ts";
+import {
 	end,
 	holdsText,
 	isTemplate,
@@ -14,8 +22,13 @@ import {
 
 export interface ElementBinding {
 	propName: string;
-	/** The id the browser reads, which names the binding. */
-	id: string;
+	/**
+	 * The id the browser reads: its text, around the values passed at run time to a binding
+	 * whose id is set then. One more item than `params`: one, for an id known at build time.
+	 */
+	parts: string[];
+	/** The names of the values the binding's function is passed; none for a binding known at build time. */
+	params: string[];
 	tagNames: string[];
 	domTypes: string[];
 	isNullable: boolean;
@@ -30,16 +43,6 @@ export interface BindingDiagnostic {
 export interface ParsedAstroBindings {
 	bindings: ElementBinding[];
 	diagnostics: BindingDiagnostic[];
-}
-
-/** An ESTree node as the compiler's JSON gives it. */
-interface AstNode {
-	type: string;
-	[key: string]: unknown;
-}
-
-function isNode(value: unknown): value is AstNode {
-	return typeof (value as { type?: unknown } | null)?.type === "string";
 }
 
 /** An expression without the parentheses around it. */
@@ -60,11 +63,13 @@ function getJsxName(node: AstNode): string {
 		: (node.name as string);
 }
 
-/** An attribute value that is a static string. */
-interface StaticValue {
-	/** The value as written: `x` in `a="x"` or `a={"x"}`. */
-	value: string;
-	/** Whether it is written in HTML (`a="x"`, `a=x`): `a={"x"}` is not, and Astro escapes it. */
+/** An attribute's value: text, and for an expression, the values it leaves to run time. */
+interface WrittenValue {
+	/** The text as written in HTML (`x` in `a="x"`), or as an expression evaluates (`a={X}`). */
+	parts: string[];
+	/** The names of the values an expression leaves to run time, between `parts`. */
+	params: string[];
+	/** Whether it is written in HTML (`a="x"`, `a=x`): `a={…}` is not, and Astro escapes it. */
 	html: boolean;
 	/** Its text in the template: `"x"`, `{"x"}`. */
 	text: string;
@@ -93,6 +98,89 @@ const CONTENT_DIRECTIVES = new Set(["set:html", "set:text"]);
 interface Context {
 	/** Whether the element may be absent at run time: in `{…}`, a component's or a slot's children. */
 	conditional: boolean;
+	/** The names functions and classes around the element declare, which hide the frontmatter's. */
+	shadowed: ReadonlySet<string>;
+}
+
+/** The names a binding pattern declares: `a`, `{ a, b: [c, ...d] = [] }`, `private a`. */
+function patternNames(pattern: unknown, names: Set<string>): void {
+	// Null in an array pattern's hole, and for a `catch` or function without one.
+	if (!isNode(pattern)) return;
+	switch (pattern.type) {
+		case "Identifier":
+			names.add(pattern.name as string);
+			break;
+		case "ObjectPattern":
+			for (const property of pattern.properties as AstNode[])
+				patternNames(
+					property.type === "Property" ? property.value : property,
+					names,
+				);
+			break;
+		case "ArrayPattern":
+			for (const element of pattern.elements as unknown[])
+				patternNames(element, names);
+			break;
+		case "RestElement":
+			patternNames(pattern.argument, names);
+			break;
+		case "AssignmentPattern":
+			patternNames(pattern.left, names);
+			break;
+		case "TSParameterProperty":
+			patternNames(pattern.parameter, names);
+			break;
+	}
+}
+
+const FUNCTIONS_AND_CLASSES = new Set([
+	"ArrowFunctionExpression",
+	"FunctionExpression",
+	"FunctionDeclaration",
+	"ClassExpression",
+	"ClassDeclaration",
+]);
+
+/** The names declared in a node, outside the functions and classes in it, which have their own. */
+function scopeNames(node: unknown, names: Set<string>): void {
+	if (Array.isArray(node)) {
+		for (const child of node) scopeNames(child, names);
+		return;
+	}
+	if (!isNode(node)) return;
+	switch (node.type) {
+		// A function or class declaration's name is declared around it, an expression's in it.
+		case "FunctionDeclaration":
+		case "ClassDeclaration":
+			patternNames(node.id, names);
+			return;
+		case "ArrowFunctionExpression":
+		case "FunctionExpression":
+		case "ClassExpression":
+			return;
+		case "VariableDeclarator":
+			patternNames(node.id, names);
+			break;
+		case "CatchClause":
+			patternNames(node.param, names);
+			break;
+	}
+	for (const value of Object.values(node)) scopeNames(value, names);
+}
+
+/**
+ * The names a function or class declares in itself: its name, parameters, and the variables,
+ * functions, classes and `catch`es in it, outside the functions and classes in it. In a
+ * template, every declaration is in a function or class, so these are the names that may hide
+ * a frontmatter's in it.
+ */
+function declaredNames(node: AstNode, names: Set<string>): Set<string> {
+	patternNames(node.id, names);
+	for (const param of (node.params ?? []) as unknown[])
+		patternNames(param, names);
+	const { id, params, ...rest } = node;
+	scopeNames(Object.values(rest), names);
+	return names;
 }
 
 /**
@@ -107,9 +195,43 @@ function distinct(states: States): States {
 	];
 }
 
+/**
+ * Whether two ids may be the same: text, around values passed at run time, each of which may
+ * be any text. So `photo-${p}` may be `photo-cards`, and `${a}-end` may be `photo-${p}`.
+ */
+function mayBeSame(a: string[], b: string[]): boolean {
+	/** One code unit, or null for a value. */
+	const units = (parts: string[]) =>
+		parts.flatMap((part, i) => [...(i > 0 ? [null] : []), ...part.split("")]);
+	const x = units(a);
+	const y = units(b);
+	const known = new Map<number, boolean>();
+	/** Whether what is left from x[i] and from y[j] may be the same text. */
+	const match = (i: number, j: number): boolean => {
+		const at = i * (y.length + 1) + j;
+		let result = known.get(at);
+		if (result !== undefined) return result;
+		if (i === x.length && j === y.length) result = true;
+		// A value may be empty, or take what the other has next.
+		else if (x[i] === null)
+			result = match(i + 1, j) || (j < y.length && match(i, j + 1));
+		else if (y[j] === null)
+			result = match(i, j + 1) || (i < x.length && match(i + 1, j));
+		else
+			result =
+				i < x.length && j < y.length && x[i] === y[j] && match(i + 1, j + 1);
+		known.set(at, result);
+		return result;
+	};
+	return match(0, 0);
+}
+
 /** One element with an id, before elements with the same id are merged. */
 interface Occurrence {
-	id: string;
+	parts: string[];
+	params: string[];
+	/** What makes two ids the same: their text, and where values go in it. */
+	key: string;
 	/** The id's text in the template, which a diagnostic quotes. */
 	text: string;
 	propName: string;
@@ -119,9 +241,17 @@ interface Occurrence {
 	start: number;
 }
 
-export function parseAstroBindings(source: string): ParsedAstroBindings {
+/**
+ * The bindings of a template, and what is wrong with them. `read` reads the modules its
+ * frontmatter imports, for the constants an `id` may use.
+ */
+export function parseAstroBindings(
+	source: string,
+	read: ModuleReader = () => null,
+): ParsedAstroBindings {
 	// A template the compiler cannot read is Astro's to report: it compiles every file.
 	const { ast } = parse(source);
+	const constants: Scope = frontmatterScope((ast as AstNode).frontmatter, read);
 	const errors = new Map<string, BindingDiagnostic>();
 	/** A diagnostic about the text at an offset, which counts UTF-16 code units, as a string does. */
 	const error = (message: string, at: number) =>
@@ -132,27 +262,54 @@ export function parseAstroBindings(source: string): ParsedAstroBindings {
 
 	const occurrences: Occurrence[] = [];
 
-	/** The value of an attribute that is a static string, else null. */
-	function readValue(attr: AstNode): StaticValue | null {
+	/** The value of an attribute, else null for one that renders none. */
+	function readValue(attr: AstNode, ctx: Context): WrittenValue | null {
 		const value = attr.value;
 		if (!isNode(value)) return null;
 		const at = value.start as number;
 		const text = source.slice(at, value.end as number);
 		if (value.type === "Literal")
-			return { value: unquote(text), html: true, text, start: at };
-		const expression = value.expression as AstNode;
-		if (expression.type === "Literal" && typeof expression.value === "string")
-			return { value: expression.value, html: false, text, start: at };
-		return null;
+			return {
+				parts: [unquote(text)],
+				params: [],
+				html: true,
+				text,
+				start: at,
+			};
+		const id = evaluateId(value.expression, constants, ctx.shadowed);
+		return id === null ? null : { ...id, html: false, text, start: at };
 	}
 
 	function readId(
-		written: StaticValue,
+		written: WrittenValue,
 		tagName: string,
 		domTypes: string[],
 		conditional: boolean,
 	): void {
-		const value = asRead(written.value);
+		const parts = written.parts.map(asRead);
+		const { params } = written;
+		const occurrence = {
+			parts,
+			params,
+			key: JSON.stringify(parts),
+			text: written.text,
+			tagName,
+			domTypes,
+			start: written.start,
+		};
+		// An id set at run time is named for its text, else for its values; its function
+		// finds the element only if it is there.
+		if (params.length > 0) {
+			occurrences.push({
+				...occurrence,
+				propName:
+					toCamelCaseIdentifier(parts.join("-")) ||
+					toCamelCaseIdentifier(params.join("-")),
+				conditional: true,
+			});
+			return;
+		}
+		const value = parts[0] as string;
 		const propName = toCamelCaseIdentifier(value);
 		if (propName === "") {
 			error(
@@ -169,15 +326,7 @@ export function parseAstroBindings(source: string): ParsedAstroBindings {
 			);
 			return;
 		}
-		occurrences.push({
-			id: value,
-			text: written.text,
-			propName,
-			tagName,
-			domTypes,
-			conditional,
-			start: written.start,
-		});
+		occurrences.push({ ...occurrence, propName, conditional });
 	}
 
 	/** Markup Astro renders as written (`is:raw`), from `from` to `to`, read as the browser does. */
@@ -190,7 +339,12 @@ export function parseAstroBindings(source: string): ParsedAstroBindings {
 		const text = source.slice(0, to);
 		const found = new Map<
 			number,
-			{ id: StaticValue; tagName: string; domTypes: Set<string>; times: number }
+			{
+				id: WrittenValue;
+				tagName: string;
+				domTypes: Set<string>;
+				times: number;
+			}
 		>();
 		const after: States = [];
 		for (const state of states) {
@@ -222,7 +376,8 @@ export function parseAstroBindings(source: string): ParsedAstroBindings {
 				if (inDocument && id !== undefined && id.text !== null) {
 					const element = found.get(id.start) ?? {
 						id: {
-							value: unquote(id.text),
+							parts: [unquote(id.text)],
+							params: [],
 							html: true,
 							text: id.text,
 							start: id.start,
@@ -278,14 +433,14 @@ export function parseAstroBindings(source: string): ParsedAstroBindings {
 			return rendersChildren ? visitChildren(ctx, states) : states;
 		if (tagName === "slot" && !names.includes("is:inline"))
 			return visitOptional(
-				(s) => visitChildren({ conditional: true }, s),
+				(s) => visitChildren({ ...ctx, conditional: true }, s),
 				states,
 			);
 		if (isComponentTag(tagName))
 			return visitOptional((s) => {
-				const afterProps = visit(allAttrs, { conditional: true }, s);
+				const afterProps = visit(allAttrs, { ...ctx, conditional: true }, s);
 				return rendersChildren
-					? visitChildren({ conditional: true }, afterProps)
+					? visitChildren({ ...ctx, conditional: true }, afterProps)
 					: afterProps;
 			}, states);
 
@@ -296,14 +451,21 @@ export function parseAstroBindings(source: string): ParsedAstroBindings {
 			if (!byName.has(name)) byName.set(name, attr);
 		}
 		const values = new Map<string, string | null>(
-			[...byName].map(([name, attr]) => [name, readValue(attr)?.value ?? null]),
+			[...byName].map(([name, attr]) => {
+				const value = readValue(attr, ctx);
+				// Only a value known at build time tells how the browser parses the element.
+				return [
+					name,
+					value?.params.length === 0 ? (value.parts[0] as string) : null,
+				];
+			}),
 		);
 		const tag = tagName.toLowerCase();
 		const placed = states.map((s) => start(s, tag, values, false));
 
 		// A spread before the id may render an id of its own, which the browser keeps.
 		const idAttr = byName.get("id");
-		const id = idAttr === undefined ? null : readValue(idAttr);
+		const id = idAttr === undefined ? null : readValue(idAttr, ctx);
 		if (
 			id !== null &&
 			!allAttrs
@@ -326,7 +488,7 @@ export function parseAstroBindings(source: string): ParsedAstroBindings {
 			parsed.length === 0
 				? []
 				: visitChildren(
-						{ conditional: ctx.conditional || skipped.length > 0 },
+						{ ...ctx, conditional: ctx.conditional || skipped.length > 0 },
 						parsed.map((p) => p.open),
 					);
 		return distinct(
@@ -359,7 +521,7 @@ export function parseAstroBindings(source: string): ParsedAstroBindings {
 	 */
 	function visitTernary(node: AstNode, ctx: Context, states: States): States {
 		const before = visitOptional(
-			(s) => visit(node.test, { conditional: true }, s),
+			(s) => visit(node.test, { ...ctx, conditional: true }, s),
 			states,
 		);
 		const start = occurrences.length;
@@ -369,11 +531,11 @@ export function parseAstroBindings(source: string): ParsedAstroBindings {
 		const second = occurrences.splice(start);
 
 		const always = (list: Occurrence[]) =>
-			new Set(list.filter((o) => !o.conditional).map((o) => o.id));
+			new Set(list.filter((o) => !o.conditional).map((o) => o.key));
 		const inFirst = always(first);
 		const inSecond = always(second);
 		for (const o of [...first, ...second])
-			if (!inFirst.has(o.id) || !inSecond.has(o.id)) o.conditional = true;
+			if (!inFirst.has(o.key) || !inSecond.has(o.key)) o.conditional = true;
 		occurrences.push(...first, ...second);
 		return distinct([...afterFirst, ...afterSecond]);
 	}
@@ -389,7 +551,7 @@ export function parseAstroBindings(source: string): ParsedAstroBindings {
 		if (branch.type === "JSXElement" || branch.type === "JSXFragment")
 			return visit(branch, ctx, states);
 		return visitOptional(
-			(s) => visit(branch, { conditional: true }, s),
+			(s) => visit(branch, { ...ctx, conditional: true }, s),
 			states,
 		);
 	}
@@ -404,15 +566,29 @@ export function parseAstroBindings(source: string): ParsedAstroBindings {
 			case "JSXExpressionContainer":
 				// `{…}` renders what its expression is, as a branch of a ternary does.
 				return visitBranch(node.expression, ctx, states);
-			default:
+			default: {
+				// What a function or class declares hides the frontmatter's names inside it.
+				const inner = FUNCTIONS_AND_CLASSES.has(node.type)
+					? { ...ctx, shadowed: declaredNames(node, new Set(ctx.shadowed)) }
+					: ctx;
 				return Object.values(node).reduce(
-					(s: States, value) => visit(value, ctx, s),
+					(s: States, value) => visit(value, inner, s),
 					states,
 				);
+			}
 		}
 	}
 
-	visit((ast as AstNode).body, { conditional: false }, [[]]);
+	visit((ast as AstNode).body, { conditional: false, shadowed: new Set() }, [
+		[],
+	]);
+
+	/** A binding typed by the element of an occurrence as well. */
+	const add = (binding: ElementBinding, o: Occurrence) => {
+		if (!binding.tagNames.includes(o.tagName)) binding.tagNames.push(o.tagName);
+		for (const domType of o.domTypes)
+			if (!binding.domTypes.includes(domType)) binding.domTypes.push(domType);
+	};
 
 	const bindings = new Map<
 		string,
@@ -425,7 +601,8 @@ export function parseAstroBindings(source: string): ParsedAstroBindings {
 			bindings.set(propName, {
 				binding: {
 					propName,
-					id: o.id,
+					parts: o.parts,
+					params: o.params,
 					tagNames: [o.tagName],
 					domTypes: [...o.domTypes],
 					isNullable: o.conditional,
@@ -435,7 +612,7 @@ export function parseAstroBindings(source: string): ParsedAstroBindings {
 			continue;
 		}
 		const { binding: existing, first } = merged;
-		if (first.id !== o.id) {
+		if (first.key !== o.key) {
 			error(
 				`ids ${first.text} and ${o.text} collide on "${propName}".`,
 				o.start,
@@ -444,11 +621,15 @@ export function parseAstroBindings(source: string): ParsedAstroBindings {
 		}
 		// Required when any of its elements is always rendered.
 		existing.isNullable &&= o.conditional;
-		if (!existing.tagNames.includes(o.tagName))
-			existing.tagNames.push(o.tagName);
-		for (const domType of o.domTypes)
-			if (!existing.domTypes.includes(domType)) existing.domTypes.push(domType);
+		add(existing, o);
 	}
+
+	// A function finds the first element with the id its values make: one of any element
+	// whose id they may make. An id known at build time is typed by its own elements.
+	for (const { binding } of bindings.values())
+		if (binding.params.length > 0)
+			for (const o of occurrences)
+				if (mayBeSame(binding.parts, o.parts)) add(binding, o);
 
 	return {
 		bindings: [...bindings.values()].map((m) => m.binding),

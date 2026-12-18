@@ -1,0 +1,7 @@
+---
+const { items, slug } = Astro.props;
+---
+<div>
+	<ul>{items.map((item) => <li id={`row-${item.id}`}>{item.label}</li>)}</ul>
+	<p id={slug}></p>
+</div>

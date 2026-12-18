@@ -165,6 +165,93 @@ declare module "starbind:x.astro.d/Card" {
 		);
 	});
 
+	test("a template's relative imports are read as Vite resolves them: the file as written, or its TypeScript source; without an extension, .mjs, .js, .mts, then .ts", async () => {
+		await mkdir(path.join(root, "shared"));
+		await writeFile(
+			path.join(root, "shared/ids.ts"),
+			`import { PREFIX } from "./prefix"; export const SHARED = \`\${PREFIX}-shared\`;`,
+		);
+		await writeFile(
+			path.join(root, "shared/prefix.ts"),
+			`export const PREFIX = "nested";`,
+		);
+		await writeFile(
+			path.join(srcDir, "source.ts"),
+			`export const SOURCE = "ts-source";`,
+		);
+		await writeFile(
+			path.join(srcDir, "plain.mjs"),
+			`export const PLAIN = "as-written";`,
+		);
+		await writeFile(
+			path.join(srcDir, "both.mjs"),
+			`export const BOTH = "mjs-first";`,
+		);
+		await writeFile(
+			path.join(srcDir, "both.ts"),
+			`export const BOTH = "ts-last";`,
+		);
+		await writeFile(path.join(srcDir, "ids.ts"), `export const BARE = "bare";`);
+		await writeFile(
+			path.join(srcDir, "other.tsx"),
+			`export const OTHER = "other-extension";`,
+		);
+		await writeFile(
+			path.join(srcDir, "react.tsx"),
+			`export const REACT = "tsx-source";`,
+		);
+		await writeFile(
+			path.join(srcDir, "common.cts"),
+			`export const COMMON = "cts-source";`,
+		);
+		await writeFile(
+			path.join(srcDir, "added.ts.ts"),
+			`export const ADDED = "extension-added";`,
+		);
+		await writeFile(
+			path.join(srcDir, "only.tsx"),
+			`export const ONLY = "tsx-last";`,
+		);
+		await writeFile(
+			path.join(srcDir, "Uses.astro"),
+			`---
+import { SHARED } from "../shared/ids";
+import { SOURCE } from "./source.js";
+import { PLAIN } from "./plain.mjs";
+import { BOTH } from "./both";
+import { BARE } from "ids";
+import { OTHER } from "./other.tsx";
+import { REACT } from "./react.js";
+import { COMMON } from "./common.cjs";
+import { ADDED } from "./added.ts";
+import { ONLY } from "./only";
+---
+<p id={SHARED}></p><p id={SOURCE}></p><p id={PLAIN}></p><p id={BOTH}></p><p id={BARE}></p>
+<p id={OTHER}></p><p id={REACT}></p><p id={COMMON}></p><p id={ADDED}></p><p id={ONLY}></p>`,
+		);
+		const { done, injected } = await setup();
+		await done();
+		const props = [
+			...(injected[0] as string).matchAll(/readonly "(\w+)"/g),
+		].map((m) => m[1]);
+		expect(props).toEqual([
+			"nestedShared",
+			"tsSource",
+			"asWritten",
+			"mjsFirst",
+			// A bare specifier names a package or an alias, which is not read: run time.
+			"BARE",
+			"otherExtension",
+			"tsxSource",
+			"ctsSource",
+			// Not there as written, the file with an extension added.
+			"extensionAdded",
+			"tsxLast",
+			// src/components/Card.astro, after src/Uses.astro in path order.
+			"title",
+		]);
+	});
+
 	test("a syntax error is Astro's to report: the build goes on", async () => {
 		await writeFile(
 			path.join(srcDir, "Layout.astro"),
@@ -194,6 +281,7 @@ describe("the Vite plugin", () => {
 		const { plugin } = await setup();
 		const { code, watched } = await load(plugin, "starbind:components/Card");
 		expect(code).toBe(`function find(root, id) {
+	if (id === "") return null;
 	const selector = "#" + CSS.escape(id);
 	return root.matches?.(selector) ? root : root.querySelector(selector);
 }
@@ -213,6 +301,21 @@ export function bind(root) {
 }
 `);
 		expect(watched).toEqual([path.join(srcDir, "components/Card.astro")]);
+	});
+
+	test("watches the modules a component imports, so that an edit to one reloads the module: Vite resolves a watched file as an import, so only files that exist", async () => {
+		await writeFile(path.join(srcDir, "ids.ts"), `export const PLAN = "plan";`);
+		await writeFile(
+			path.join(srcDir, "Uses.astro"),
+			`---\nimport { PLAN } from "./ids";\nimport { LATER } from "./later";\n---\n<p id={PLAN}></p><p id={LATER}></p>`,
+		);
+		const { plugin } = await setup();
+		const { code, watched } = await load(plugin, "starbind:Uses");
+		expect(code).toContain('"plan": _e0');
+		expect(watched).toEqual([
+			path.join(srcDir, "Uses.astro"),
+			path.join(srcDir, "ids.ts"),
+		]);
 	});
 
 	test("rejects a component that is missing or outside srcDir", async () => {
@@ -235,11 +338,27 @@ export function bind(root) {
 
 	describe("dev server", () => {
 		/**
-		 * Vite calls hotUpdate for an edited, added or removed file, once per environment.
-		 * It reloads the module itself: load watches the file (tests/astro.test.ts).
+		 * Vite calls hotUpdate for an edited, added or removed file, once per environment, with
+		 * the modules it reloads; `loaded` are the module ids the environment has. It reloads a
+		 * module itself when a file load watches changes (tests/astro.test.ts).
 		 */
-		async function hotUpdate(plugin: Plugin, file: string, timestamp: number) {
-			return hook(plugin.hotUpdate as Fn)({ file, timestamp } as never);
+		async function hotUpdate(
+			plugin: Plugin,
+			file: string,
+			timestamp: number,
+			loaded: string[] = [],
+			type: "create" | "update" | "delete" = "update",
+		) {
+			const environment = {
+				moduleGraph: {
+					getModuleById: (id: string) =>
+						loaded.includes(id) ? { id } : undefined,
+				},
+			};
+			return hook(plugin.hotUpdate as Fn).call(
+				{ environment } as never,
+				{ type, file, timestamp, modules: [] } as never,
+			);
 		}
 
 		test("an edited component rewrites the types once", async () => {
@@ -295,15 +414,188 @@ export function bind(root) {
 			await mkdir(path.dirname(typesFile), { recursive: true });
 			const added = path.join(srcDir, "New.astro");
 			await writeFile(added, `<p id="fresh"></p>`);
-			await hotUpdate(plugin, added, 1);
+			await hotUpdate(plugin, added, 1, [], "create");
 			expect(await readFile(typesFile, "utf8")).toContain(
 				'declare module "starbind:New"',
 			);
 			await rm(added);
-			await hotUpdate(plugin, added, 2);
+			await hotUpdate(plugin, added, 2, [], "delete");
 			expect(await readFile(typesFile, "utf8")).not.toContain(
 				'declare module "starbind:New"',
 			);
+		});
+
+		test("an edited or added module that a component's imports name rewrites the types", async () => {
+			await writeFile(
+				path.join(srcDir, "ids.ts"),
+				`export const PLAN = "first";`,
+			);
+			await writeFile(
+				path.join(srcDir, "Uses.astro"),
+				`---\nimport { PLAN } from "./ids";\nimport { LATER } from "./later";\n---\n<p id={PLAN}></p><p id={LATER}></p>`,
+			);
+			const { plugin, done, typesFile } = await setup("dev");
+			await done();
+			await mkdir(path.dirname(typesFile), { recursive: true });
+
+			await writeFile(
+				path.join(srcDir, "ids.ts"),
+				`export const PLAN = "second";`,
+			);
+			await hotUpdate(plugin, path.join(srcDir, "ids.ts"), 1);
+			expect(await readFile(typesFile, "utf8")).toContain('readonly "second"');
+
+			await writeFile(
+				path.join(srcDir, "later.ts"),
+				`export const LATER = "later";`,
+			);
+			await hotUpdate(plugin, path.join(srcDir, "later.ts"), 2, [], "create");
+			expect(await readFile(typesFile, "utf8")).toContain('readonly "later"');
+		});
+
+		test("a module a component's imports name, added after the component loaded, reloads the component's module", async () => {
+			await writeFile(
+				path.join(srcDir, "Uses.astro"),
+				`---\nimport { LATER } from "./later";\n---\n<p id={LATER}></p>`,
+			);
+			const { plugin, done, typesFile } = await setup("dev");
+			await done();
+			await mkdir(path.dirname(typesFile), { recursive: true });
+			await load(plugin, "starbind:Uses");
+			const later = path.join(srcDir, "later.ts");
+			await writeFile(later, `export const LATER = "later";`);
+
+			// Reloaded in an environment that has loaded it; another has nothing to reload.
+			expect(
+				await hotUpdate(plugin, later, 1, ["\0starbind:Uses"], "create"),
+			).toEqual([{ id: "\0starbind:Uses" }]);
+			expect(await hotUpdate(plugin, later, 1, [], "create")).toBeUndefined();
+			// Another file changed: Vite reloads what it reloads.
+			const card = path.join(srcDir, "components/Card.astro");
+			expect(
+				await hotUpdate(plugin, card, 2, ["\0starbind:Uses"]),
+			).toBeUndefined();
+
+			// Loaded again, the module watches the file, which Vite then reloads it for.
+			const { watched } = await load(plugin, "starbind:Uses");
+			expect(watched).toContain(later);
+			expect(
+				await hotUpdate(plugin, later, 3, ["\0starbind:Uses"]),
+			).toBeUndefined();
+		});
+
+		test("a created file, which imports may name though no change says so yet (Vite's watcher may miss a change as the server starts), reloads the modules that could not read it and rewrites the types", async () => {
+			const uses = path.join(srcDir, "Uses.astro");
+			await writeFile(uses, `<p id="plain"></p>`);
+			const { plugin, done, typesFile } = await setup("dev");
+			await done();
+			await mkdir(path.dirname(typesFile), { recursive: true });
+			// Edited with no hotUpdate: loaded, it names a file that does not exist.
+			await writeFile(
+				uses,
+				`---\nimport { LATER } from "./later";\n---\n<p id={LATER}></p>`,
+			);
+			await load(plugin, "starbind:Uses");
+			const later = path.join(srcDir, "later.ts");
+			await writeFile(later, `export const LATER = "later";`);
+			expect(
+				await hotUpdate(plugin, later, 1, ["\0starbind:Uses"], "create"),
+			).toEqual([{ id: "\0starbind:Uses" }]);
+			expect(await readFile(typesFile, "utf8")).toContain('readonly "later"');
+		});
+
+		test("an edit to a module a component's imports came to name in the change before, while that change still waits to rewrite the types, reloads the component's module that failed on it", async () => {
+			const ids = path.join(srcDir, "ids.ts");
+			await writeFile(
+				ids,
+				`export const IDS = { a: "plan-type", b: "plan_type" } as const;`,
+			);
+			const uses = path.join(srcDir, "Uses.astro");
+			await writeFile(uses, `<p id="plain"></p>`);
+			const { plugin, done, typesFile } = await setup("dev");
+			await done();
+			await mkdir(path.dirname(typesFile), { recursive: true });
+			// A rewrite before, whose write is held, keeps the next one waiting.
+			let release = () => {};
+			const held = new Promise<void>((resolve) => {
+				release = resolve;
+			});
+			const write = fs.writeFile;
+			const spy = vi
+				.spyOn(fs, "writeFile")
+				.mockImplementationOnce(async (...args) => {
+					await held;
+					return write(...args);
+				});
+			const card = path.join(srcDir, "components/Card.astro");
+			const first = hotUpdate(plugin, card, 1);
+			await vi.waitFor(() => expect(spy).toHaveBeenCalledTimes(1));
+
+			await writeFile(
+				uses,
+				`---\nimport { IDS } from "./ids";\n---\n<p id={IDS.a}></p><p id={IDS.b}></p>`,
+			);
+			const imported = hotUpdate(plugin, uses, 2);
+			await expect(load(plugin, "starbind:Uses")).rejects.toThrow();
+			await writeFile(
+				ids,
+				`export const IDS = { a: "plan-type", b: "plan-kind" } as const;`,
+			);
+			const edited = hotUpdate(plugin, ids, 3, ["\0starbind:Uses"]);
+			release();
+			await Promise.all([first, imported]);
+			spy.mockRestore();
+			expect(await edited).toEqual([{ id: "\0starbind:Uses" }]);
+		});
+
+		test("a module that failed to load on a diagnostic is reloaded by an edit to a module it read, which Vite does not link to it", async () => {
+			await writeFile(
+				path.join(srcDir, "ids.ts"),
+				`export const IDS = { a: "plan-type", b: "plan_type" } as const;`,
+			);
+			await writeFile(
+				path.join(srcDir, "Uses.astro"),
+				`---\nimport { IDS } from "./ids";\n---\n<p id={IDS.a}></p><p id={IDS.b}></p>`,
+			);
+			const { plugin, done, typesFile } = await setup("dev");
+			await done();
+			await mkdir(path.dirname(typesFile), { recursive: true });
+			await expect(load(plugin, "starbind:Uses")).rejects.toThrow("collide");
+			const ids = path.join(srcDir, "ids.ts");
+			await writeFile(
+				ids,
+				`export const IDS = { a: "plan-type", b: "plan-kind" } as const;`,
+			);
+			expect(await hotUpdate(plugin, ids, 1, ["\0starbind:Uses"])).toEqual([
+				{ id: "\0starbind:Uses" },
+			]);
+
+			// Loaded, it is linked to the file it read: Vite reloads it.
+			await load(plugin, "starbind:Uses");
+			expect(
+				await hotUpdate(plugin, ids, 2, ["\0starbind:Uses"]),
+			).toBeUndefined();
+		});
+
+		test("a module that failed to load on a diagnostic is reloaded by an edit to its own template, which Vite does not link to it", async () => {
+			const broken = path.join(srcDir, "Broken.astro");
+			await writeFile(broken, BROKEN("x"));
+			const { plugin, done, typesFile } = await setup("dev");
+			await done();
+			await mkdir(path.dirname(typesFile), { recursive: true });
+			await expect(load(plugin, "starbind:Broken")).rejects.toThrow(
+				COLLIDE("x"),
+			);
+			await writeFile(broken, `<p id="fixed"></p>`);
+			expect(await hotUpdate(plugin, broken, 1, ["\0starbind:Broken"])).toEqual(
+				[{ id: "\0starbind:Broken" }],
+			);
+
+			// Loaded, it is linked to its template: Vite reloads it.
+			await load(plugin, "starbind:Broken");
+			expect(
+				await hotUpdate(plugin, broken, 2, ["\0starbind:Broken"]),
+			).toBeUndefined();
 		});
 
 		test("each diagnostic is logged once, until it changes", async () => {

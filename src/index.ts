@@ -1,6 +1,7 @@
 // The Astro integration: `starbind:<path>` virtual modules for each .astro file under srcDir,
 // and their declarations injected into `.astro/integrations/starbind/types.d.ts`.
 
+import { readFileSync } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -10,6 +11,7 @@ import {
 	generateRuntimeModule,
 	generateTypeDeclarationBlock,
 } from "./codegen.ts";
+import type { ModuleReader } from "./evaluate.ts";
 import { type BindingDiagnostic, parseAstroBindings } from "./parser.ts";
 
 const VIRTUAL_PREFIX = "starbind:";
@@ -17,6 +19,59 @@ const RESOLVED_VIRTUAL_PREFIX = `\0${VIRTUAL_PREFIX}`;
 
 function toPosixPath(p: string): string {
 	return p.split(path.sep).join("/");
+}
+
+/** The extensions Vite adds to a specifier, in its order. */
+const MODULE_EXTENSIONS = [
+	".mjs",
+	".js",
+	".mts",
+	".ts",
+	".jsx",
+	".tsx",
+	".json",
+];
+
+/**
+ * The files a relative specifier may name, in the order Vite tries them: the file as written;
+ * for JavaScript, its TypeScript source (`.js` → `.ts`, then `.tsx`; `.mjs` → `.mts`;
+ * `.cjs` → `.cts`; `.jsx` → `.tsx`); then the file with each extension added.
+ */
+function candidatesOf(file: string): string[] {
+	const extension = path.extname(file);
+	const stem = file.slice(0, -extension.length);
+	const sources = /^\.(?:js|mjs|cjs|jsx)$/.test(extension)
+		? [stem + extension.replace("js", "ts")]
+		: [];
+	if (extension === ".js") sources.push(`${stem}.tsx`);
+	return [file, ...sources, ...MODULE_EXTENSIONS.map((e) => file + e)];
+}
+
+/**
+ * Reads the modules a template imports by relative specifiers, from the file each is imported
+ * by. Every file it tries goes into `tried`, as true when it was read: an edit to one, or its
+ * creation, changes the template's bindings.
+ */
+function moduleReader(
+	template: string,
+	tried: Map<string, boolean>,
+): ModuleReader {
+	return (specifier, importer) => {
+		// A bare specifier names a package or an alias, whose files are not read.
+		if (!/^\.\.?\//.test(specifier)) return null;
+		const base = path.resolve(path.dirname(importer ?? template), specifier);
+		for (const file of candidatesOf(base)) {
+			try {
+				const source = readFileSync(file, "utf8");
+				tried.set(file, true);
+				return { id: file, source };
+			} catch {
+				// Not there: the next one may be.
+				tried.set(file, false);
+			}
+		}
+		return null;
+	};
 }
 
 export default function starbind(): AstroIntegration {
@@ -42,6 +97,15 @@ export default function starbind(): AstroIntegration {
 
 	/** The diagnostics last reported, by file: an unchanged file is not reported again. */
 	let reported = new Map<string, string>();
+	/** The files the templates' imports may name, as the types were last built. */
+	let dependencies = new Set<string>();
+	/**
+	 * By file, the ids of the modules that an edit to it, or its creation, reloads through
+	 * hotUpdate, as Vite's module graph does not: those whose imports may name it but could not
+	 * read it when they loaded (Vite resolves a watched file as an import, so such a file is not
+	 * watched), and those that read it and failed to load (Vite links no watched file to them).
+	 */
+	const awaitedBy = new Map<string, Set<string>>();
 
 	/** `src/components/Card.astro:3: …` */
 	const formatDiagnostic = (absFile: string, diag: BindingDiagnostic) =>
@@ -73,9 +137,11 @@ export default function starbind(): AstroIntegration {
 			files.map((absFile) => fs.readFile(absFile, "utf8")),
 		);
 		const nextReported = new Map<string, string>();
+		const tried = new Map<string, boolean>();
 		for (const [i, absFile] of files.entries()) {
 			const { bindings, diagnostics } = parseAstroBindings(
 				sources[i] as string,
+				moduleReader(absFile, tried),
 			);
 			const key = JSON.stringify(diagnostics);
 			nextReported.set(absFile, key);
@@ -90,26 +156,25 @@ export default function starbind(): AstroIntegration {
 			);
 		}
 		reported = nextReported;
+		dependencies = new Set(tried.keys());
 		return blocks.join("\n");
 	}
 
 	/**
-	 * The rewrites of the injected declarations (dev server), one after another: each reads
-	 * the files after the one before it has written, so the last change is the one written.
+	 * The changes the dev server handles, one after another: each reads the files after the one
+	 * before it has written, so the last change is the one written, and is weighed against the
+	 * files the imports name as the one before it left them.
 	 */
-	let rewrites = Promise.resolve();
+	let changes = Promise.resolve();
 
-	/** Rewrites the injected declarations after the rewrites before it; a failed write is logged. */
-	function rewriteTypes(logger: AstroIntegrationLogger): Promise<void> {
-		rewrites = rewrites.then(async () => {
-			try {
-				await fs.writeFile(typesPath, await buildTypes(logger), "utf8");
-			} catch (err) {
-				// node:fs throws only Errors.
-				logger.error((err as Error).message);
-			}
-		});
-		return rewrites;
+	/** Rewrites the injected declarations; a failed write is logged. */
+	async function rewriteTypes(logger: AstroIntegrationLogger): Promise<void> {
+		try {
+			await fs.writeFile(typesPath, await buildTypes(logger), "utf8");
+		} catch (err) {
+			// node:fs throws only Errors.
+			logger.error((err as Error).message);
+		}
 	}
 
 	function vitePlugin(logger: AstroIntegrationLogger): Plugin {
@@ -134,23 +199,47 @@ export default function starbind(): AstroIntegration {
 						`[starbind] Cannot find Astro component for "${VIRTUAL_PREFIX}${moduleKey}".`,
 					);
 				}
-				// An edit to the file then reloads this module.
-				this.addWatchFile(absFile);
-				const { bindings, diagnostics } = parseAstroBindings(source);
-				// A diagnostic fails the import.
+				// An edit to the file, or to a module it imports, then reloads this module.
+				const tried = new Map<string, boolean>([[absFile, true]]);
+				const { bindings, diagnostics } = parseAstroBindings(
+					source,
+					moduleReader(absFile, tried),
+				);
+				for (const ids of awaitedBy.values()) ids.delete(id);
 				const [diag] = diagnostics;
+				for (const [file, read] of tried) {
+					if (read) this.addWatchFile(file);
+					if (!read || diag !== undefined)
+						awaitedBy.set(file, (awaitedBy.get(file) ?? new Set()).add(id));
+				}
+				// A diagnostic fails the import.
 				if (diag !== undefined)
 					this.error(`[starbind] ${formatDiagnostic(absFile, diag)}`);
 				return generateRuntimeModule(moduleKey, bindings);
 			},
 			// Vite calls it for an edited, added or removed file.
-			async hotUpdate({ file, timestamp }) {
-				if (!isSourceFile(file)) return;
-				// The hook runs once per environment for one change: rewrite the types once.
-				if (timestamp !== typesTimestamp) {
-					typesTimestamp = timestamp;
-					await rewriteTypes(logger);
-				}
+			async hotUpdate({ type, file, timestamp, modules }) {
+				const absFile = path.resolve(file);
+				// A created file may be one an import could not find, though no change the types
+				// were built from says so: Vite's watcher may miss a change as the server starts.
+				const created = type === "create";
+				const handled = changes.then(async () => {
+					if (!created && !isSourceFile(file) && !dependencies.has(absFile))
+						return false;
+					// The hook runs once per environment for one change: rewrite the types once.
+					if (timestamp !== typesTimestamp) {
+						typesTimestamp = timestamp;
+						await rewriteTypes(logger);
+					}
+					return true;
+				});
+				changes = handled.then(() => {});
+				if (!(await handled)) return;
+				// The modules Vite's graph does not link to the file, in this environment.
+				const awaiting = [...(awaitedBy.get(absFile) ?? [])].flatMap(
+					(id) => this.environment.moduleGraph.getModuleById(id) ?? [],
+				);
+				return awaiting.length === 0 ? undefined : [...modules, ...awaiting];
 			},
 		};
 	}

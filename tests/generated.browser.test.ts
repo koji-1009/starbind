@@ -4,6 +4,7 @@
 import { bind as bindCard } from "starbind:components/Card";
 import { bind as bindEscapes } from "starbind:components/Escapes";
 import { bind } from "starbind:components/OrderForm";
+import { bind as bindRows } from "starbind:components/Rows";
 import { describe, expect, test } from "vitest";
 
 const MARKUP = (photos: string[], promo: boolean) => `
@@ -64,6 +65,26 @@ feed"></i>
 			["lineFeed", "line\nfeed"],
 			["quoteBackSlash", 'quote"back\\slash'],
 		]);
+	});
+
+	test("finds an element by the id the values passed make, on each call: tests/fixtures/components/Rows.astro", () => {
+		document.body.innerHTML = `<div>
+	<ul><li id="row-1">one</li><li id="row-two words">two</li></ul>
+	<p id="a.b"></p>
+</div>`;
+		const root = document.body.firstElementChild as HTMLDivElement;
+		const refs = bindRows(root) as {
+			row: (id: string | number) => Element | null;
+			slug: (slug: string | number) => Element | null;
+		};
+		expect(refs.row(1)?.textContent).toBe("one");
+		expect(refs.row("two words")?.textContent).toBe("two");
+		expect(refs.slug("a.b")?.tagName).toBe("P");
+		// No element has an empty id: "#" is no selector.
+		expect(refs.slug("")).toBeNull();
+		expect(refs.row(3)).toBeNull();
+		root.insertAdjacentHTML("beforeend", `<li id="row-3">three</li>`);
+		expect(refs.row(3)?.textContent).toBe("three");
 	});
 
 	test("throws at bind when a required element is missing", () => {

@@ -17,13 +17,14 @@ What ships to the browser is README's "What ships to the browser". To keep it: t
 
 The repository is the package. `src/` is the whole library, compiled one to one into `dist/` by `tsconfig.build.json`; every `exports` entry is a file there. The package ships `dist/`.
 
-| Module             | What it holds                                                        | Imports from    |
-| ------------------ | -------------------------------------------------------------------- | --------------- |
-| `src/dom-types.ts` | tag name → DOM interface, id → identifier                            | nothing         |
-| `src/html.ts`      | markup → tags; tags → the namespace each element is parsed in        | dom-types       |
-| `src/parser.ts`    | template → bindings, diagnostics (via `@astrojs/compiler-rs`)        | dom-types, html |
-| `src/codegen.ts`   | bindings → the module (JavaScript) and its declaration               | parser          |
-| `src/index.ts`     | the integration and its Vite plugin (resolve, load, HMR, types file) | all             |
+| Module             | What it holds                                                                              | Imports from              |
+| ------------------ | ------------------------------------------------------------------------------------------ | ------------------------- |
+| `src/dom-types.ts` | tag name → DOM interface, id → identifier                                                  | nothing                   |
+| `src/html.ts`      | markup → tags; tags → the namespace each element is parsed in                              | dom-types                 |
+| `src/evaluate.ts`  | expression → id: text from constants (frontmatter, imports) around values left to run time | dom-types                 |
+| `src/parser.ts`    | template → bindings, diagnostics (via `@astrojs/compiler-rs`)                              | dom-types, html, evaluate |
+| `src/codegen.ts`   | bindings → the module (JavaScript) and its declaration                                     | parser                    |
+| `src/index.ts`     | the integration and its Vite plugin (resolve, load, HMR, types file)                       | all                       |
 
 | Config                | Checks                                                                                                           |
 | --------------------- | ---------------------------------------------------------------------------------------------------------------- |
