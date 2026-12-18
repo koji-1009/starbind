@@ -40,6 +40,17 @@ const HEADER = [
 	"",
 ];
 
+/** A resolver from Vite's `resolve` or `resolveId`, which give a resolved id, or null. */
+function toResolver(
+	resolve: (
+		specifier: string,
+		importer: string,
+	) => Promise<{ id: string } | null | undefined>,
+): Resolver {
+	return async (specifier, importer) =>
+		(await resolve(specifier, importer))?.id ?? null;
+}
+
 function toPosixPath(p: string): string {
 	return p.split(path.sep).join("/");
 }
@@ -182,11 +193,14 @@ export default function starbind(): AstroIntegration {
 		for await (const file of fs.glob("**/*.astro", { cwd: srcDir }))
 			files.push(path.join(srcDir, file));
 		files.sort();
+		const sources = await Promise.all(
+			files.map((file) => fs.readFile(file, "utf8")),
+		);
 		const modules = new Modules(resolver);
 		const next = new Map<string, string>();
 		const blocks = [...HEADER];
-		for (const absFile of files) {
-			const source = await fs.readFile(absFile, "utf8");
+		for (const [i, absFile] of files.entries()) {
+			const source = sources[i] as string;
 			const { bindings, diagnostics } = await modules.settle((read) =>
 				parseTemplate(absFile, source, read),
 			);
@@ -212,11 +226,20 @@ export default function starbind(): AstroIntegration {
 			const source = await fs.readFile(page, "utf8").catch(() => null);
 			if (source === null) continue;
 			const diagnostics = await modules.settle((read) => {
-				const templateOf = ({ id, source }: ModuleSource): Template => ({
-					id,
-					name: relFromRoot(id),
-					...parseTemplate(id, source, read),
-				});
+				// A component the page renders more than once is read once a run.
+				const templates = new Map<string, Template>();
+				const templateOf = ({ id, source }: ModuleSource): Template => {
+					let template = templates.get(id);
+					if (template === undefined) {
+						template = {
+							id,
+							name: relFromRoot(id),
+							...parseTemplate(id, source, read),
+						};
+						templates.set(id, template);
+					}
+					return template;
+				};
 				// Only a template under srcDir has a check of its own.
 				return pageDiagnostics(
 					templateOf({ id: page, source }),
@@ -260,17 +283,18 @@ export default function starbind(): AstroIntegration {
 			name: "vite-plugin-starbind",
 			configureServer(server) {
 				const ssr = server.environments.ssr;
-				resolveInDev = async (specifier, importer) =>
-					(await ssr.pluginContainer.resolveId(specifier, importer))?.id ??
-					null;
+				resolveInDev = toResolver((specifier, importer) =>
+					ssr.pluginContainer.resolveId(specifier, importer),
+				);
 			},
 			// Each environment starts it: the templates are checked once, with Vite's resolution.
 			async buildStart() {
 				if (started) return;
 				started = true;
 				await check(
-					async (specifier, importer) =>
-						(await this.resolve(specifier, importer))?.id ?? null,
+					toResolver((specifier, importer) =>
+						this.resolve(specifier, importer),
+					),
 					logger,
 				);
 			},
@@ -379,9 +403,13 @@ export default function starbind(): AstroIntegration {
 			},
 			// Before Vite starts, and again in dev when pages are added or removed.
 			"astro:routes:resolved": async ({ routes, logger }) => {
-				pages = routes
+				const resolved = routes
 					.filter((r) => r.type === "page" && r.entrypoint.endsWith(".astro"))
 					.map((r) => path.resolve(rootDir, r.entrypoint));
+				// Astro resolves the routes again on every edit under srcDir, which hotUpdate
+				// checks: only other pages are a change of their own.
+				if (resolved.join("\0") === pages.join("\0")) return;
+				pages = resolved;
 				await queued(() => checkInDev(logger));
 			},
 		},

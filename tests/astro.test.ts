@@ -55,6 +55,13 @@ async function serve(
 	}
 }
 
+/** The module `starbind:components/ServerClock`, as the dev server at the URL serves it. */
+function serverClockModule(url: string): Promise<string> {
+	return fetch(`${url}/@id/__x00__starbind:components/ServerClock`).then((r) =>
+		r.text(),
+	);
+}
+
 /** What the fixture's scripts do with their bindings, read in Chromium, and the page's errors. */
 async function boundPage(url: string) {
 	const browser = await chromium.launch();
@@ -108,10 +115,7 @@ describe("an Astro project using starbind", { timeout: 120_000 }, () => {
 		const file = path.join(app, "src/components/ServerClock.astro");
 		const original = await readFile(file, "utf8");
 		await serve("dev", async (url) => {
-			const module = () =>
-				fetch(`${url}/@id/__x00__starbind:components/ServerClock`).then((r) =>
-					r.text(),
-				);
+			const module = () => serverClockModule(url);
 			expect(await module()).not.toContain('"addedLater"');
 			try {
 				await writeFile(file, `${original}\n<i id="added-later"></i>\n`);
@@ -128,10 +132,7 @@ describe("an Astro project using starbind", { timeout: 120_000 }, () => {
 		const file = path.join(app, "src/components/ids.ts");
 		const original = await readFile(file, "utf8");
 		await serve("dev", async (url) => {
-			const module = () =>
-				fetch(`${url}/@id/__x00__starbind:components/ServerClock`).then((r) =>
-					r.text(),
-				);
+			const module = () => serverClockModule(url);
 			expect(await module()).toContain('"bound-at"');
 			try {
 				await writeFile(file, original.replace('"bound"', '"edited"'));
@@ -147,10 +148,7 @@ describe("an Astro project using starbind", { timeout: 120_000 }, () => {
 		const later = path.join(app, "src/components/later.ts");
 		const original = await readFile(file, "utf8");
 		await serve("dev", async (url) => {
-			const module = () =>
-				fetch(`${url}/@id/__x00__starbind:components/ServerClock`).then((r) =>
-					r.text(),
-				);
+			const module = () => serverClockModule(url);
 			try {
 				await writeFile(
 					file,

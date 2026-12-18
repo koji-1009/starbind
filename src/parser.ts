@@ -98,6 +98,13 @@ function getJsxName(node: AstNode): string {
 		: (node.name as string);
 }
 
+/** The first attribute of an element with a name; a spread (`{...props}`) names none. */
+function attributeNamed(opening: AstNode, name: string): AstNode | undefined {
+	return (opening.attributes as AstNode[]).find(
+		(a) => a.type === "JSXAttribute" && getJsxName(a.name as AstNode) === name,
+	);
+}
+
 /** An attribute's value: text, and for an expression, the values it leaves to run time. */
 interface WrittenValue {
 	/** The text as written in HTML (`x` in `a="x"`), or as an expression evaluates (`a={X}`). */
@@ -110,6 +117,11 @@ interface WrittenValue {
 	text: string;
 	/** Where in the template it starts. */
 	start: number;
+}
+
+/** A value's text when it is known at build time; else null. */
+function knownText(value: WrittenValue | null): string | null {
+	return value?.params.length === 0 ? (value.parts[0] as string) : null;
 }
 
 /** The value of an attribute written in HTML, without its quotes. */
@@ -141,6 +153,11 @@ interface Context {
 	owner: Rendered;
 	/** Whether the element renders whenever its owner does: in no `{…}`, slot fallback or text. */
 	certain: boolean;
+}
+
+/** Content that may render any number of times, none included: never certain. */
+function optional(ctx: Context): Context {
+	return { ...ctx, conditional: true, certain: false };
 }
 
 /**
@@ -292,6 +309,8 @@ interface Occurrence {
 	conditional: boolean;
 	start: number;
 	ternary: number | null;
+	/** Whether the browser keeps the element wherever it is placed: it is not `DROPPABLE`. */
+	kept: boolean;
 }
 
 /**
@@ -338,11 +357,9 @@ export function parseAstroBindings(
 		written: WrittenValue,
 		tagName: string,
 		domTypes: string[],
-		conditional: boolean,
 		ctx: Context,
-		certain = ctx.certain,
 	): void {
-		const { ternary } = ctx;
+		const { conditional, certain, ternary } = ctx;
 		const parts = written.parts.map(asRead);
 		const { params } = written;
 		const occurrence = {
@@ -354,6 +371,7 @@ export function parseAstroBindings(
 			domTypes,
 			start: written.start,
 			ternary,
+			kept: !DROPPABLE.has(tagName.toLowerCase()),
 		};
 		// An id set at run time is named for its text, else for its values; its function
 		// finds the element only if it is there.
@@ -385,11 +403,7 @@ export function parseAstroBindings(
 			return;
 		}
 		occurrences.push({ ...occurrence, propName, conditional });
-		if (
-			certain &&
-			!DROPPABLE.has(tagName.toLowerCase()) &&
-			once(ctx.owner, written.start)
-		)
+		if (certain && occurrence.kept && once(ctx.owner, written.start))
 			ctx.owner.ids.push({ id: value, tagName, line: lineOf(written.start) });
 	}
 
@@ -459,14 +473,11 @@ export function parseAstroBindings(
 			after.push(open);
 		}
 		for (const [, element] of [...found].sort(([a], [b]) => a - b))
-			readId(
-				element.id,
-				element.tagName,
-				[...element.domTypes],
-				ctx.conditional || element.times < states.length,
-				ctx,
-				ctx.certain && element.times === states.length,
-			);
+			readId(element.id, element.tagName, [...element.domTypes], {
+				...ctx,
+				conditional: ctx.conditional || element.times < states.length,
+				certain: ctx.certain && element.times === states.length,
+			});
 		return distinct(after);
 	}
 
@@ -486,10 +497,7 @@ export function parseAstroBindings(
 	 */
 	function slotName(attr: AstNode | undefined, ctx: Context): string | null {
 		if (attr === undefined || !isNode(attr.value)) return "default";
-		const value = readValue(attr, ctx);
-		return value !== null && value.params.length === 0
-			? (value.parts[0] as string)
-			: null;
+		return knownText(readValue(attr, ctx));
 	}
 
 	function visitElement(node: AstNode, ctx: Context, states: States): States {
@@ -519,16 +527,11 @@ export function parseAstroBindings(
 		// fills it, and <Fragment> always. `<slot is:inline>` is an element.
 		if (tagName === "Fragment")
 			return rendersChildren ? visitChildren(ctx, states) : states;
-		const attrNamed = (name: string) =>
-			attrs.find((a) => getJsxName(a.name as AstNode) === name);
 		if (tagName === "slot" && !names.includes("is:inline")) {
-			const name = slotName(attrNamed("name"), ctx);
+			const name = slotName(attributeNamed(opening, "name"), ctx);
 			if (name !== null && ctx.certain && once(ctx.owner, node.start as number))
 				ctx.owner.slots.push({ name, line: lineOf(node.start as number) });
-			return visitOptional(
-				(s) => visitChildren({ ...ctx, conditional: true, certain: false }, s),
-				states,
-			);
+			return visitOptional((s) => visitChildren(optional(ctx), s), states);
 		}
 		if (isComponentTag(tagName)) {
 			// Its children go to its slots: the one their `slot` names, else the default one; a
@@ -543,11 +546,7 @@ export function parseAstroBindings(
 			const slotOf = (child: unknown): Rendered => {
 				const name = slotName(
 					isNode(child) && child.type === "JSXElement"
-						? ((child.openingElement as AstNode).attributes as AstNode[]).find(
-								(a) =>
-									a.type === "JSXAttribute" &&
-									getJsxName(a.name as AstNode) === "slot",
-							)
+						? attributeNamed(child.openingElement as AstNode, "slot")
 						: undefined,
 					ctx,
 				);
@@ -560,14 +559,9 @@ export function parseAstroBindings(
 				...ctx,
 				conditional: true,
 				owner: slotOf(child),
-				certain: ctx.certain,
 			});
 			return visitOptional((s) => {
-				const afterProps = visit(
-					allAttrs,
-					{ ...ctx, conditional: true, certain: false },
-					s,
-				);
+				const afterProps = visit(allAttrs, optional(ctx), s);
 				if (!rendersChildren) return afterProps;
 				if (names.includes("is:raw"))
 					return visitChildren(inSlot(null), afterProps);
@@ -585,14 +579,11 @@ export function parseAstroBindings(
 			if (!byName.has(name)) byName.set(name, attr);
 		}
 		const values = new Map<string, string | null>(
-			[...byName].map(([name, attr]) => {
-				const value = readValue(attr, ctx);
-				// Only a value known at build time tells how the browser parses the element.
-				return [
-					name,
-					value?.params.length === 0 ? (value.parts[0] as string) : null,
-				];
-			}),
+			// Only a value known at build time tells how the browser parses the element.
+			[...byName].map(([name, attr]) => [
+				name,
+				knownText(readValue(attr, ctx)),
+			]),
 		);
 		const tag = tagName.toLowerCase();
 		const placed = states.map((s) => start(s, tag, values, false));
@@ -610,7 +601,6 @@ export function parseAstroBindings(
 				id,
 				tagName,
 				[...new Set(placed.map((p) => resolveDomType(p.tag, p.ns)))],
-				ctx.conditional,
 				ctx,
 			);
 
@@ -660,7 +650,7 @@ export function parseAstroBindings(
 	 */
 	function visitTernary(node: AstNode, ctx: Context, states: States): States {
 		const before = visitOptional(
-			(s) => visit(node.test, { ...ctx, conditional: true, certain: false }, s),
+			(s) => visit(node.test, optional(ctx), s),
 			states,
 		);
 		const start = occurrences.length;
@@ -694,10 +684,7 @@ export function parseAstroBindings(
 			return visitTernary(branch, ctx, states);
 		if (branch.type === "JSXElement" || branch.type === "JSXFragment")
 			return visit(branch, ctx, states);
-		return visitOptional(
-			(s) => visit(branch, { ...ctx, conditional: true, certain: false }, s),
-			states,
-		);
+		return visitOptional((s) => visit(branch, optional(ctx), s), states);
 	}
 
 	function visit(node: unknown, ctx: Context, states: States): States {
@@ -789,7 +776,7 @@ export function parseAstroBindings(
 	// one of them. An element the browser may drop or merge is not certain to be there.
 	const renders = new Map<string, Occurrence[]>();
 	for (const o of occurrences) {
-		if (o.conditional || DROPPABLE.has(o.tagName.toLowerCase())) continue;
+		if (o.conditional || !o.kept) continue;
 		const sources = renders.get(o.key) ?? [];
 		if (o.ternary === null || !sources.some((s) => s.ternary === o.ternary))
 			sources.push(o);

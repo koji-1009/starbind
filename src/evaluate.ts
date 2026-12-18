@@ -73,13 +73,12 @@ const NO_NAMES: ReadonlySet<string> = new Set();
 
 /** A value evaluated on first use; a use while it is being evaluated, as in a cycle, is null. */
 function once(evaluate: () => Value | null): () => Value | null {
-	let state: "new" | "busy" | "done" = "new";
+	let started = false;
 	let value: Value | null = null;
 	return () => {
-		if (state === "new") {
-			state = "busy";
+		if (!started) {
+			started = true;
 			value = evaluate();
-			state = "done";
 		}
 		return value;
 	};
@@ -100,11 +99,14 @@ function concat(a: string | null, b: string | null): string | null {
 	return a === null || b === null ? null : a + b;
 }
 
-/** The name an import or export specifier gives: `x` or `"x"`. */
+/** The name an import or export specifier, or a property's key, gives: `x`, `"x"` or `1`. */
 function nameOf(node: unknown): string {
 	const name = node as AstNode;
-	return (name.type === "Literal" ? name.value : name.name) as string;
+	return String(name.type === "Literal" ? name.value : name.name);
 }
+
+/** A template literal's text between its expressions. */
+type Quasi = { value: { cooked: string } };
 
 /** The text a value renders, as `String` gives it; null when it is not known. */
 function textOf(value: Value | null): string | null {
@@ -152,7 +154,7 @@ function evaluate(
 			// A regular expression renders as written; the other literal is `null`.
 			return node.regex ? new Primitive(node.raw as string) : NULL;
 		case "TemplateLiteral": {
-			const quasis = node.quasis as { value: { cooked: string } }[];
+			const quasis = node.quasis as Quasi[];
 			const parts = (node.expressions as unknown[]).map(text);
 			if (parts.includes(null)) return null;
 			return quasis.map((q, i) => q.value.cooked + (parts[i] ?? "")).join("");
@@ -190,12 +192,7 @@ function evaluate(
 		case "ObjectExpression": {
 			if (!readonly) return null;
 			const properties = node.properties as AstNode[];
-			const keyOf = (property: AstNode) => {
-				const key = property.key as AstNode;
-				return key.type === "Identifier"
-					? (key.name as string)
-					: String(key.value);
-			};
+			const keyOf = (property: AstNode) => nameOf(property.key);
 			const object = new ObjectValue(
 				properties.some(
 					(p) => p.type === "Property" && CONVERSIONS.has(keyOf(p)),
@@ -309,8 +306,8 @@ function pieceOf(
 	node: unknown,
 	scope: Scope,
 	shadowed: ReadonlySet<string>,
+	value = evaluate(node, scope, shadowed),
 ): Piece {
-	const value = evaluate(node, scope, shadowed);
 	const text = textOf(value);
 	if (text !== null)
 		return {
@@ -321,9 +318,9 @@ function pieceOf(
 	const expression = strip(node);
 	const piece = (child: unknown) => pieceOf(child, scope, shadowed);
 	if (expression.type === "TemplateLiteral") {
-		const quasis = expression.quasis as { value: { cooked: string } }[];
+		const quasis = expression.quasis as Quasi[];
 		const text = (i: number): Piece => ({
-			parts: [(quasis[i] as { value: { cooked: string } }).value.cooked],
+			parts: [(quasis[i] as Quasi).value.cooked],
 			params: [],
 			string: true,
 		});
@@ -359,7 +356,7 @@ export function evaluateId(
 		strip(node).type === "JSXEmptyExpression"
 	)
 		return null;
-	const { parts, params } = pieceOf(node, scope, shadowed);
+	const { parts, params } = pieceOf(node, scope, shadowed, value);
 	// Each parameter has its own name: `a`, `a2`, `a3`.
 	const names = new Set<string>();
 	const unique = params.map((param) => {
