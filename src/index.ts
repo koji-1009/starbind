@@ -200,8 +200,7 @@ export default function starbind(): AstroIntegration {
 					);
 				}
 				// An edit to the file, or to a module it imports, then reloads this module.
-				this.addWatchFile(absFile);
-				const tried = new Map<string, boolean>();
+				const tried = new Map<string, boolean>([[absFile, true]]);
 				const { bindings, diagnostics } = parseAstroBindings(
 					source,
 					moduleReader(absFile, tried),

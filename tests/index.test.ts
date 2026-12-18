@@ -577,6 +577,27 @@ export function bind(root) {
 			).toBeUndefined();
 		});
 
+		test("a module that failed to load on a diagnostic is reloaded by an edit to its own template, which Vite does not link to it", async () => {
+			const broken = path.join(srcDir, "Broken.astro");
+			await writeFile(broken, BROKEN("x"));
+			const { plugin, done, typesFile } = await setup("dev");
+			await done();
+			await mkdir(path.dirname(typesFile), { recursive: true });
+			await expect(load(plugin, "starbind:Broken")).rejects.toThrow(
+				COLLIDE("x"),
+			);
+			await writeFile(broken, `<p id="fixed"></p>`);
+			expect(await hotUpdate(plugin, broken, 1, ["\0starbind:Broken"])).toEqual(
+				[{ id: "\0starbind:Broken" }],
+			);
+
+			// Loaded, it is linked to its template: Vite reloads it.
+			await load(plugin, "starbind:Broken");
+			expect(
+				await hotUpdate(plugin, broken, 2, ["\0starbind:Broken"]),
+			).toBeUndefined();
+		});
+
 		test("each diagnostic is logged once, until it changes", async () => {
 			const broken = path.join(srcDir, "Broken.astro");
 			await writeFile(broken, BROKEN("x"));
