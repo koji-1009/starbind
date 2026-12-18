@@ -275,7 +275,6 @@ export default function starbind(): AstroIntegration {
 					);
 				}
 				// An edit to the file, or to a module it imports, then reloads this module.
-				this.addWatchFile(absFile);
 				const modules = new Modules(
 					async (specifier, importer) =>
 						(await this.resolve(specifier, importer))?.id ?? null,
@@ -287,7 +286,7 @@ export default function starbind(): AstroIntegration {
 				if (modules.unresolved) unresolvedBy.add(id);
 				else unresolvedBy.delete(id);
 				const [diag] = diagnostics;
-				for (const file of modules.files) {
+				for (const file of [absFile, ...modules.files]) {
 					this.addWatchFile(file);
 					if (diag !== undefined)
 						awaitedBy.set(file, (awaitedBy.get(file) ?? new Set()).add(id));
