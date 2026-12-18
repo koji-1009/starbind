@@ -544,9 +544,14 @@ export function parseAstroBindings(
 			if (ctx.certain && once(ctx.owner, node.start as number))
 				ctx.owner.components.push(component);
 			const slotOf = (child: unknown): Rendered => {
+				// An element that is all of `{…}` goes to the slot it names, as one written bare does.
+				const element =
+					isNode(child) && child.type === "JSXExpressionContainer"
+						? unwrap(child.expression)
+						: child;
 				const name = slotName(
-					isNode(child) && child.type === "JSXElement"
-						? attributeNamed(child.openingElement as AstNode, "slot")
+					isNode(element) && element.type === "JSXElement"
+						? attributeNamed(element.openingElement as AstNode, "slot")
 						: undefined,
 					ctx,
 				);

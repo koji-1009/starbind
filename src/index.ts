@@ -78,16 +78,18 @@ class Modules {
 	): Promise<ModuleSource | null> {
 		// A virtual module, or a module left to run time, is no file; an id may carry a query.
 		const id = (await this.#resolver(specifier, importer))?.split("?")[0];
+		// Vite writes an id with `/`, on Windows too: the file is named as path.resolve names it,
+		// as is the file hotUpdate is passed.
+		const file =
+			id !== undefined && path.isAbsolute(id) ? path.resolve(id) : null;
 		const source =
-			id !== undefined && path.isAbsolute(id)
-				? await fs.readFile(id, "utf8").catch(() => null)
-				: null;
+			file === null ? null : await fs.readFile(file, "utf8").catch(() => null);
 		if (source === null) {
 			this.unresolved = true;
 			return null;
 		}
-		this.files.add(id as string);
-		return { id: id as string, source };
+		this.files.add(file as string);
+		return { id: file as string, source };
 	}
 
 	async settle<T>(run: (read: Read) => T): Promise<T> {
@@ -128,8 +130,11 @@ export default function starbind(): AstroIntegration {
 	let dev: boolean;
 	/** The pages' templates, from astro:routes:resolved: the project's and those integrations add. */
 	let pages: string[] = [];
-	/** Resolves a specifier as the dev server's SSR environment does; set by configureServer. */
-	let resolveInDev: Resolver | undefined;
+	/**
+	 * Resolves a specifier as the SSR environment of the server Vite started does: astro dev's,
+	 * or the one astro build starts to sync content. Set by configureServer.
+	 */
+	let resolveOnServer: Resolver | undefined;
 
 	const relFromRoot = (absFile: string) =>
 		toPosixPath(path.relative(rootDir, absFile));
@@ -269,7 +274,7 @@ export default function starbind(): AstroIntegration {
 
 	/** Checks again (dev server); a failed check is logged. */
 	async function checkInDev(logger: AstroIntegrationLogger): Promise<void> {
-		const resolver = resolveInDev;
+		const resolver = resolveOnServer;
 		if (resolver === undefined) return;
 		await check(resolver, logger).catch((err: Error) =>
 			logger.error(err.message),
@@ -283,18 +288,21 @@ export default function starbind(): AstroIntegration {
 			name: "vite-plugin-starbind",
 			configureServer(server) {
 				const ssr = server.environments.ssr;
-				resolveInDev = toResolver((specifier, importer) =>
+				resolveOnServer = toResolver((specifier, importer) =>
 					ssr.pluginContainer.resolveId(specifier, importer),
 				);
 			},
-			// Each environment starts it: the templates are checked once, with Vite's resolution.
+			// The templates are checked once, as the server resolves: a server starts it in its
+			// client environment only, so with its SSR environment's resolution; a build without
+			// one starts it in each environment, a server's first, with its own.
 			async buildStart() {
 				if (started) return;
 				started = true;
 				await check(
-					toResolver((specifier, importer) =>
-						this.resolve(specifier, importer),
-					),
+					resolveOnServer ??
+						toResolver((specifier, importer) =>
+							this.resolve(specifier, importer),
+						),
 					logger,
 				);
 			},
@@ -309,18 +317,20 @@ export default function starbind(): AstroIntegration {
 					this.error(
 						`[starbind] "${VIRTUAL_PREFIX}${moduleKey}" is outside srcDir.`,
 					);
+				const notFound = () =>
+					this.error(
+						`[starbind] Cannot find Astro component for "${VIRTUAL_PREFIX}${moduleKey}".`,
+					);
 				let source: string;
 				try {
 					source = await fs.readFile(absFile, "utf8");
 				} catch {
-					this.error(
-						`[starbind] Cannot find Astro component for "${VIRTUAL_PREFIX}${moduleKey}".`,
-					);
+					notFound();
 				}
 				// The frontmatter runs on the server, so its imports are resolved as the server
 				// resolves them, whichever environment loads the module: a build has checked them so.
 				const readInDev = async () => {
-					const modules = new Modules(resolveInDev as Resolver);
+					const modules = new Modules(resolveOnServer as Resolver);
 					const parsed = await modules.settle((read) =>
 						parseTemplate(absFile, source, read),
 					);
@@ -335,9 +345,10 @@ export default function starbind(): AstroIntegration {
 					}
 					return parsed;
 				};
+				// A build has only the templates there as it started, and finds no other.
 				const { bindings, diagnostics } = dev
 					? await readInDev()
-					: (checked.get(absFile) as Checked);
+					: (checked.get(absFile) ?? notFound());
 				const [diag] = diagnostics;
 				// A diagnostic fails the import.
 				if (diag !== undefined)
