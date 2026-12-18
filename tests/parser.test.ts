@@ -659,7 +659,7 @@ import { NOPE } from "./nowhere";
 	test("an id used more than once is typed by all its elements: bind finds the first", () => {
 		const parsed = parseAstroBindings(`<div>
 	<p id="twice"></p>
-	<span id="twice"></span>
+	{show && <span id="twice"></span>}
 	{items.map(() => <li id="row"></li>)}
 	{(() => { if (a) return <p id="either"/>; return <i id="either"/>; })()}
 </div>`);
@@ -685,6 +685,71 @@ import { NOPE } from "./nowhere";
 				'`id="--"` on <p> has no letter or digit to name it by.',
 				'`id=""` on <p> has no letter or digit to name it by.',
 			]);
+		});
+
+		test("an id known at build time that the template always renders more than once is a diagnostic: an id is unique", () => {
+			const parsed = parseAstroBindings(`<p id="twice"></p>
+<b id="twice"></b>
+<p id={"tw" + "ice"}></p>
+<p id="either"></p>
+{a ? <b id="either"></b> : b ? <i id="either"></i> : <s id="either"></s>}
+{a ? <b id="both"></b> : <i id="both"></i>}
+{b ? <b id="both"></b> : <i id="both"></i>}
+<div is:raw><p id="raw"></p><b id="raw"></b></div>`);
+			expect(parsed.diagnostics).toEqual([
+				{
+					message:
+						'`id="twice"` on <b> repeats the id of <p> on line 1: both always render, and an id must be unique.',
+					line: 2,
+				},
+				{
+					message:
+						'`id={"tw" + "ice"}` on <p> repeats the id of <p> on line 1: both always render, and an id must be unique.',
+					line: 3,
+				},
+				// A ternary each of whose branches renders the id always renders it once.
+				{
+					message:
+						'`id="either"` on <b> repeats the id of <p> on line 4: both always render, and an id must be unique.',
+					line: 5,
+				},
+				{
+					message:
+						'`id="both"` on <b> repeats the id of <b> on line 6: both always render, and an id must be unique.',
+					line: 7,
+				},
+				{
+					message:
+						'`id="raw"` on <b> repeats the id of <p> on line 8: both always render, and an id must be unique.',
+					line: 8,
+				},
+			]);
+		});
+
+		test("an id rendered twice only by one branch of a ternary, or by elements the browser may drop or merge as the component's place decides, is not a diagnostic", () => {
+			const parsed =
+				parseAstroBindings(`{a ? <i id="branch"></i> : <><i id="branch"></i><s id="branch"></s></>}
+<form id="form"></form><form id="form"></form>
+<select id="select"></select><select id="select"></select>
+<tr id="row"></tr><tr id="row"></tr>
+<td id="cell"></td><th id="cell"></th>
+<caption id="caption"></caption><p id="caption"></p>
+<body id="body"></body><body id="body"></body>
+<div><frameset id="frameset"></frameset></div><p id="frameset"></p>`);
+			expect(parsed.diagnostics).toEqual([]);
+		});
+
+		test("an id that may render more than once only at run time is not a diagnostic: in a ternary's two branches, where it may be absent, in `.map`, or set at run time", () => {
+			const parsed =
+				parseAstroBindings(`{a ? <p id="either"></p> : <b id="either"></b>}
+<p id="maybe"></p>
+{open && <b id="maybe"></b>}
+<ul>{items.map((item) => <li id="each"></li>)}</ul>
+<p id="row-head"></p>
+{items.map((item) => <li id={\`row-\${item.id}\`}></li>)}
+<p id={slug}></p>
+<i id="after"></i>`);
+			expect(parsed.diagnostics).toEqual([]);
 		});
 
 		test("two ids cannot become one identifier", () => {
@@ -951,6 +1016,102 @@ import { NOPE } from "./nowhere";
 				// An HTML <title> holds text: the <b> is there only when the SVG is open.
 				["inTitle", [dom("b")], true],
 			]);
+		});
+	});
+
+	describe("what renders whenever the template does", () => {
+		test("the ids, components and slots a template always renders, the markup passed to each component's slots, and the module of the component a tag names", () => {
+			// An `.astro` module's default export is its component; a module may re-export it.
+			const LAYOUT = { id: "/layouts/Layout.astro", source: "<slot />" };
+			const CARD = { id: "/card.astro", source: "<b></b>" };
+			const ALL = { id: "/all.astro", source: "" };
+			const modules: Record<string, { id: string; source: string }> = {
+				"../layouts/Layout.astro": LAYOUT,
+				"./ui.ts": {
+					id: "/ui.ts",
+					source: `export { default as Card } from "./card.astro";`,
+				},
+				"./card.astro": CARD,
+				"./all.astro": ALL,
+			};
+			const read: ModuleReader = (specifier) => modules[specifier] ?? null;
+			const parsed = parseAstroBindings(
+				`---
+import Layout from "../layouts/Layout.astro";
+import { Card as Named, "a-b" as Quoted, type T } from "./ui.ts";
+import * as All from "./all.astro";
+import type { U } from "./u.ts";
+---
+<Layout>
+	<h1 id="in-default"></h1>
+	<footer slot="footer" id="in-footer"></footer>
+	{a ? <b id="in-ternary"></b> : null}
+	<slot name="passed" />
+</Layout>
+<p id="own"></p>
+{a && <i id="maybe"></i>}
+{a ? <slot /> : null}
+<slot name="side"><b id="fallback"></b></slot>
+<Card title={<b id="prop"></b>} />
+<tr id="row"></tr>
+<div><Raw is:raw><p id="open"></Raw></div>
+{a && <Maybe />}`,
+				read,
+			);
+			const nothing = () => ({ ids: [], components: [], slots: [] });
+			expect(parsed.rendered).toEqual({
+				ids: [{ id: "own", tagName: "p", line: 13 }],
+				components: [
+					{
+						name: "Layout",
+						line: 7,
+						slots: new Map([
+							[
+								"default",
+								{
+									...nothing(),
+									ids: [{ id: "in-default", tagName: "h1", line: 8 }],
+									slots: [{ name: "passed", line: 11 }],
+								},
+							],
+							[
+								"footer",
+								{
+									...nothing(),
+									ids: [{ id: "in-footer", tagName: "footer", line: 9 }],
+								},
+							],
+						]),
+					},
+					{ name: "Card", line: 17, slots: new Map() },
+					{
+						name: "Raw",
+						line: 19,
+						slots: new Map([
+							[
+								"default",
+								{
+									...nothing(),
+									ids: [{ id: "open", tagName: "p", line: 19 }],
+								},
+							],
+						]),
+					},
+				],
+				slots: [{ name: "side", line: 16 }],
+			});
+			expect(
+				[
+					"Layout",
+					"Named",
+					"All.default",
+					"All",
+					"Quoted",
+					"Layout.x",
+					"Card",
+					"Card.x",
+				].map(parsed.componentOf),
+			).toEqual([LAYOUT, CARD, ALL, null, null, null, null, null]);
 		});
 	});
 

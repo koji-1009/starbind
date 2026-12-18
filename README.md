@@ -51,7 +51,7 @@ const { showPromo = false, photos } = Astro.props;
 
 `src/components/OrderForm.astro` is the module `starbind:components/OrderForm`: the path under `srcDir`, without `.astro`. The integration takes no options.
 
-The declarations are written to `.astro/integrations/starbind/types.d.ts` whenever Astro loads its config (`astro dev`, `astro build`, `astro check`, `astro sync`), and `astro dev` rewrites them when a `.astro` file is edited, added or removed, or a module whose constants its ids use is edited or created. Astro references the file from `.astro/types.d.ts`, which Astro's tsconfigs include:
+The declarations are written to `.astro/integrations/starbind/bindings.d.ts` whenever Astro starts Vite (`astro dev`, `astro build`, `astro check`, `astro sync`), as imports are found with Vite's resolution, and `astro dev` rewrites them when a `.astro` file is edited, added or removed, a module whose constants its ids use is edited, or a file is created. starbind injects `.astro/integrations/starbind/types.d.ts`, which references that file, and Astro references it from `.astro/types.d.ts`, which Astro's tsconfigs include:
 
 ```json
 {
@@ -83,7 +83,7 @@ A script works with its own component's elements. Looking into a parent's or a c
 - **Types.** Each tag is typed by your project's `lib.dom` (HTML, SVG, MathML, and custom elements declared in `HTMLElementTagNameMap`). An `id` bound on different tags is typed by the union of their interfaces.
 - **Required vs. nullable.** An element is required when the template always renders it — in the markup, or in every branch of a ternary (`{a ? <input id="x" /> : <textarea id="x" />}`). It is nullable anywhere it may be absent (`{a && …}`, a component's children or props, a `<slot>`'s fallback). Conditional getters are live: elements rendered after `bind` are found, and removed ones are not kept.
 - **Repeated elements.** An `id` rendered many times (such as inside `.map`) is still one reference, and `bind` finds the first. To reach repeated items, put the `id` on the element that holds them (`ui.photoCards.children`), or give each its own from its item (``id={`photo-${photo.id}`}``, [ids set at run time](#references)).
-- **Ids from constants.** An `id={…}` that starbind can evaluate at build time is bound as if written as text: literals joined with template literals or `+`, rendered as Astro renders them (`String(value)`), the frontmatter's top-level `const`s, and constants imported from modules by relative paths, including the properties of objects written `as const`. Ids kept in one module stay apart across components:
+- **Ids from constants.** An `id={…}` that starbind can evaluate at build time is bound as if written as text: literals joined with template literals or `+`, rendered as Astro renders them (`String(value)`), the frontmatter's top-level `const`s, and constants imported from modules, found as Vite finds them (relative paths, aliases, packages), including the properties of objects written `as const`. Ids kept in one module stay apart across components:
 
   ```ts
   // src/components/ids.ts
@@ -143,18 +143,20 @@ export class OrderFormController {
 
 ## Diagnostics
 
-Each diagnostic names its file and line (`src/components/OrderForm.astro:3: …`). They fail the build. In `astro dev` they never stop the server from starting: they are logged, and importing the module of a component with one fails, which shows it in the browser. Each one is a template whose types would not match what it renders:
+Each diagnostic names its file and line (`src/components/OrderForm.astro:3: …`). They fail the build. In `astro dev` they never stop the server from starting: they are logged, and importing the module of a component with one fails, which shows it in the browser. Each one is a template whose types would not match what it renders, or a template or page that renders an id twice for certain:
 
 - an `id` with no letter or digit;
 - an `id` written in HTML with `&` (`id="a&amp;b"`): write it as `id={"…"}`;
-- two ids that become the same identifier (`plan-type` and `plan_type`, or `row` and `` `row-${id}` ``).
+- two ids that become the same identifier (`plan-type` and `plan_type`, or `row` and `` `row-${id}` ``);
+- an id known at build time that every render of the template renders twice (`<p id="x"></p><b id="x"></b>`): HTML requires an id to be unique. Only what the template decides is checked; an id that may repeat depending on run time (in one branch of a ternary, in `{a && …}` or `.map`, set from a value, or in elements that scripts or other components add) is not, nor are elements the browser may drop or merge depending on where the component is placed (`<form>`, `<select>`, `<tr>`, `<body>`, …);
+- an id known at build time that a page always renders twice through the components it renders: a layout's own element and one in the markup the page passes to its slot, or a component placed twice (`<Card /><Card />`). Every page is checked, those integrations add included. A component counts when the page, or a component it renders, always renders it, and is found as Vite finds it: by relative path, alias or package, and through modules that re-export it (`<UI.Card />`). What it renders is counted as above, and the markup passed to a slot counts where the component always renders that `<slot>`. In `astro dev` the pages are checked again as files change.
 
 A template the Astro compiler cannot parse is Astro's to report.
 
 ## Not supported
 
 - Reaching another component's elements: a parent's, or those a child renders. Share an element by passing its reference in code.
-- Checking how pages combine components: which components a page renders, how many times, or what goes into which slot.
+- Checking how pages combine components beyond ids rendered twice for certain: components chosen at run time or rendered by a framework, and ids that only some renders repeat.
 - Files other than `.astro` under `srcDir`: framework components (`.jsx`, `.vue`, `.svelte`, …), Markdown and MDX.
 - Following `<ClientRouter />` navigations: `bind` has to be called again for each page, and only on pages that render the component (see [`bind`](#bind)).
 - Events, state and rendering: starbind changes neither the template nor the HTML it renders.
