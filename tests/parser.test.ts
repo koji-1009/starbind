@@ -1129,6 +1129,46 @@ import type { U } from "./u.ts";
 				].map(parsed.componentOf),
 			).toEqual([LAYOUT, CARD, ALL, null, null, null, null, null]);
 		});
+
+		test("a slot named at run time is none known: the markup passed to it, and a <slot> of that name, render nowhere certain", () => {
+			const parsed = parseAstroBindings(`<Layout>
+	<div slot={where} id="anywhere"></div>
+	<div slot={null} id="null-slot"></div>
+	<div slot id="valueless"></div>
+	<div slot={"side"} id="side"></div>
+</Layout>
+<slot name={which} />
+<slot name />
+<slot name={undefined} />`);
+			const nothing = () => ({ ids: [], components: [], slots: [] });
+			expect(parsed.rendered).toEqual({
+				ids: [],
+				components: [
+					{
+						name: "Layout",
+						line: 1,
+						slots: new Map([
+							[
+								"default",
+								{
+									...nothing(),
+									ids: [{ id: "valueless", tagName: "div", line: 4 }],
+								},
+							],
+							[
+								"side",
+								{
+									...nothing(),
+									ids: [{ id: "side", tagName: "div", line: 5 }],
+								},
+							],
+						]),
+					},
+				],
+				// `slot` and `name` without a value are the default slot's.
+				slots: [{ name: "default", line: 8 }],
+			});
+		});
 	});
 
 	describe("is:raw", () => {

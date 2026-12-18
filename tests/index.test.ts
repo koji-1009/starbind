@@ -811,4 +811,88 @@ import Missing from "../components/ui/missing.ts"; import Tree from "../componen
 		await hotUpdate(nested, 2);
 		expect(messages()).toEqual(["resolve failed"]);
 	});
+
+	/** The dev server started on the routes, and the messages it logs. */
+	async function startDev() {
+		const { integration, plugin, done, logger } = await setup("dev");
+		await done();
+		hook(plugin.configureServer as Fn)({
+			environments: {
+				ssr: { pluginContainer: { resolveId: resolveLikeVite } },
+			},
+		} as never);
+		await routesResolved(integration, logger);
+		const messages = () => logger.error.mock.calls.map(([message]) => message);
+		const hotUpdate = (file: string, timestamp: number) =>
+			hook(plugin.hotUpdate as Fn).call(
+				{} as never,
+				{ file, timestamp, modules: [] } as never,
+			);
+		return { logger, messages, hotUpdate };
+	}
+
+	test("an edited page outside srcDir is checked again", async () => {
+		const { logger, messages, hotUpdate } = await startDev();
+		logger.error.mockClear();
+		const injected = path.join(root, "node_modules/pkg/Injected.astro");
+		await writeFile(
+			injected,
+			`---\nimport Widget from "pkg/Widget.astro";\n---\n<Widget /><Widget />`,
+		);
+		await hotUpdate(injected, 1);
+		expect(messages()).toEqual([
+			`node_modules/pkg/Injected.astro:4: id "widget" renders twice on this page: <aside> at node_modules/pkg/Widget.astro:1 through <Widget> on line 4, and <aside> at node_modules/pkg/Widget.astro:1 through <Widget> on line 4.`,
+		]);
+	});
+
+	test("ids in the markup passed to slots, a slot rendered twice, and a component's own repeated id each count; a slot named at run time renders nowhere certain", async () => {
+		await writeFile(
+			path.join(srcDir, "components/Twice.astro"),
+			`<div class="a"><slot /></div><div class="b"><slot /></div>`,
+		);
+		await writeFile(
+			path.join(srcDir, "components/Logo.astro"),
+			`<img id="logo" /><span id="logo"></span>`,
+		);
+		await writeFile(
+			path.join(srcDir, "components/Pick.astro"),
+			`<main><slot /><aside id="panel"></aside></main>{side && <slot name="side" />}`,
+		);
+		await writeFile(
+			path.join(srcDir, "components/Named.astro"),
+			`<slot name={which} />`,
+		);
+		await writeFile(
+			path.join(srcDir, "pages/index.astro"),
+			`---
+import Layout from "@/layouts/Layout.astro";
+import Twice from "../components/Twice.astro";
+import Logo from "../components/Logo.astro";
+import Pick from "../components/Pick.astro";
+import Named from "../components/Named.astro";
+---
+<header id="top"></header>
+<Layout>
+	<section id="top"></section>
+	<h2 id="in"></h2>
+	<h3 id="in"></h3>
+</Layout>
+<Twice><p id="hero"></p></Twice>
+<div id="logo"></div>
+<Logo />
+<Pick><div slot={where} id="panel"></div><b slot={null} id="panel"></b></Pick>
+<Named><p id="only"></p></Named><p id="only"></p>`,
+		);
+		const { messages } = await startDev();
+		expect(messages()).toEqual([
+			// The component's own check.
+			'src/components/Logo.astro:1: `id="logo"` on <span> repeats the id of <img> on line 1: both always render, and an id must be unique.',
+			`${INDEX}:10: id "top" renders twice on this page: <header> on line 8, and <section> on line 10.`,
+			`${INDEX}:12: id "in" renders twice on this page: <h2> on line 11, and <h3> on line 12.`,
+			`${INDEX}:14: id "hero" renders twice on this page: <p> on line 14, and <p> on line 14.`,
+			// Once, as the component's own check reports its second element.
+			`${INDEX}:16: id "logo" renders twice on this page: <div> on line 15, and <img> at src/components/Logo.astro:1 through <Logo> on line 16.`,
+			INJECTED,
+		]);
+	});
 });

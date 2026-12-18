@@ -209,7 +209,8 @@ export default function starbind(): AstroIntegration {
 			report(page, diagnostics, logger, next, `page ${page}`);
 		}
 		reported = next;
-		dependencies = modules.files;
+		// A page outside srcDir is no template: an edit to it is a change all the same.
+		dependencies = new Set([...modules.files, ...pages]);
 	}
 
 	/**

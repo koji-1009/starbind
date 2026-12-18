@@ -480,9 +480,13 @@ export function parseAstroBindings(
 		return true;
 	}
 
-	/** The value of an attribute known at build time, else null. */
-	function staticValue(attr: AstNode | undefined, ctx: Context): string | null {
-		const value = attr === undefined ? null : readValue(attr, ctx);
+	/**
+	 * The slot a `slot` or `name` attribute names: `default` without the attribute or a value
+	 * for it, else its text known at build time; null for one set at run time, which may be any.
+	 */
+	function slotName(attr: AstNode | undefined, ctx: Context): string | null {
+		if (attr === undefined || !isNode(attr.value)) return "default";
+		const value = readValue(attr, ctx);
 		return value !== null && value.params.length === 0
 			? (value.parts[0] as string)
 			: null;
@@ -518,18 +522,17 @@ export function parseAstroBindings(
 		const attrNamed = (name: string) =>
 			attrs.find((a) => getJsxName(a.name as AstNode) === name);
 		if (tagName === "slot" && !names.includes("is:inline")) {
-			if (ctx.certain && once(ctx.owner, node.start as number))
-				ctx.owner.slots.push({
-					name: staticValue(attrNamed("name"), ctx) ?? "default",
-					line: lineOf(node.start as number),
-				});
+			const name = slotName(attrNamed("name"), ctx);
+			if (name !== null && ctx.certain && once(ctx.owner, node.start as number))
+				ctx.owner.slots.push({ name, line: lineOf(node.start as number) });
 			return visitOptional(
 				(s) => visitChildren({ ...ctx, conditional: true, certain: false }, s),
 				states,
 			);
 		}
 		if (isComponentTag(tagName)) {
-			// Its children go to its slots: the one their `slot` names, else the default one.
+			// Its children go to its slots: the one their `slot` names, else the default one; a
+			// slot named at run time may be any, so what is passed to it renders nowhere certain.
 			const component: RenderedComponent = {
 				name: tagName,
 				line: lineOf(node.start as number),
@@ -538,22 +541,19 @@ export function parseAstroBindings(
 			if (ctx.certain && once(ctx.owner, node.start as number))
 				ctx.owner.components.push(component);
 			const slotOf = (child: unknown): Rendered => {
-				const name =
+				const name = slotName(
 					isNode(child) && child.type === "JSXElement"
-						? staticValue(
-								(
-									(child.openingElement as AstNode).attributes as AstNode[]
-								).find(
-									(a) =>
-										a.type === "JSXAttribute" &&
-										getJsxName(a.name as AstNode) === "slot",
-								),
-								ctx,
+						? ((child.openingElement as AstNode).attributes as AstNode[]).find(
+								(a) =>
+									a.type === "JSXAttribute" &&
+									getJsxName(a.name as AstNode) === "slot",
 							)
-						: null;
-				const key = name ?? "default";
-				const slot = component.slots.get(key) ?? renderedNothing();
-				component.slots.set(key, slot);
+						: undefined,
+					ctx,
+				);
+				if (name === null) return renderedNothing();
+				const slot = component.slots.get(name) ?? renderedNothing();
+				component.slots.set(name, slot);
 				return slot;
 			};
 			const inSlot = (child: unknown): Context => ({

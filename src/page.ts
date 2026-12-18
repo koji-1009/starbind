@@ -20,6 +20,11 @@ interface Placed {
 	tagName: string;
 	line: number;
 	frame: Frame;
+	/**
+	 * Whether it is the template's own, not passed to a slot: two of one frame are that
+	 * template's own check's, while markup passed to slots is checked here only.
+	 */
+	own: boolean;
 	/** The component written in the page that renders it; null for the page's own element. */
 	through: { name: string; line: number } | null;
 }
@@ -34,9 +39,9 @@ interface Frame {
 
 /**
  * The ids a page always renders twice, each reported at the second, in the page: elements of
- * the page, of the components it always renders, and of the markup passed to their slots.
- * Two elements written in the same place, which that template's own check reports, are not.
- * `templateOf` reads the template of a component's module.
+ * the page, of the components it always renders, and of the markup passed to their slots,
+ * each time it renders. Of a template's own elements rendered once, which its own check
+ * reports, only the first counts. `templateOf` reads the template of a component's module.
  */
 export function pageDiagnostics(
 	page: Template,
@@ -49,6 +54,7 @@ export function pageDiagnostics(
 		rendered: Rendered,
 		frame: Frame,
 		through: Placed["through"],
+		own: boolean,
 	): void {
 		for (const { id, tagName, line } of rendered.ids)
 			placed.push({
@@ -56,11 +62,12 @@ export function pageDiagnostics(
 				tagName,
 				line,
 				frame,
+				own,
 				through: inPage(frame) ? null : through,
 			});
 		for (const slot of rendered.slots) {
 			const fill = frame.fills.get(slot.name);
-			if (fill !== undefined) walk(fill.rendered, fill.frame, through);
+			if (fill !== undefined) walk(fill.rendered, fill.frame, through, false);
 		}
 		for (const component of rendered.components) {
 			const module = frame.template.componentOf(component.name);
@@ -79,6 +86,7 @@ export function pageDiagnostics(
 				inPage(frame)
 					? { name: component.name, line: component.line }
 					: through,
+				true,
 			);
 		}
 	}
@@ -86,6 +94,7 @@ export function pageDiagnostics(
 		page.rendered,
 		{ template: page, fills: new Map(), open: [page.id] },
 		null,
+		true,
 	);
 
 	const lineInPage = (p: Placed) => p.through?.line ?? p.line;
@@ -98,13 +107,16 @@ export function pageDiagnostics(
 	for (const p of placed) byId.set(p.id, [...(byId.get(p.id) ?? []), p]);
 	const diagnostics: BindingDiagnostic[] = [];
 	for (const [id, all] of byId) {
-		const [first, ...again] = all.sort((a, b) => lineInPage(a) - lineInPage(b));
+		const counted: Placed[] = [];
+		for (const p of all.sort((a, b) => lineInPage(a) - lineInPage(b)))
+			if (!p.own || !counted.some((c) => c.own && c.frame === p.frame))
+				counted.push(p);
+		const [first, ...again] = counted;
 		for (const p of again)
-			if (p.frame !== (first as Placed).frame)
-				diagnostics.push({
-					message: `id "${id}" renders twice on this page: ${describe(first as Placed)}, and ${describe(p)}.`,
-					line: lineInPage(p),
-				});
+			diagnostics.push({
+				message: `id "${id}" renders twice on this page: ${describe(first as Placed)}, and ${describe(p)}.`,
+				line: lineInPage(p),
+			});
 	}
 	return diagnostics.sort((a, b) => a.line - b.line);
 }
