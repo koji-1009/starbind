@@ -23,11 +23,12 @@ const options = {
 	),
 };
 
-/** The output of a command that fails, or "" when it succeeds. */
+/** The output of a command that fails, or "" when it succeeds; a command that cannot start fails too. */
 function run(command: string): Promise<string> {
 	return promisify(execFile)(process.execPath, [astro, command], options).then(
 		() => "",
-		(err: { stdout: string; stderr: string }) => err.stdout + err.stderr,
+		(err: Error & { stdout: string; stderr: string }) =>
+			err.stdout + err.stderr || err.message,
 	);
 }
 
