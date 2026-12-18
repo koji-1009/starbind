@@ -138,10 +138,14 @@ async function setup(command: "dev" | "build" = "build") {
 	};
 }
 
-async function load(plugin: Plugin, id: string) {
+/**
+ * The plugin's load, as an environment calls it; `resolve` is that environment's resolution,
+ * which for the client may differ from the server's.
+ */
+async function load(plugin: Plugin, id: string, resolve = resolveLikeVite) {
 	const watched: string[] = [];
 	const ctx = {
-		resolve: resolveLikeVite,
+		resolve,
 		addWatchFile: (f: string) => watched.push(f),
 		error: (message: string): never => {
 			throw new Error(message);
@@ -303,8 +307,9 @@ describe("the Vite plugin", () => {
 		);
 	});
 
-	test("loads the module of a component and watches its file", async () => {
-		const { plugin } = await setup();
+	test("loads the module of a component and, in astro dev, watches its file", async () => {
+		const { plugin, start } = await setup("dev");
+		await start();
 		const { code, watched } = await load(plugin, "starbind:components/Card");
 		expect(code).toBe(`function find(root, id) {
 	if (id === "") return null;
@@ -335,13 +340,58 @@ export function bind(root) {
 			path.join(srcDir, "Uses.astro"),
 			`---\nimport { PLAN } from "./ids";\nimport { LATER } from "./later";\n---\n<p id={PLAN}></p><p id={LATER}></p>`,
 		);
-		const { plugin } = await setup();
+		const { plugin, start } = await setup("dev");
+		await start();
 		const { code, watched } = await load(plugin, "starbind:Uses");
 		expect(code).toContain('"plan": _e0');
 		expect(watched).toEqual([
 			path.join(srcDir, "Uses.astro"),
 			path.join(srcDir, "ids.ts"),
 		]);
+	});
+
+	describe("a module's ids are read as the server renders them, with the server's resolution, in every environment", () => {
+		/** A package whose `browser` condition names another file than the server's. */
+		beforeEach(async () => {
+			await mkdir(path.join(root, "node_modules/cond"), { recursive: true });
+			await writeFile(
+				path.join(root, "node_modules/cond/index.ts"),
+				`export const PLAN = "on-server";`,
+			);
+			await writeFile(
+				path.join(root, "node_modules/cond/browser.ts"),
+				`export const PLAN = "in-browser";`,
+			);
+			await writeFile(
+				path.join(srcDir, "Cond.astro"),
+				`---\nimport { PLAN } from "cond";\n---\n<p id={PLAN}></p>`,
+			);
+		});
+		const resolveInBrowser = (specifier: string, importer: string) =>
+			resolveLikeVite(
+				specifier === "cond" ? "cond/browser.ts" : specifier,
+				importer,
+			);
+
+		test("in a build, as the templates were checked", async () => {
+			const { plugin, start } = await setup();
+			await start();
+			const { code, watched } = await load(
+				plugin,
+				"starbind:Cond",
+				resolveInBrowser,
+			);
+			expect(code).toContain('"onServer": _e0');
+			// A build reloads nothing.
+			expect(watched).toEqual([]);
+		});
+
+		test("in astro dev, as the dev server's SSR environment resolves", async () => {
+			const { plugin, start } = await setup("dev");
+			await start();
+			const { code } = await load(plugin, "starbind:Cond", resolveInBrowser);
+			expect(code).toContain('"onServer": _e0');
+		});
 	});
 
 	test("rejects a component that is missing or outside srcDir", async () => {
@@ -357,7 +407,8 @@ export function bind(root) {
 
 	test("a syntax error is Astro's to report: the module still loads", async () => {
 		await writeFile(path.join(srcDir, "Layout.astro"), `<div id="x">{</div>`);
-		const { plugin } = await setup();
+		const { plugin, start } = await setup();
+		await start();
 		const { code } = await load(plugin, "starbind:Layout");
 		expect(code).toBe("export function bind(root) {\n\treturn {\n\t};\n}\n");
 	});

@@ -13,10 +13,17 @@ import {
 } from "./codegen.ts";
 import type { ModuleSource } from "./evaluate.ts";
 import { pageDiagnostics, type Template } from "./page.ts";
-import { type BindingDiagnostic, parseAstroBindings } from "./parser.ts";
+import {
+	type BindingDiagnostic,
+	type ParsedAstroBindings,
+	parseAstroBindings,
+} from "./parser.ts";
 
 /** The id Vite resolves a specifier to from a file; null when it resolves none. */
 type Resolver = (specifier: string, importer: string) => Promise<string | null>;
+
+/** What a check finds of a template. */
+type Checked = Pick<ParsedAstroBindings, "bindings" | "diagnostics">;
 
 /** Reads a module a specifier names from a file, if it was read before; else null. */
 type Read = (specifier: string, importer: string) => ModuleSource | null;
@@ -129,6 +136,11 @@ export default function starbind(): AstroIntegration {
 	/** The files the templates and pages read, as they were last checked. */
 	let dependencies = new Set<string>();
 	/**
+	 * Each template's bindings and diagnostics, by file, as they were last checked: a build
+	 * checks them, with the server's resolution, before any module loads, and changes no file.
+	 */
+	const checked = new Map<string, Checked>();
+	/**
 	 * By file, the ids of the modules that failed to load on a diagnostic after reading it:
 	 * Vite links no watched file to a module that failed, so hotUpdate reloads them.
 	 */
@@ -178,6 +190,7 @@ export default function starbind(): AstroIntegration {
 			const { bindings, diagnostics } = await modules.settle((read) =>
 				parseTemplate(absFile, source, read),
 			);
+			checked.set(absFile, { bindings, diagnostics });
 			report(absFile, diagnostics, logger, next);
 			blocks.push(
 				generateTypeDeclarationBlock(
@@ -280,23 +293,28 @@ export default function starbind(): AstroIntegration {
 						`[starbind] Cannot find Astro component for "${VIRTUAL_PREFIX}${moduleKey}".`,
 					);
 				}
-				// An edit to the file, or to a module it imports, then reloads this module.
-				const modules = new Modules(
-					async (specifier, importer) =>
-						(await this.resolve(specifier, importer))?.id ?? null,
-				);
-				const { bindings, diagnostics } = await modules.settle((read) =>
-					parseTemplate(absFile, source, read),
-				);
-				for (const ids of awaitedBy.values()) ids.delete(id);
-				if (modules.unresolved) unresolvedBy.add(id);
-				else unresolvedBy.delete(id);
+				// The frontmatter runs on the server, so its imports are resolved as the server
+				// resolves them, whichever environment loads the module: a build has checked them so.
+				const readInDev = async () => {
+					const modules = new Modules(resolveInDev as Resolver);
+					const parsed = await modules.settle((read) =>
+						parseTemplate(absFile, source, read),
+					);
+					// An edit to the file, or to a module it imports, then reloads this module.
+					for (const ids of awaitedBy.values()) ids.delete(id);
+					if (modules.unresolved) unresolvedBy.add(id);
+					else unresolvedBy.delete(id);
+					for (const file of [absFile, ...modules.files]) {
+						this.addWatchFile(file);
+						if (parsed.diagnostics.length > 0)
+							awaitedBy.set(file, (awaitedBy.get(file) ?? new Set()).add(id));
+					}
+					return parsed;
+				};
+				const { bindings, diagnostics } = dev
+					? await readInDev()
+					: (checked.get(absFile) as Checked);
 				const [diag] = diagnostics;
-				for (const file of [absFile, ...modules.files]) {
-					this.addWatchFile(file);
-					if (diag !== undefined)
-						awaitedBy.set(file, (awaitedBy.get(file) ?? new Set()).add(id));
-				}
 				// A diagnostic fails the import.
 				if (diag !== undefined)
 					this.error(`[starbind] ${formatDiagnostic(absFile, diag)}`);
