@@ -106,10 +106,8 @@ export function pageDiagnostics(
 			? `<${p.tagName}> on line ${p.line}`
 			: `<${p.tagName}> at ${p.frame.template.name}:${p.line} through <${p.through.name}> on line ${p.through.line}`;
 
-	const byId = new Map<string, Placed[]>();
-	for (const p of placed) byId.set(p.id, [...(byId.get(p.id) ?? []), p]);
 	const diagnostics: BindingDiagnostic[] = [];
-	for (const [id, all] of byId) {
+	for (const [id, all] of Map.groupBy(placed, (p) => p.id)) {
 		const counted: Placed[] = [];
 		for (const p of all.sort((a, b) => lineInPage(a) - lineInPage(b)))
 			if (!p.own || !counted.some((c) => c.own && c.frame === p.frame))

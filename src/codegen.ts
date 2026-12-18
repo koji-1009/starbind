@@ -98,19 +98,13 @@ export function generateTypeDeclarationBlock(
 	for (const b of bindings) {
 		const union = b.domTypes.join(" | ");
 		const params = b.params.map((p) => `${p}: string | number`).join(", ");
-		const type =
+		const [type, mode] =
 			b.params.length > 0
-				? `(${params}) => ${union} | null`
+				? [`(${params}) => ${union} | null`, "found on each call"]
 				: b.isNullable
-					? `${union} | null`
-					: union;
+					? [`${union} | null`, "live conditional/nullable getter"]
+					: [union, "eager required"];
 		const tags = b.tagNames.map((t) => `<${t}>`).join(" | ");
-		const mode =
-			b.params.length > 0
-				? "found on each call"
-				: b.isNullable
-					? "live conditional/nullable getter"
-					: "eager required";
 		lines.push(
 			`\t\t/** ${commentText(`Bound to ${tags} \`id="${idText(b)}"\` (${mode}) in \`${relativeAstroPath}\``)} */`,
 			`\t\treadonly ${JSON.stringify(b.propName)}: ${type};`,

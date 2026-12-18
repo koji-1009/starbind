@@ -62,6 +62,36 @@ function hook<T extends Fn>(h: T | { handler: T } | undefined): T {
 	return typeof h === "function" ? h : h.handler;
 }
 
+/** The dev server configured, its SSR environment resolving with `resolveId`. */
+function configureServer(plugin: Plugin, resolveId = resolveLikeVite): void {
+	hook(plugin.configureServer as Fn)({
+		environments: { ssr: { pluginContainer: { resolveId } } },
+	} as never);
+}
+
+/**
+ * Vite calls hotUpdate for an edited, added or removed file, once per environment, with
+ * the modules it reloads; `loaded` are the module ids the environment has. It reloads a
+ * module itself when a file load watches changes (tests/astro.test.ts).
+ */
+async function hotUpdate(
+	plugin: Plugin,
+	file: string,
+	timestamp: number,
+	loaded: string[] = [],
+	type: "create" | "update" | "delete" = "update",
+) {
+	const environment = {
+		moduleGraph: {
+			getModuleById: (id: string) => (loaded.includes(id) ? { id } : undefined),
+		},
+	};
+	return hook(plugin.hotUpdate as Fn).call(
+		{ environment } as never,
+		{ type, file, timestamp, modules: [] } as never,
+	);
+}
+
 /** The integration set up as Astro sets it up: the plugin, and the types file it injects. */
 async function setup(command: "dev" | "build" = "build") {
 	const logger = fakeLogger();
@@ -113,12 +143,7 @@ async function setup(command: "dev" | "build" = "build") {
 	 */
 	const start = async () => {
 		await done();
-		if (command === "dev")
-			hook(plugin.configureServer as Fn)({
-				environments: {
-					ssr: { pluginContainer: { resolveId: resolveLikeVite } },
-				},
-			} as never);
+		if (command === "dev") configureServer(plugin);
 		await hook(plugin.buildStart as Fn).call({
 			resolve: resolveLikeVite,
 		} as never);
@@ -414,30 +439,6 @@ export function bind(root) {
 	});
 
 	describe("dev server", () => {
-		/**
-		 * Vite calls hotUpdate for an edited, added or removed file, once per environment, with
-		 * the modules it reloads; `loaded` are the module ids the environment has. It reloads a
-		 * module itself when a file load watches changes (tests/astro.test.ts).
-		 */
-		async function hotUpdate(
-			plugin: Plugin,
-			file: string,
-			timestamp: number,
-			loaded: string[] = [],
-			type: "create" | "update" | "delete" = "update",
-		) {
-			const environment = {
-				moduleGraph: {
-					getModuleById: (id: string) =>
-						loaded.includes(id) ? { id } : undefined,
-				},
-			};
-			return hook(plugin.hotUpdate as Fn).call(
-				{ environment } as never,
-				{ type, file, timestamp, modules: [] } as never,
-			);
-		}
-
 		test("an edited component rewrites the types once", async () => {
 			const { plugin, start, typesFile } = await setup("dev");
 			await start();
@@ -809,15 +810,7 @@ import Missing from "../components/ui/missing.ts"; import Tree from "../componen
 		expect(logger.error).not.toHaveBeenCalled();
 
 		let resolveId: typeof resolveLikeVite = resolveLikeVite;
-		hook(plugin.configureServer as Fn)({
-			environments: {
-				ssr: {
-					pluginContainer: {
-						resolveId: (s: string, i: string) => resolveId(s, i),
-					},
-				},
-			},
-		} as never);
+		configureServer(plugin, (s, i) => resolveId(s, i));
 		const buildStart = () =>
 			hook(plugin.buildStart as Fn).call({ resolve: resolveLikeVite } as never);
 		await buildStart();
@@ -842,12 +835,7 @@ import Missing from "../components/ui/missing.ts"; import Tree from "../componen
 		// A module the components are found through changes: the page is reported again.
 		const nested = path.join(srcDir, "components/ui/nested.ts");
 		await writeFile(nested, `export {};`);
-		const hotUpdate = (file: string, timestamp: number) =>
-			hook(plugin.hotUpdate as Fn).call(
-				{} as never,
-				{ file, timestamp, modules: [] } as never,
-			);
-		await hotUpdate(nested, 1);
+		await hotUpdate(plugin, nested, 1);
 		expect(messages()).toEqual([
 			SITE_TITLE,
 			SITE_FOOTER,
@@ -859,9 +847,9 @@ import Missing from "../components/ui/missing.ts"; import Tree from "../componen
 		// The same change in another environment: no second check. A failed check is logged.
 		logger.error.mockClear();
 		resolveId = () => Promise.reject(new Error("resolve failed"));
-		await hotUpdate(nested, 1);
+		await hotUpdate(plugin, nested, 1);
 		expect(messages()).toEqual([]);
-		await hotUpdate(nested, 2);
+		await hotUpdate(plugin, nested, 2);
 		expect(messages()).toEqual(["resolve failed"]);
 	});
 
@@ -869,30 +857,21 @@ import Missing from "../components/ui/missing.ts"; import Tree from "../componen
 	async function startDev() {
 		const { integration, plugin, done, logger } = await setup("dev");
 		await done();
-		hook(plugin.configureServer as Fn)({
-			environments: {
-				ssr: { pluginContainer: { resolveId: resolveLikeVite } },
-			},
-		} as never);
+		configureServer(plugin);
 		await routesResolved(integration, logger);
 		const messages = () => logger.error.mock.calls.map(([message]) => message);
-		const hotUpdate = (file: string, timestamp: number) =>
-			hook(plugin.hotUpdate as Fn).call(
-				{} as never,
-				{ file, timestamp, modules: [] } as never,
-			);
-		return { logger, messages, hotUpdate };
+		return { plugin, logger, messages };
 	}
 
 	test("an edited page outside srcDir is checked again", async () => {
-		const { logger, messages, hotUpdate } = await startDev();
+		const { plugin, logger, messages } = await startDev();
 		logger.error.mockClear();
 		const injected = path.join(root, "node_modules/pkg/Injected.astro");
 		await writeFile(
 			injected,
 			`---\nimport Widget from "pkg/Widget.astro";\n---\n<Widget /><Widget />`,
 		);
-		await hotUpdate(injected, 1);
+		await hotUpdate(plugin, injected, 1);
 		expect(messages()).toEqual([
 			`node_modules/pkg/Injected.astro:4: id "widget" renders twice on this page: <aside> at node_modules/pkg/Widget.astro:1 through <Widget> on line 4, and <aside> at node_modules/pkg/Widget.astro:1 through <Widget> on line 4.`,
 		]);

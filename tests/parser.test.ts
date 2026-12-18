@@ -17,6 +17,9 @@ const idOf = (b: ElementBinding) =>
 const ids = (parsed: ReturnType<typeof parseAstroBindings>) =>
 	parsed.bindings.map((b) => [b.propName, idOf(b)]);
 
+/** What renders nothing certain. */
+const nothing = () => ({ ids: [], components: [], slots: [] });
+
 describe("parseAstroBindings", () => {
 	test("reads the required and conditional elements with an id", () => {
 		const parsed = parseAstroBindings(`---
@@ -1074,7 +1077,6 @@ import type { U } from "./u.ts";
 {a && <Maybe />}`,
 				read,
 			);
-			const nothing = () => ({ ids: [], components: [], slots: [] });
 			expect(parsed.rendered).toEqual({
 				ids: [{ id: "own", tagName: "p", line: 13 }],
 				components: [
@@ -1140,7 +1142,6 @@ import type { U } from "./u.ts";
 <slot name={which} />
 <slot name />
 <slot name={undefined} />`);
-			const nothing = () => ({ ids: [], components: [], slots: [] });
 			expect(parsed.rendered).toEqual({
 				ids: [],
 				components: [
