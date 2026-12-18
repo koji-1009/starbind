@@ -204,7 +204,12 @@ export default function starbind(): AstroIntegration {
 					name: relFromRoot(id),
 					...parseTemplate(id, source, read),
 				});
-				return pageDiagnostics(templateOf({ id: page, source }), templateOf);
+				// Only a template under srcDir has a check of its own.
+				return pageDiagnostics(
+					templateOf({ id: page, source }),
+					templateOf,
+					isSourceFile,
+				);
 			});
 			report(page, diagnostics, logger, next, `page ${page}`);
 		}

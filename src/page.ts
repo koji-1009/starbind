@@ -21,8 +21,9 @@ interface Placed {
 	line: number;
 	frame: Frame;
 	/**
-	 * Whether it is the template's own, not passed to a slot: two of one frame are that
-	 * template's own check's, while markup passed to slots is checked here only.
+	 * Whether it is the own element of a template with a check of its own, not passed to a
+	 * slot: two of one frame are that check's, while markup passed to slots, and a template
+	 * with no check of its own, are checked here only.
 	 */
 	own: boolean;
 	/** The component written in the page that renders it; null for the page's own element. */
@@ -41,11 +42,13 @@ interface Frame {
  * The ids a page always renders twice, each reported at the second, in the page: elements of
  * the page, of the components it always renders, and of the markup passed to their slots,
  * each time it renders. Of a template's own elements rendered once, which its own check
- * reports, only the first counts. `templateOf` reads the template of a component's module.
+ * reports, only the first counts. `templateOf` reads the template of a component's module;
+ * `checked` tells whether a template, by its id, has a check of its own.
  */
 export function pageDiagnostics(
 	page: Template,
 	templateOf: (module: ModuleSource) => Template,
+	checked: (id: string) => boolean,
 ): BindingDiagnostic[] {
 	const placed: Placed[] = [];
 	const inPage = (frame: Frame) => frame.template === page;
@@ -86,7 +89,7 @@ export function pageDiagnostics(
 				inPage(frame)
 					? { name: component.name, line: component.line }
 					: through,
-				true,
+				checked(template.id),
 			);
 		}
 	}
@@ -94,7 +97,7 @@ export function pageDiagnostics(
 		page.rendered,
 		{ template: page, fills: new Map(), open: [page.id] },
 		null,
-		true,
+		checked(page.id),
 	);
 
 	const lineInPage = (p: Placed) => p.through?.line ?? p.line;

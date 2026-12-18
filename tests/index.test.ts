@@ -648,6 +648,7 @@ describe("pages", () => {
 		`${INDEX}:16: id "badge" renders twice on this page: <span> at src/components/ui/Badge.astro:1 through <Badge> on line 16, and <span> at src/components/ui/Badge.astro:1 through <${by}> on line 16.`;
 	const WIDGET = `${INDEX}:17: id "widget" renders twice on this page: <aside> at node_modules/pkg/Widget.astro:1 through <Widget> on line 17, and <aside> at node_modules/pkg/Widget.astro:1 through <Widget> on line 17.`;
 	const INJECTED = `node_modules/pkg/Injected.astro:4: id "widget" renders twice on this page: <aside> on line 4, and <aside> at node_modules/pkg/Widget.astro:1 through <Widget> on line 4.`;
+	const TWICE = `node_modules/pkg/Injected.astro:4: id "twice" renders twice on this page: <i> on line 4, and <b> on line 4.`;
 
 	beforeEach(async () => {
 		await mkdir(path.join(srcDir, "pages"));
@@ -699,8 +700,8 @@ describe("pages", () => {
 			path.join(srcDir, "components/Tree.astro"),
 			`---\nimport Tree from "./Tree.astro";\n---\n<ul id="tree"><Tree /><slot /></ul>`,
 		);
-		// A page an integration injects, from a package; ids twice in its own template are its
-		// own check's.
+		// A page an integration injects, from a package: outside srcDir, no template check of its
+		// own reports ids it renders twice, so the page check does.
 		await writeFile(
 			path.join(root, "node_modules/pkg/Injected.astro"),
 			`---\nimport Widget from "pkg/Widget.astro";\n---\n<Widget /><aside id="widget"></aside><i id="twice"></i><b id="twice"></b>`,
@@ -778,6 +779,7 @@ import Missing from "../components/ui/missing.ts"; import Tree from "../componen
 			BADGE("Def"),
 			WIDGET,
 			INJECTED,
+			TWICE,
 		]);
 
 		// Started once; the same routes again report nothing new.
@@ -869,7 +871,7 @@ import Layout from "@/layouts/Layout.astro";
 import Twice from "../components/Twice.astro";
 import Logo from "../components/Logo.astro";
 import Pick from "../components/Pick.astro";
-import Named from "../components/Named.astro";
+import Named from "../components/Named.astro"; import Repeat from "pkg/Repeat.astro";
 ---
 <header id="top"></header>
 <Layout>
@@ -881,7 +883,12 @@ import Named from "../components/Named.astro";
 <div id="logo"></div>
 <Logo />
 <Pick><div slot={where} id="panel"></div><b slot={null} id="panel"></b></Pick>
-<Named><p id="only"></p></Named><p id="only"></p>`,
+<Named><p id="only"></p></Named><p id="only"></p>
+<Repeat />`,
+		);
+		await writeFile(
+			path.join(root, "node_modules/pkg/Repeat.astro"),
+			`<i id="rep"></i><b id="rep"></b>`,
 		);
 		const { messages } = await startDev();
 		expect(messages()).toEqual([
@@ -892,7 +899,10 @@ import Named from "../components/Named.astro";
 			`${INDEX}:14: id "hero" renders twice on this page: <p> on line 14, and <p> on line 14.`,
 			// Once, as the component's own check reports its second element.
 			`${INDEX}:16: id "logo" renders twice on this page: <div> on line 15, and <img> at src/components/Logo.astro:1 through <Logo> on line 16.`,
+			// Outside srcDir, no check of its own: both count.
+			`${INDEX}:19: id "rep" renders twice on this page: <i> at node_modules/pkg/Repeat.astro:1 through <Repeat> on line 19, and <b> at node_modules/pkg/Repeat.astro:1 through <Repeat> on line 19.`,
 			INJECTED,
+			TWICE,
 		]);
 	});
 });
