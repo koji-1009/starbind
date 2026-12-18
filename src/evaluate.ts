@@ -54,6 +54,15 @@ class ObjectValue extends Map<string, Value> {
 	}
 }
 
+/** A component, an `.astro` module's default export: its text is its code, not known. */
+class Component extends ObjectValue {
+	readonly module: ModuleSource;
+	constructor(module: ModuleSource) {
+		super(null);
+		this.module = module;
+	}
+}
+
 /** A value known at build time. */
 type Value = string | number | Primitive | ObjectValue;
 
@@ -363,6 +372,18 @@ export function evaluateId(
 }
 
 /**
+ * The module of the component a tag names in a scope: an import (`Card`), or a member of one
+ * (`UI.Card`); null for any other.
+ */
+export function componentOf(tag: string, scope: Scope): ModuleSource | null {
+	const [first, ...members] = tag.split(".");
+	let value = scope.get(first as string)?.() ?? null;
+	for (const member of members)
+		value = value instanceof ObjectValue ? (value.get(member) ?? null) : null;
+	return value instanceof Component ? value.module : null;
+}
+
+/**
  * The constants of a template's frontmatter: its top-level `const`s, and what it imports from
  * modules `read` reads, whose own `const`s, imports and exports are followed in turn.
  */
@@ -382,6 +403,11 @@ export function frontmatterScope(
 		const exports = new Map<string, () => Value | null>();
 		// Known before it is linked, so that a cycle of imports ends.
 		modules.set(module.id, exports);
+		if (module.id.endsWith(".astro")) {
+			const component = new Component(module);
+			exports.set("default", () => component);
+			return exports;
+		}
 		// The compiler parses a module as a frontmatter; one it cannot parse has no statements.
 		const { ast } = parse(`---\n${module.source}\n---\n`);
 		link((ast as AstNode).frontmatter as AstNode, module.id, exports);

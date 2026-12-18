@@ -7,7 +7,7 @@ How to change starbind without breaking `README.md`, which is the user-facing co
 starbind makes two things from each `.astro` file under `srcDir`, and only these:
 
 - the Vite virtual module `starbind:<path>`: `bind`, which imports nothing;
-- its declaration, injected as `.astro/integrations/starbind/types.d.ts`.
+- its declaration, written to `.astro/integrations/starbind/bindings.d.ts`, which the injected `.astro/integrations/starbind/types.d.ts` references.
 
 What they are for is README's "The template is the binding": a component's client script reaches the elements its own template gives an `id` through typed references, without selectors: View Binding for Astro. A change serves that or is not made. Do not add what README lists under "Not supported"; point to it when asked.
 
@@ -22,9 +22,10 @@ The repository is the package. `src/` is the whole library, compiled one to one 
 | `src/dom-types.ts` | tag name → DOM interface, id → identifier                                                  | nothing                   |
 | `src/html.ts`      | markup → tags; tags → the namespace each element is parsed in                              | dom-types                 |
 | `src/evaluate.ts`  | expression → id: text from constants (frontmatter, imports) around values left to run time | dom-types                 |
-| `src/parser.ts`    | template → bindings, diagnostics (via `@astrojs/compiler-rs`)                              | dom-types, html, evaluate |
+| `src/parser.ts`    | template → bindings, diagnostics, what it always renders (via `@astrojs/compiler-rs`)      | dom-types, html, evaluate |
+| `src/page.ts`      | a page and the components it always renders → the ids it renders twice                     | evaluate, parser          |
 | `src/codegen.ts`   | bindings → the module (JavaScript) and its declaration                                     | parser                    |
-| `src/index.ts`     | the integration and its Vite plugin (resolve, load, HMR, types file)                       | all                       |
+| `src/index.ts`     | the integration and its Vite plugin (resolve, load, HMR, types file, page check)           | all                       |
 
 | Config                | Checks                                                                                                           |
 | --------------------- | ---------------------------------------------------------------------------------------------------------------- |
@@ -55,7 +56,7 @@ pnpm build    # dist/
 | `tests/codegen.test.ts`           | the generated module and declaration, whole                                                               |
 | `tests/generated.browser.test.ts` | generated modules run in Chromium against the markup of `tests/fixtures/components/*.astro`               |
 | `tests/generated.test.ts`         | the declaration of the same template, and others, compiled by `tsc` against code using them               |
-| `tests/index.test.ts`             | the integration through its hooks, Astro and Vite replaced by what they pass                              |
+| `tests/index.test.ts`             | the integration through its hooks, Astro and Vite replaced by what they pass; the pages' diagnostics      |
 | `tests/package.test.ts`           | what is published: entry points built from `src/`                                                         |
 | `tests/astro.test.ts`             | `astro check` of `tests/fixtures/astro-app/`, and its page from `astro build` and `astro dev` in Chromium |
 
@@ -64,7 +65,7 @@ pnpm build    # dist/
 1. **Test first.** Reproduce with a failing test before touching `src/`.
 2. **Expectations are written by hand.** Generated code and declarations are compared whole.
 3. **Types follow the template**, as closely as TypeScript allows: an element is required only where the template always renders it.
-4. **One component's template.** A diagnostic exists only where a file's types would otherwise not match what its template renders. How components combine on a page is not modelled.
+4. **What the templates decide.** A diagnostic exists only where a file's types would otherwise not match what its template renders, or where its template, or a page with the components it always renders, renders an id twice for certain. What depends on run time (values, which elements render, how many times) is not a diagnostic.
 5. **100% coverage with behaviour tests.** Remove a branch no input reaches instead of testing it artificially.
 6. **The README is the contract.** A user-observable change (generated code, types, diagnostics) updates `README.md`, and `docs/specification.md` where it changes how a template is read, typed or looked up, in the same change.
 7. **Biome** formats and lints (`pnpm format`); a `biome-ignore` needs a reason that holds.

@@ -84,7 +84,7 @@ export function generateRuntimeModule(
 	].join("\n")}\n`;
 }
 
-/** The `declare module "starbind:<moduleKey>"` block of the injected `types.d.ts`. */
+/** The `declare module "starbind:<moduleKey>"` block of `bindings.d.ts`. */
 export function generateTypeDeclarationBlock(
 	moduleKey: string,
 	relativeAstroPath: string,
