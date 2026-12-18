@@ -51,7 +51,7 @@ const { showPromo = false, photos } = Astro.props;
 
 `src/components/OrderForm.astro` is the module `starbind:components/OrderForm`: the path under `srcDir`, without `.astro`. The integration takes no options.
 
-The declarations are written to `.astro/integrations/starbind/types.d.ts` whenever Astro loads its config (`astro dev`, `astro build`, `astro check`, `astro sync`), and `astro dev` rewrites them when a `.astro` file is edited, added or removed. Astro references the file from `.astro/types.d.ts`, which Astro's tsconfigs include:
+The declarations are written to `.astro/integrations/starbind/types.d.ts` whenever Astro loads its config (`astro dev`, `astro build`, `astro check`, `astro sync`), and `astro dev` rewrites them when a `.astro` file is edited, added or removed, or a module whose constants its ids use is edited or created. Astro references the file from `.astro/types.d.ts`, which Astro's tsconfigs include:
 
 ```json
 {
@@ -73,17 +73,40 @@ A script works with its own component's elements. Looking into a parent's or a c
 
 ## References
 
-| Markup                                        | Type in `Refs`                            | Looked up                                      |
-| --------------------------------------------- | ----------------------------------------- | ---------------------------------------------- |
-| `<select id="plan-type">` outside any `{…}`   | `readonly planType: HTMLSelectElement`    | once, when `bind(root)` runs; missing → throws |
-| `{cond && <div id="banner" />}` (conditional) | `readonly banner: HTMLDivElement \| null` | on every access (getter)                       |
+| Markup                                           | Type in `Refs`                                                      | Looked up                                      |
+| ------------------------------------------------ | ------------------------------------------------------------------- | ---------------------------------------------- |
+| `<select id="plan-type">` outside any `{…}`      | `readonly planType: HTMLSelectElement`                              | once, when `bind(root)` runs; missing → throws |
+| `{cond && <div id="banner" />}` (conditional)    | `readonly banner: HTMLDivElement \| null`                           | on every access (getter)                       |
+| ``<li id={`row-${item.id}`}>`` (set at run time) | `readonly row: (itemId: string \| number) => HTMLLIElement \| null` | on every call                                  |
 
 - **Names.** Ids become camelCase identifiers (`plan-type` → `planType`, `2nd-step` → `_2ndStep`).
 - **Types.** Each tag is typed by your project's `lib.dom` (HTML, SVG, MathML, and custom elements declared in `HTMLElementTagNameMap`). An `id` bound on different tags is typed by the union of their interfaces.
 - **Required vs. nullable.** An element is required when the template always renders it — in the markup, or in every branch of a ternary (`{a ? <input id="x" /> : <textarea id="x" />}`). It is nullable anywhere it may be absent (`{a && …}`, a component's children or props, a `<slot>`'s fallback). Conditional getters are live: elements rendered after `bind` are found, and removed ones are not kept.
-- **Repeated elements.** An `id` rendered many times (such as inside `.map`) is still one reference, and `bind` finds the first. To reach repeated items, put the `id` on the element that holds them (`ui.photoCards.children`).
+- **Repeated elements.** An `id` rendered many times (such as inside `.map`) is still one reference, and `bind` finds the first. To reach repeated items, put the `id` on the element that holds them (`ui.photoCards.children`), or give each its own from its item (``id={`photo-${photo.id}`}``, [ids set at run time](#references)).
+- **Ids from constants.** An `id={…}` that starbind can evaluate at build time is bound as if written as text: literals joined with template literals or `+`, rendered as Astro renders them (`String(value)`), the frontmatter's top-level `const`s, and constants imported from modules by relative paths, including the properties of objects written `as const`. Ids kept in one module stay apart across components:
 
-For the full rules — static `id` forms, character references, inert elements, `<script>` and `<style>`, Astro directives (`set:html`, `set:text`, `is:raw`), and SVG / MathML namespaces — see [docs/specification.md](https://github.com/koji-1009/starbind/blob/main/docs/specification.md).
+  ```ts
+  // src/components/ids.ts
+  export const ORDER_IDS = { planType: "order-plan-type" } as const;
+  ```
+
+  ```astro
+  ---
+  import { ORDER_IDS } from "./ids";
+  ---
+  <select id={ORDER_IDS.planType}>…</select> <!-- ui.orderPlanType: HTMLSelectElement -->
+  ```
+
+- **Ids set at run time.** What starbind cannot evaluate (a prop, a `.map` item) is left to run time: the reference is a function of those values, which finds the element whose id they make, on each call. It is named for the id's text, else for its values (`id={item.slug}` → `ui.itemSlug(itemSlug)`), and its parameters for their expressions. Since `bind` finds the first element with an id, a function is typed by every element whose id its values may make:
+
+  ```astro
+  <div id="photo-cards">
+  	{photos.map((photo) => <button id={`photo-${photo.id}`}>…</button>)}
+  </div>
+  <!-- ui.photo(photoId): HTMLButtonElement | HTMLDivElement | null, as `photo-${photoId}` may be "photo-cards" -->
+  ```
+
+For the full rules — static `id` forms, the expressions starbind evaluates and what it leaves to run time, character references, inert elements, `<script>` and `<style>`, Astro directives (`set:html`, `set:text`, `is:raw`), and SVG / MathML namespaces — see [docs/specification.md](https://github.com/koji-1009/starbind/blob/main/docs/specification.md).
 
 ## `bind`
 
@@ -91,7 +114,7 @@ For the full rules — static `id` forms, character references, inert elements, 
 bind(root: ParentNode): Refs;
 ```
 
-`bind` looks up the template's elements in `root`, an element or `document`, `root` included: the required ones when it runs, the others on each access. So a component rendered more than once binds each of its copies through its outermost element, `id` or not.
+`bind` looks up the template's elements in `root`, an element or `document`, `root` included: the required ones when it runs, the others on each access or call. So a component rendered more than once binds each of its copies through its outermost element, `id` or not.
 
 With `<ClientRouter />`, a component's script runs only once, and each navigation swaps in new elements. Call `bind` in an `astro:page-load` listener, which fires on the first load and after each navigation, so that the references are the current page's:
 
@@ -124,7 +147,7 @@ Each diagnostic names its file and line (`src/components/OrderForm.astro:3: …`
 
 - an `id` with no letter or digit;
 - an `id` written in HTML with `&` (`id="a&amp;b"`): write it as `id={"…"}`;
-- two ids that become the same identifier (`plan-type` and `plan_type`).
+- two ids that become the same identifier (`plan-type` and `plan_type`, or `row` and `` `row-${id}` ``).
 
 A template the Astro compiler cannot parse is Astro's to report.
 
@@ -133,7 +156,6 @@ A template the Astro compiler cannot parse is Astro's to report.
 - Reaching another component's elements: a parent's, or those a child renders. Share an element by passing its reference in code.
 - Checking how pages combine components: which components a page renders, how many times, or what goes into which slot.
 - Files other than `.astro` under `srcDir`: framework components (`.jsx`, `.vue`, `.svelte`, …), Markdown and MDX.
-- Names computed at run time: `id={name}`.
 - Following `<ClientRouter />` navigations: `bind` has to be called again for each page, and only on pages that render the component (see [`bind`](#bind)).
 - Events, state and rendering: starbind changes neither the template nor the HTML it renders.
 

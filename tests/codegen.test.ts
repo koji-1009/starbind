@@ -20,11 +20,36 @@ const { show, items } = Astro.props;
 	{show ? <p id="note" /> : <span id="note" />}
 </form>`;
 
+/** Ids set at run time: each binding is a function of the values. */
+const RUN_TIME = `<ul>{items.map((item) => <li id={\`row-\${item.id}\`}></li>)}</ul>
+<p id={"cell-" + x + "-" + y}></p>
+<i id={slug}></i>`;
+
 describe("generateRuntimeModule", () => {
+	test("an id set at run time is a function that finds the element by the id its values make", () => {
+		expect(
+			generateRuntimeModule("Rows", bindingsOf(RUN_TIME)),
+		).toBe(`function find(root, id) {
+	if (id === "") return null;
+	const selector = "#" + CSS.escape(id);
+	return root.matches?.(selector) ? root : root.querySelector(selector);
+}
+
+export function bind(root) {
+	return {
+		"row": (p0) => find(root, "row-" + String(p0)),
+		"cell": (p0, p1) => find(root, "cell-" + String(p0) + "-" + String(p1)),
+		"slug": (p0) => find(root, String(p0)),
+	};
+}
+`);
+	});
+
 	test("finds required elements when bind runs, conditional ones on each access, and imports nothing", () => {
 		expect(
 			generateRuntimeModule("components/OrderForm", bindingsOf(SOURCE)),
 		).toBe(`function find(root, id) {
+	if (id === "") return null;
 	const selector = "#" + CSS.escape(id);
 	return root.matches?.(selector) ? root : root.querySelector(selector);
 }
@@ -56,6 +81,7 @@ export function bind(root) {
 		expect(
 			generateRuntimeModule("Plain", bindingsOf(`{a && <p id="a"></p>}`)),
 		).toBe(`function find(root, id) {
+	if (id === "") return null;
 	const selector = "#" + CSS.escape(id);
 	return root.matches?.(selector) ? root : root.querySelector(selector);
 }
@@ -96,6 +122,27 @@ describe("generateTypeDeclarationBlock", () => {
 		readonly "photoCards": ${dom("ul")};
 		/** Bound to <p> | <span> \`id="note"\` (eager required) in \`src/components/OrderForm.astro\` */
 		readonly "note": ${dom("p")} | ${dom("span")};
+	}
+
+	export function bind(root: ParentNode): Refs;
+}`);
+	});
+
+	test("an id set at run time is a function of its values, typed by every element whose id they may make", () => {
+		expect(
+			generateTypeDeclarationBlock(
+				"Rows",
+				"src/Rows.astro",
+				bindingsOf(RUN_TIME),
+			),
+		).toBe(`declare module "starbind:Rows" {
+	export interface Refs {
+		/** Bound to <li> | <i> \`id="row-\${itemId}"\` (found on each call) in \`src/Rows.astro\` */
+		readonly "row": (itemId: string | number) => ${dom("li")} | ${dom("i")} | null;
+		/** Bound to <p> | <i> \`id="cell-\${x}-\${y}"\` (found on each call) in \`src/Rows.astro\` */
+		readonly "cell": (x: string | number, y: string | number) => ${dom("p")} | ${dom("i")} | null;
+		/** Bound to <i> | <li> | <p> \`id="\${slug}"\` (found on each call) in \`src/Rows.astro\` */
+		readonly "slug": (slug: string | number) => ${dom("i")} | ${dom("li")} | ${dom("p")} | null;
 	}
 
 	export function bind(root: ParentNode): Refs;

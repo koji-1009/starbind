@@ -3,7 +3,7 @@
 // declarations; the page that astro build and astro dev serve binds in Chromium.
 
 import { execFile, spawn } from "node:child_process";
-import { readFile, writeFile } from "node:fs/promises";
+import { readFile, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
@@ -76,6 +76,10 @@ async function boundPage(url: string) {
 		await text("page-status").toBe("ready");
 		await text("selected-count").toBe("2");
 		await text("bound-at").toMatch(/^bound \(rendered at /);
+		// An id set at run time, found by the value passed.
+		await expect
+			.poll(() => page.locator("#photo-b").getAttribute("title"))
+			.toBe("found");
 		return { errors, loads };
 	} finally {
 		await browser.close();
@@ -116,6 +120,51 @@ describe("an Astro project using starbind", { timeout: 120_000 }, () => {
 					.toContain('"addedLater"');
 			} finally {
 				await writeFile(file, original);
+			}
+		});
+	});
+
+	test("in astro dev, an edit to a module a component imports its ids from reaches the component's module", async () => {
+		const file = path.join(app, "src/components/ids.ts");
+		const original = await readFile(file, "utf8");
+		await serve("dev", async (url) => {
+			const module = () =>
+				fetch(`${url}/@id/__x00__starbind:components/ServerClock`).then((r) =>
+					r.text(),
+				);
+			expect(await module()).toContain('"bound-at"');
+			try {
+				await writeFile(file, original.replace('"bound"', '"edited"'));
+				await expect.poll(module, { timeout: 30_000 }).toContain('"edited-at"');
+			} finally {
+				await writeFile(file, original);
+			}
+		});
+	});
+
+	test("in astro dev, creating a module a component imports its ids from reaches the component's module", async () => {
+		const file = path.join(app, "src/components/ServerClock.astro");
+		const later = path.join(app, "src/components/later.ts");
+		const original = await readFile(file, "utf8");
+		await serve("dev", async (url) => {
+			const module = () =>
+				fetch(`${url}/@id/__x00__starbind:components/ServerClock`).then((r) =>
+					r.text(),
+				);
+			try {
+				await writeFile(
+					file,
+					`${original.replace("---\n", '---\nimport { LATER } from "./later";\n')}\n<i id={LATER}></i><i id="waiting"></i>\n`,
+				);
+				await expect.poll(module, { timeout: 30_000 }).toContain('"waiting"');
+				expect(await module()).not.toContain('"createdLater"');
+				await writeFile(later, `export const LATER = "created-later";\n`);
+				await expect
+					.poll(module, { timeout: 30_000 })
+					.toContain('"createdLater"');
+			} finally {
+				await writeFile(file, original);
+				await rm(later, { force: true });
 			}
 		});
 	});

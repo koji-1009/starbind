@@ -1,9 +1,12 @@
 ---
+import { CLOCK_IDS } from "./ids";
+
 const renderedAt = new Date().toISOString();
 ---
 
 <p>
-	<output id="bound-at" data-rendered-at={renderedAt}>not bound</output>
+	<!-- An id from a constant another module exports is bound by the string Astro renders. -->
+	<output id={CLOCK_IDS.boundAt} data-rendered-at={renderedAt}>not bound</output>
 </p>
 
 <!-- Rendered as written, so bound; Astro processes the <style>, so it is not. -->
