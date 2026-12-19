@@ -200,14 +200,17 @@ async function buildConstants(
 		env,
 		site: astro.site,
 		generator: `Astro v${version}`,
-		// Vite gives a JSON module's top-level keys as named exports unless told not to.
+		// Vite gives a JSON module's top-level keys as named exports unless told not to
+		// (https://github.com/vitejs/vite/blob/v8.4.4/packages/vite/src/node/plugins/json.ts#L2-L6).
 		jsonNamedExports: config.json?.namedExports !== false,
 	};
 }
 
 /**
  * What a route decides of `Astro` for the page it renders: `Astro.routePattern`,
- * `Astro.isPrerendered`, and `Astro.params`, empty for a route with no parameter.
+ * `Astro.isPrerendered`, and `Astro.params`, empty for a route with no parameter, as the route
+ * Astro resolves gives them
+ * (https://github.com/withastro/astro/blob/astro@7.5.2/packages/astro/src/types/public/integrations.ts#L529-L549).
  */
 function routeOf(route: IntegrationResolvedRoute): PageRoute {
 	return {

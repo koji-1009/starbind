@@ -976,7 +976,7 @@ import * as TWO from "./class";
 
 			test("JSON modules give the whole as `default` and each top-level key that is a name, but a reserved word, by its name; an `.astro` module exports what its frontmatter exports", () => {
 				const modules: Record<string, string> = {
-					"./ids.json": `{ "card": "card", "let": "reserved", "a-b": "dashed", "café": "named", "nested": { "a": "n" } }`,
+					"./ids.json": `{ "card": "card", "let": "reserved", "globalThis": "global", "a-b": "dashed", "café": "named", "nested": { "a": "n" } }`,
 					"./list.json": `["l"]`,
 					"./bad.json": `{`,
 					"./C.astro": `---\nexport const FROM_ASTRO = "from-astro";\nexport const MARKUP = <i></i>;\nconst local = "x";\n---\n<p></p>`,
@@ -987,7 +987,7 @@ import * as TWO from "./class";
 				};
 				const parsed = parseAstroBindings(
 					`---
-import { card, "let" as reserved, "a-b" as dashed, café, nested } from "./ids.json";
+import { card, "let" as reserved, "globalThis" as global, "a-b" as dashed, café, nested } from "./ids.json";
 import list, { length } from "./list.json";
 import bad from "./bad.json";
 import C, { FROM_ASTRO, local, MARKUP } from "./C.astro";
@@ -995,6 +995,7 @@ import C, { FROM_ASTRO, local, MARKUP } from "./C.astro";
 <p id={MARKUP}></p>
 <p id={card}></p>
 <p id={reserved}></p>
+<p id={global}></p>
 <p id={dashed}></p>
 <p id={café}></p>
 <p id={nested.a}></p>
@@ -1011,6 +1012,7 @@ import C, { FROM_ASTRO, local, MARKUP } from "./C.astro";
 					["MARKUP", "{MARKUP}"],
 					["card", "card"],
 					["reserved", "{reserved}"],
+					["global", "{global}"],
 					["dashed", "{dashed}"],
 					["named", "named"],
 					// An object or an array a module gives may be changed by any module importing it.

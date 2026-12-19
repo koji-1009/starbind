@@ -75,7 +75,10 @@ export interface Slots {
 /**
  * The slots a tag's passes pass, evaluated where the tag renders (`frame`; null for a template's
  * own check): each pass replaces any of its name before it; a pass of a name not known may
- * replace any; one by a test not known may be made, or not.
+ * replace any; one by a test not known may be made, or not. The compiler passes the slots as
+ * one object, later keys replacing earlier ones
+ * (https://github.com/withastro/compiler-rs/blob/v0.6.0/crates/astro_codegen/src/printer/slots.rs#L527-L722),
+ * merged by Astro (https://github.com/withastro/astro/blob/@astrojs/runtime@0.1.4/packages/runtime/src/server/index.ts#L51).
  */
 export function evaluateSlots(
 	passes: SlotPass[],
@@ -124,6 +127,7 @@ export function evaluateSlots(
  * render as its attributes, in the order of their keys, and the browser keeps the first that is
  * an `id` (in any case), `null` and `undefined` rendering none. `pass` is the pass that gives
  * it; `open`, whether a spread whose properties are not known comes first, which may give it.
+ * The sources are those of `readStringTagId` in parser.ts.
  */
 export function elementId(
 	passes: Pass[],

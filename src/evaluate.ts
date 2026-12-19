@@ -177,7 +177,14 @@ export interface Frame {
 	astro(key: string): Known | Unknown;
 }
 
-/** What `Astro` has that the page it renders in decides. */
+/**
+ * What `Astro` has that the page it renders in decides: the route's pattern and whether it is
+ * prerendered (https://github.com/withastro/astro/blob/astro@7.5.2/packages/astro/src/core/fetch/fetch-state.ts#L641-L642),
+ * and its params, `{}` for a route with none
+ * (https://github.com/withastro/astro/blob/astro@7.5.2/packages/astro/src/core/render/params-and-props.ts#L86-L87).
+ * `Astro.url` is the request's, which a rewrite changes
+ * (https://github.com/withastro/astro/blob/astro@7.5.2/packages/astro/src/core/rewrites/handler.ts#L73).
+ */
 export const PAGE_KEYS: ReadonlySet<string> = new Set([
 	"routePattern",
 	"params",
@@ -247,7 +254,11 @@ export class Markup extends ObjectValue {
 	}
 }
 
-/** `Fragment`, which renders its children, as a component Astro gives every template. */
+/**
+ * `Fragment`, which renders its default slot, as a component the compiler imports into every
+ * template (https://github.com/withastro/compiler-rs/blob/v0.6.0/crates/astro_codegen/src/printer/mod.rs#L670),
+ * so a name may hold it (`const Wrap = Fragment;`).
+ */
 export const FRAGMENT = new ObjectValue({ kind: "function" });
 
 /** `Astro.slots`, whose `has` tells whether a slot is passed markup where the template renders. */
@@ -1489,7 +1500,15 @@ export function frontmatterScope(
 		modules.set(module.id, exports);
 		if (module.id.endsWith(".json")) {
 			// Vite's: the whole as `default`, and each top-level key of an object that is an
-			// identifier, but a reserved word, by its name. Each is a new object, which may change.
+			// identifier, but a reserved word, `arguments`, `eval` or a value property of the global
+			// object, by its name. Each is a new object, which may change. Vite 8 gives JSON to
+			// rolldown's plugin (https://github.com/vitejs/vite/blob/v8.4.4/packages/vite/src/node/plugins/index.ts#L130),
+			// which exports a key by name only for an object
+			// (https://github.com/rolldown/rolldown/blob/v1.5.0/crates/rolldown_plugin_vite_json/src/lib.rs#L47)
+			// that is a valid name
+			// (https://github.com/rolldown/rolldown/blob/v1.5.0/crates/rolldown_plugin_utils/src/data_to_esm.rs#L75,
+			// https://github.com/rolldown/rolldown/blob/v1.5.0/crates/rolldown_utils/src/ecmascript.rs#L14-L25,
+			// https://github.com/oxc-project/oxc/blob/crates_v0.162.0/crates/oxc_syntax/src/keyword.rs#L35-L95).
 			let data: unknown;
 			try {
 				data = JSON.parse(module.source);
@@ -1509,7 +1528,7 @@ export function frontmatterScope(
 					if (
 						EXPORTED_KEY.test(key) &&
 						!RESERVED.has(key) &&
-						!["undefined", "NaN", "Infinity"].includes(key)
+						!["undefined", "NaN", "Infinity", "globalThis"].includes(key)
 					) {
 						const value = seal(natives.from(item));
 						exports.names.set(key, () => value);
@@ -1517,7 +1536,9 @@ export function frontmatterScope(
 			return exports;
 		}
 		// The compiler parses a module as a frontmatter; one it cannot parse has no statements.
-		// Of an `.astro` module, Astro exports what its frontmatter exports, and its component.
+		// Of an `.astro` module, Astro exports what its frontmatter exports, which the compiler
+		// hoists into the module, and its component
+		// (https://github.com/withastro/compiler-rs/blob/v0.6.0/crates/astro_codegen/src/printer/mod.rs#L653-L663).
 		const astroModule = module.id.endsWith(".astro");
 		const { ast } = parse(
 			astroModule ? module.source : `---\n${module.source}\n---\n`,

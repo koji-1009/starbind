@@ -370,7 +370,13 @@ function isBlank(node: AstNode): boolean {
 	return node.type === "JSXText" && (node.value as string).trim() === "";
 }
 
-/** A component's children that pass a slot: not white space, a comment, nor nothing (`{}`). */
+// How a tag's children pass slots follows Astro's compiler (@astrojs/compiler-rs v0.6.0), which
+// exposes it in no API: https://github.com/withastro/compiler-rs/blob/v0.6.0/crates/astro_codegen/src/printer/slots.rs
+
+/**
+ * A component's children that pass a slot: not white space, a comment, nor nothing (`{}`)
+ * (https://github.com/withastro/compiler-rs/blob/v0.6.0/crates/astro_codegen/src/printer/slots.rs#L471-L482).
+ */
 function passing(child: AstNode): boolean {
 	return (
 		!isBlank(child) &&
@@ -382,7 +388,10 @@ function passing(child: AstNode): boolean {
 	);
 }
 
-/** The `slot` attribute Astro reads of an element: the first with a value. */
+/**
+ * The `slot` attribute Astro reads of an element: the first with a value
+ * (https://github.com/withastro/compiler-rs/blob/v0.6.0/crates/astro_codegen/src/printer/slots.rs#L36-L56).
+ */
 function slotAttribute(element: AstNode): AstNode | undefined {
 	return ((element.openingElement as AstNode).attributes as AstNode[]).find(
 		(a) =>
@@ -395,7 +404,10 @@ function slotAttribute(element: AstNode): AstNode | undefined {
 	);
 }
 
-/** The statements a function's `return`s may be in. */
+/**
+ * The statements a function's `return`s may be in
+ * (https://github.com/withastro/compiler-rs/blob/v0.6.0/crates/astro_codegen/src/printer/slots.rs#L393-L467).
+ */
 function collectFromStatements(statements: unknown[], out: AstNode[]): void {
 	for (const statement of statements) {
 		if (!isNode(statement)) continue;
@@ -435,7 +447,11 @@ function collectFromStatements(statements: unknown[], out: AstNode[]): void {
 	}
 }
 
-/** A function a call is passed, or an arrow: what it returns. */
+/**
+ * A function a call is passed, or an arrow: what it returns
+ * (https://github.com/withastro/compiler-rs/blob/v0.6.0/crates/astro_codegen/src/printer/slots.rs#L241-L255,
+ * https://github.com/withastro/compiler-rs/blob/v0.6.0/crates/astro_codegen/src/printer/slots.rs#L368-L391).
+ */
 function collectFromFunction(fn: AstNode, out: AstNode[]): void {
 	if (fn.type === "ArrowFunctionExpression" && fn.expression)
 		collectSlots(fn.body, out);
@@ -446,7 +462,8 @@ function collectFromFunction(fn: AstNode, out: AstNode[]): void {
  * The `slot` attributes of the elements an expression renders as the compiler finds them,
  * which decide the slots it passes: the element it is; of a ternary, both branches; of `&&`,
  * `||` and `??`, the right side; what a call's functions return, and its arguments, and its
- * receiver's; an array's items.
+ * receiver's; an array's items
+ * (https://github.com/withastro/compiler-rs/blob/v0.6.0/crates/astro_codegen/src/printer/slots.rs#L257-L357).
  */
 function collectSlots(node: unknown, out: AstNode[]): void {
 	if (!isNode(node)) return;
@@ -555,7 +572,8 @@ function innerExpression(node: unknown): AstNode {
  * it renders; with more, the slots its value gives as it renders ("merged"); with an array of
  * them, or with a slot named by what a function in it declares
  * (`{items.map((i) => <p slot={i.slot} />)}`), those its value gives, collected from arrays
- * ("collected").
+ * ("collected")
+ * (https://github.com/withastro/compiler-rs/blob/v0.6.0/crates/astro_codegen/src/printer/slots.rs#L89-L149).
  */
 function expressionSlots(
 	expression: unknown,
@@ -957,7 +975,13 @@ export function parseAstroBindings(
 	 * The id of an element a string names (`<Tag id="x" {...rest}>`): its props, as Astro merges
 	 * them, the last of a name winning, render as its attributes, and the browser keeps the first
 	 * that is an `id`. Where a spread whose properties are not known may set it, the id written
-	 * may be absent.
+	 * may be absent. The compiler passes the props as one object, in order
+	 * (https://github.com/withastro/compiler-rs/blob/v0.6.0/crates/astro_codegen/src/printer/components.rs#L352-L510),
+	 * which Astro renders by its keys for a string
+	 * (https://github.com/withastro/astro/blob/@astrojs/runtime@0.1.4/packages/runtime/src/internal/server/render/component.ts#L303-L310,
+	 * https://github.com/withastro/astro/blob/@astrojs/runtime@0.1.4/packages/runtime/src/internal/server/render/util.ts#L222),
+	 * `null` and `undefined` as none
+	 * (https://github.com/withastro/astro/blob/@astrojs/runtime@0.1.4/packages/runtime/src/internal/server/render/util.ts#L140-L141).
 	 */
 	function readStringTagId(
 		opening: AstNode,
@@ -1072,7 +1096,11 @@ export function parseAstroBindings(
 	/**
 	 * An element a component renders as its own (`Fragment`, or one a string names): what its
 	 * children pass to its slots that it renders, the default slot of a `Fragment`, every slot
-	 * of an element, renders where it does, for certain where that pass is.
+	 * of an element, renders where it does, for certain where that pass is. Astro renders a
+	 * `Fragment`'s default slot only
+	 * (https://github.com/withastro/astro/blob/@astrojs/runtime@0.1.4/packages/runtime/src/internal/server/render/component.ts#L427-L428),
+	 * and every slot of a string's element
+	 * (https://github.com/withastro/astro/blob/@astrojs/runtime@0.1.4/packages/runtime/src/internal/server/render/component.ts#L303-L305).
 	 */
 	function visitElementLike(
 		node: AstNode,
@@ -1125,7 +1153,8 @@ export function parseAstroBindings(
 	 * the default slot's children (those without a `slot`, and each `{…}` with no element with
 	 * one); then each slot named as text (`slot="a"`, and each `{…}` with one element with it);
 	 * then each child with a slot named by an expression; then each `{…}` with one element with
-	 * one; then each `{…}` with more, whose value gives its slots as it renders.
+	 * one; then each `{…}` with more, whose value gives its slots as it renders
+	 * (https://github.com/withastro/compiler-rs/blob/v0.6.0/crates/astro_codegen/src/printer/slots.rs#L527-L722).
 	 */
 	function childSlots(node: AstNode, ctx: Context, recording: boolean) {
 		const opening = node.openingElement as AstNode;
@@ -1270,7 +1299,13 @@ export function parseAstroBindings(
 	 * element, the slot its `slot` names (`default` without one); a ternary, its branches by its
 	 * test; `&&`, `||` and `??`, their right side by their test, else their left side's value,
 	 * an object of which may pass any slot; an array, collected, each item's; anything else,
-	 * any slot. `leaves` gets each element and the fill it renders in.
+	 * any slot. `leaves` gets each element and the fill it renders in. The compiler turns each
+	 * element into an object of its slot
+	 * (https://github.com/withastro/compiler-rs/blob/v0.6.0/crates/astro_codegen/src/printer/slots.rs#L1156-L1220),
+	 * collects arrays
+	 * (https://github.com/withastro/compiler-rs/blob/v0.6.0/crates/astro_codegen/src/printer/slots.rs#L748-L752),
+	 * and Astro merges objects and what functions return, leaving out other values
+	 * (https://github.com/withastro/astro/blob/@astrojs/runtime@0.1.4/packages/runtime/src/server/index.ts#L51).
 	 */
 	function passesOfValue(
 		node: unknown,
