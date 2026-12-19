@@ -159,7 +159,8 @@ describe("an Astro project using starbind", { timeout: 120_000 }, () => {
 			try {
 				await writeFile(
 					file,
-					`${original.replace("---\n", '---\nimport { LATER } from "./later";\n')}\n<i id={LATER}></i><i id="waiting"></i>\n`,
+					// The checkout may end its lines with \r\n, as Git does on Windows.
+					`${original.replace(/^---\r?\n/, '---\nimport { LATER } from "./later";\n')}\n<i id={LATER}></i><i id="waiting"></i>\n`,
 				);
 				await expect.poll(module, { timeout: 30_000 }).toContain('"waiting"');
 				expect(await module()).not.toContain('"createdLater"');
