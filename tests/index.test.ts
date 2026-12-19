@@ -33,6 +33,9 @@ function fakeLogger() {
 	return { error: vi.fn() };
 }
 
+/** A path as Vite writes it, in ids and in the files it passes: with `/`, on Windows too. */
+const vitePath = (p: string) => p.split(path.sep).join("/");
+
 /**
  * Vite's resolution, as the plugin is given it: a relative path, the `@/` alias of srcDir, or
  * a package in node_modules, as written, with `.ts` added, or as a folder's `index.ts`; a
@@ -42,7 +45,9 @@ function fakeLogger() {
 async function resolveLikeVite(specifier: string, importer: string) {
 	if (specifier.startsWith("virtual:")) return { id: `\0${specifier}` };
 	if (specifier.startsWith("optimized:"))
-		return { id: path.join(root, "node_modules/.vite/deps/dep.js?v=1") };
+		return {
+			id: vitePath(path.join(root, "node_modules/.vite/deps/dep.js?v=1")),
+		};
 	const base = specifier.startsWith("@/")
 		? path.join(srcDir, specifier.slice(2))
 		: /^\.\.?\//.test(specifier)
@@ -50,7 +55,7 @@ async function resolveLikeVite(specifier: string, importer: string) {
 			: path.join(root, "node_modules", specifier);
 	for (const file of [base, `${base}.ts`, path.join(base, "index.ts")]) {
 		const stat = await fs.stat(file).catch(() => null);
-		if (stat?.isFile()) return { id: `${file}?v=1` };
+		if (stat?.isFile()) return { id: `${vitePath(file)}?v=1` };
 	}
 	return null;
 }
@@ -88,7 +93,7 @@ async function hotUpdate(
 	};
 	return hook(plugin.hotUpdate as Fn).call(
 		{ environment } as never,
-		{ type, file, timestamp, modules: [] } as never,
+		{ type, file: vitePath(file), timestamp, modules: [] } as never,
 	);
 }
 
@@ -138,15 +143,18 @@ async function setup(command: "dev" | "build" = "build") {
 			logger,
 		} as never);
 	/**
-	 * Astro's config done, then Vite started as it starts: in dev the server is configured
-	 * first; each environment then runs buildStart, with Vite's resolution.
+	 * Astro's config done, then Vite started as it starts. A server, astro dev's or the one
+	 * astro build starts to sync content, is configured first, and runs buildStart in its
+	 * client environment only; a build without one runs it in each environment, a server's
+	 * first. `resolve` is the resolution of the environment that runs it.
 	 */
-	const start = async () => {
+	const start = async ({
+		server = command === "dev",
+		resolve = resolveLikeVite,
+	} = {}) => {
 		await done();
-		if (command === "dev") configureServer(plugin);
-		await hook(plugin.buildStart as Fn).call({
-			resolve: resolveLikeVite,
-		} as never);
+		if (server) configureServer(plugin);
+		await hook(plugin.buildStart as Fn).call({ resolve } as never);
 	};
 	const types = () => readFile(typesFile, "utf8");
 	return {
@@ -356,7 +364,10 @@ export function bind(root) {
 	};
 }
 `);
-		expect(watched).toEqual([path.join(srcDir, "components/Card.astro")]);
+		// As Vite writes a file, which it resolves a watched file as.
+		expect(watched).toEqual([
+			vitePath(path.join(srcDir, "components/Card.astro")),
+		]);
 	});
 
 	test("watches the modules a component imports, so that an edit to one reloads the module: Vite resolves a watched file as an import, so only files that exist", async () => {
@@ -370,8 +381,8 @@ export function bind(root) {
 		const { code, watched } = await load(plugin, "starbind:Uses");
 		expect(code).toContain('"plan": _e0');
 		expect(watched).toEqual([
-			path.join(srcDir, "Uses.astro"),
-			path.join(srcDir, "ids.ts"),
+			vitePath(path.join(srcDir, "Uses.astro")),
+			vitePath(path.join(srcDir, "ids.ts")),
 		]);
 	});
 
@@ -411,9 +422,18 @@ export function bind(root) {
 			expect(watched).toEqual([]);
 		});
 
-		test("in astro dev, as the dev server's SSR environment resolves", async () => {
-			const { plugin, start } = await setup("dev");
-			await start();
+		test("in a build that syncs content first, as the SSR environment of the server it syncs with resolves, though that server checks them in its client environment", async () => {
+			const { plugin, start, types } = await setup();
+			await start({ server: true, resolve: resolveInBrowser });
+			expect(await types()).toContain('readonly "onServer"');
+			const { code } = await load(plugin, "starbind:Cond", resolveInBrowser);
+			expect(code).toContain('"onServer": _e0');
+		});
+
+		test("in astro dev, as the dev server's SSR environment resolves, from the first check, which the server runs in its client environment", async () => {
+			const { plugin, start, types } = await setup("dev");
+			await start({ resolve: resolveInBrowser });
+			expect(await types()).toContain('readonly "onServer"');
 			const { code } = await load(plugin, "starbind:Cond", resolveInBrowser);
 			expect(code).toContain('"onServer": _e0');
 		});
@@ -427,6 +447,15 @@ export function bind(root) {
 		);
 		await expect(load(plugin, "starbind:../Outside")).rejects.toThrow(
 			'[starbind] "starbind:../Outside" is outside srcDir.',
+		);
+	});
+
+	test("a build finds only the components it checked as it started", async () => {
+		const { plugin, start } = await setup();
+		await start();
+		await writeFile(path.join(srcDir, "Later.astro"), `<p id="later"></p>`);
+		await expect(load(plugin, "starbind:Later")).rejects.toThrow(
+			'[starbind] Cannot find Astro component for "starbind:Later".',
 		);
 	});
 
@@ -551,7 +580,7 @@ export function bind(root) {
 
 			// Loaded again, the module watches the file, which Vite then reloads it for.
 			const { watched } = await load(plugin, "starbind:Uses");
-			expect(watched).toContain(later);
+			expect(watched).toContain(vitePath(later));
 			expect(
 				await hotUpdate(plugin, later, 3, ["\0starbind:Uses"]),
 			).toBeUndefined();
@@ -877,7 +906,7 @@ import Missing from "../components/ui/missing.ts"; import Tree from "../componen
 		]);
 	});
 
-	test("ids in the markup passed to slots, a slot rendered twice, and a component's own repeated id each count; a slot named at run time renders nowhere certain", async () => {
+	test("ids in the markup passed to slots, a slot rendered twice, and a component's own repeated id each count; a slot named at run time, or one the component does not render, renders nowhere certain", async () => {
 		await writeFile(
 			path.join(srcDir, "components/Twice.astro"),
 			`<div class="a"><slot /></div><div class="b"><slot /></div>`,
@@ -895,13 +924,17 @@ import Missing from "../components/ui/missing.ts"; import Tree from "../componen
 			`<slot name={which} />`,
 		);
 		await writeFile(
+			path.join(srcDir, "components/Aside.astro"),
+			`<main><slot /></main><aside><slot name="aside" /></aside><slot name="aside" />`,
+		);
+		await writeFile(
 			path.join(srcDir, "pages/index.astro"),
 			`---
 import Layout from "@/layouts/Layout.astro";
 import Twice from "../components/Twice.astro";
 import Logo from "../components/Logo.astro";
 import Pick from "../components/Pick.astro";
-import Named from "../components/Named.astro"; import Repeat from "pkg/Repeat.astro";
+import Named from "../components/Named.astro"; import Repeat from "pkg/Repeat.astro"; import Aside from "../components/Aside.astro";
 ---
 <header id="top"></header>
 <Layout>
@@ -914,7 +947,8 @@ import Named from "../components/Named.astro"; import Repeat from "pkg/Repeat.as
 <Logo />
 <Pick><div slot={where} id="panel"></div><b slot={null} id="panel"></b></Pick>
 <Named><p id="only"></p></Named><p id="only"></p>
-<Repeat />`,
+<Repeat />
+<Aside>{<p slot="aside" id="side"></p>}{(<p slot="none" id="nowhere"></p>)}</Aside><p id="nowhere"></p>`,
 		);
 		await writeFile(
 			path.join(root, "node_modules/pkg/Repeat.astro"),
@@ -931,6 +965,8 @@ import Named from "../components/Named.astro"; import Repeat from "pkg/Repeat.as
 			`${INDEX}:16: id "logo" renders twice on this page: <div> on line 15, and <img> at src/components/Logo.astro:1 through <Logo> on line 16.`,
 			// Outside srcDir, no check of its own: both count.
 			`${INDEX}:19: id "rep" renders twice on this page: <i> at node_modules/pkg/Repeat.astro:1 through <Repeat> on line 19, and <b> at node_modules/pkg/Repeat.astro:1 through <Repeat> on line 19.`,
+			// An element that is all of `{…}` goes to the slot it names, as one written bare does.
+			`${INDEX}:20: id "side" renders twice on this page: <p> on line 20, and <p> on line 20.`,
 			INJECTED,
 			TWICE,
 		]);

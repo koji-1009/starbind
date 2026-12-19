@@ -11,7 +11,8 @@ import { chromium } from "playwright";
 import { describe, expect, test } from "vitest";
 
 const app = fileURLToPath(new URL("fixtures/astro-app/", import.meta.url));
-const astro = path.join(app, "node_modules/.bin/astro");
+/** Astro's CLI, run by Node: `.bin/astro` is a shell script, which Windows does not run. */
+const astro = path.join(app, "node_modules/astro/bin/astro.mjs");
 /** Astro run as in an app: without the test runner's environment (`astro dev` serves 404s under it). */
 const options = {
 	cwd: app,
@@ -22,11 +23,12 @@ const options = {
 	),
 };
 
-/** The output of a command that fails, or "" when it succeeds. */
+/** The output of a command that fails, or "" when it succeeds; a command that cannot start fails too. */
 function run(command: string): Promise<string> {
-	return promisify(execFile)(astro, [command], options).then(
+	return promisify(execFile)(process.execPath, [astro, command], options).then(
 		() => "",
-		(err: { stdout: string; stderr: string }) => err.stdout + err.stderr,
+		(err: Error & { stdout: string; stderr: string }) =>
+			err.stdout + err.stderr || err.message,
 	);
 }
 
@@ -36,7 +38,11 @@ async function serve(
 	use: (url: string) => Promise<void>,
 ): Promise<void> {
 	// --ignore-lock: in the foreground, which Astro leaves when it detects a coding agent.
-	const server = spawn(astro, [command, "--ignore-lock"], options);
+	const server = spawn(
+		process.execPath,
+		[astro, command, "--ignore-lock"],
+		options,
+	);
 	try {
 		const url = await new Promise<string>((resolve, reject) => {
 			let output = "";
@@ -47,6 +53,7 @@ async function serve(
 			};
 			server.stdout.on("data", read);
 			server.stderr.on("data", read);
+			server.on("error", reject);
 			server.on("exit", () => reject(new Error(output)));
 		});
 		await use(url);
@@ -152,7 +159,8 @@ describe("an Astro project using starbind", { timeout: 120_000 }, () => {
 			try {
 				await writeFile(
 					file,
-					`${original.replace("---\n", '---\nimport { LATER } from "./later";\n')}\n<i id={LATER}></i><i id="waiting"></i>\n`,
+					// The checkout may end its lines with \r\n, as Git does on Windows.
+					`${original.replace(/^---\r?\n/, '---\nimport { LATER } from "./later";\n')}\n<i id={LATER}></i><i id="waiting"></i>\n`,
 				);
 				await expect.poll(module, { timeout: 30_000 }).toContain('"waiting"');
 				expect(await module()).not.toContain('"createdLater"');

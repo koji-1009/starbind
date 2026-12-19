@@ -55,6 +55,11 @@ function toPosixPath(p: string): string {
 	return p.split(path.sep).join("/");
 }
 
+/** A file as Vite names it, in its ids and in the file hotUpdate is passed: with `/`, on Windows too. */
+function viteFile(file: string): string {
+	return toPosixPath(path.resolve(file));
+}
+
 /**
  * The modules a pass reads, found as Vite finds them. A run reads them synchronously: the
  * first time a specifier is asked for, the run gets null, and runs again once it is resolved
@@ -77,6 +82,7 @@ class Modules {
 		importer: string,
 	): Promise<ModuleSource | null> {
 		// A virtual module, or a module left to run time, is no file; an id may carry a query.
+		// The file is kept as Vite names it.
 		const id = (await this.#resolver(specifier, importer))?.split("?")[0];
 		const source =
 			id !== undefined && path.isAbsolute(id)
@@ -128,8 +134,11 @@ export default function starbind(): AstroIntegration {
 	let dev: boolean;
 	/** The pages' templates, from astro:routes:resolved: the project's and those integrations add. */
 	let pages: string[] = [];
-	/** Resolves a specifier as the dev server's SSR environment does; set by configureServer. */
-	let resolveInDev: Resolver | undefined;
+	/**
+	 * Resolves a specifier as the SSR environment of the server Vite started does: astro dev's,
+	 * or the one astro build starts to sync content. Set by configureServer.
+	 */
+	let resolveOnServer: Resolver | undefined;
 
 	const relFromRoot = (absFile: string) =>
 		toPosixPath(path.relative(rootDir, absFile));
@@ -144,7 +153,7 @@ export default function starbind(): AstroIntegration {
 
 	/** The diagnostics last reported, by file and by page: unchanged, they are not reported again. */
 	let reported = new Map<string, string>();
-	/** The files the templates and pages read, as they were last checked. */
+	/** The files the templates and pages read, as they were last checked, as Vite names them. */
 	let dependencies = new Set<string>();
 	/**
 	 * Each template's bindings and diagnostics, by file, as they were last checked: a build
@@ -152,7 +161,7 @@ export default function starbind(): AstroIntegration {
 	 */
 	const checked = new Map<string, Checked>();
 	/**
-	 * By file, the ids of the modules that failed to load on a diagnostic after reading it:
+	 * By file, as Vite names it, the ids of the modules that failed to load on a diagnostic after reading it:
 	 * Vite links no watched file to a module that failed, so hotUpdate reloads them.
 	 */
 	const awaitedBy = new Map<string, Set<string>>();
@@ -251,7 +260,7 @@ export default function starbind(): AstroIntegration {
 		}
 		reported = next;
 		// A page outside srcDir is no template: an edit to it is a change all the same.
-		dependencies = new Set([...modules.files, ...pages]);
+		dependencies = new Set([...modules.files, ...pages.map(viteFile)]);
 	}
 
 	/**
@@ -269,7 +278,7 @@ export default function starbind(): AstroIntegration {
 
 	/** Checks again (dev server); a failed check is logged. */
 	async function checkInDev(logger: AstroIntegrationLogger): Promise<void> {
-		const resolver = resolveInDev;
+		const resolver = resolveOnServer;
 		if (resolver === undefined) return;
 		await check(resolver, logger).catch((err: Error) =>
 			logger.error(err.message),
@@ -283,18 +292,21 @@ export default function starbind(): AstroIntegration {
 			name: "vite-plugin-starbind",
 			configureServer(server) {
 				const ssr = server.environments.ssr;
-				resolveInDev = toResolver((specifier, importer) =>
+				resolveOnServer = toResolver((specifier, importer) =>
 					ssr.pluginContainer.resolveId(specifier, importer),
 				);
 			},
-			// Each environment starts it: the templates are checked once, with Vite's resolution.
+			// The templates are checked once, as the server resolves: a server starts it in its
+			// client environment only, so with its SSR environment's resolution; a build without
+			// one starts it in each environment, a server's first, with its own.
 			async buildStart() {
 				if (started) return;
 				started = true;
 				await check(
-					toResolver((specifier, importer) =>
-						this.resolve(specifier, importer),
-					),
+					resolveOnServer ??
+						toResolver((specifier, importer) =>
+							this.resolve(specifier, importer),
+						),
 					logger,
 				);
 			},
@@ -309,18 +321,20 @@ export default function starbind(): AstroIntegration {
 					this.error(
 						`[starbind] "${VIRTUAL_PREFIX}${moduleKey}" is outside srcDir.`,
 					);
+				const notFound = () =>
+					this.error(
+						`[starbind] Cannot find Astro component for "${VIRTUAL_PREFIX}${moduleKey}".`,
+					);
 				let source: string;
 				try {
 					source = await fs.readFile(absFile, "utf8");
 				} catch {
-					this.error(
-						`[starbind] Cannot find Astro component for "${VIRTUAL_PREFIX}${moduleKey}".`,
-					);
+					notFound();
 				}
 				// The frontmatter runs on the server, so its imports are resolved as the server
 				// resolves them, whichever environment loads the module: a build has checked them so.
 				const readInDev = async () => {
-					const modules = new Modules(resolveInDev as Resolver);
+					const modules = new Modules(resolveOnServer as Resolver);
 					const parsed = await modules.settle((read) =>
 						parseTemplate(absFile, source, read),
 					);
@@ -328,16 +342,17 @@ export default function starbind(): AstroIntegration {
 					for (const ids of awaitedBy.values()) ids.delete(id);
 					if (modules.unresolved) unresolvedBy.add(id);
 					else unresolvedBy.delete(id);
-					for (const file of [absFile, ...modules.files]) {
+					for (const file of [viteFile(absFile), ...modules.files]) {
 						this.addWatchFile(file);
 						if (parsed.diagnostics.length > 0)
 							awaitedBy.set(file, (awaitedBy.get(file) ?? new Set()).add(id));
 					}
 					return parsed;
 				};
+				// A build has only the templates there as it started, and finds no other.
 				const { bindings, diagnostics } = dev
 					? await readInDev()
-					: (checked.get(absFile) as Checked);
+					: (checked.get(absFile) ?? notFound());
 				const [diag] = diagnostics;
 				// A diagnostic fails the import.
 				if (diag !== undefined)
@@ -346,10 +361,9 @@ export default function starbind(): AstroIntegration {
 			},
 			// Vite calls it for an edited, added or removed file.
 			async hotUpdate({ type, file, timestamp: at, modules }) {
-				const absFile = path.resolve(file);
 				const created = type === "create";
 				const relevant = await queued(async () => {
-					if (!created && !isSourceFile(file) && !dependencies.has(absFile))
+					if (!created && !isSourceFile(file) && !dependencies.has(file))
 						return false;
 					// The hook runs once per environment for one change: check once.
 					if (at !== timestamp) {
@@ -361,7 +375,7 @@ export default function starbind(): AstroIntegration {
 				if (!relevant) return;
 				// The modules Vite's graph does not link to the file, in this environment.
 				const ids = [
-					...(awaitedBy.get(absFile) ?? []),
+					...(awaitedBy.get(file) ?? []),
 					...(created ? unresolvedBy : []),
 				];
 				const awaiting = ids.flatMap(

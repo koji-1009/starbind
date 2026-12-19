@@ -151,8 +151,16 @@ function evaluate(
 				return new Primitive(String(node.value));
 			if (typeof node.bigint === "string")
 				return new Primitive(BigInt(node.bigint).toString());
-			// A regular expression renders as written; the other literal is `null`.
-			return node.regex ? new Primitive(node.raw as string) : NULL;
+			// A regular expression renders its pattern, and its flags in their own order, which the
+			// compiler gives; the other literal is `null`.
+			if (node.regex) {
+				const { pattern, flags } = node.regex as {
+					pattern: string;
+					flags: string;
+				};
+				return new Primitive(`/${pattern}/${flags}`);
+			}
+			return NULL;
 		case "TemplateLiteral": {
 			const quasis = node.quasis as Quasi[];
 			const parts = (node.expressions as unknown[]).map(text);

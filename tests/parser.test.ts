@@ -197,6 +197,7 @@ const IDS = { a: "a" } as const;
 <p id={true}></p>
 <p id={\`x-\${false}\`}></p>
 <p id={/re/g}></p>
+<p id={\`r-\${/a\\/[/]/yig}\`}></p>
 <p id={2n}></p>
 <p id={IDS}></p>
 <p id={"a-" + null}></p>
@@ -208,6 +209,8 @@ const IDS = { a: "a" } as const;
 				["true", "true"],
 				["xFalse", "x-false"],
 				["reG", "/re/g"],
+				// Its flags render in their own order.
+				["rAGiy", "r-/a\\/[/]/giy"],
 				["_2", "2"],
 				["objectObject", "[object Object]"],
 				["aNull", "a-null"],
