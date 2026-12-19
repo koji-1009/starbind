@@ -97,8 +97,35 @@ async function hotUpdate(
 	);
 }
 
+/**
+ * Vite's resolved config, as Astro's Vite has it: `env` with the variables of `envPrefix`,
+ * which Astro sets, and the values Astro defines.
+ */
+function viteConfig(
+	command: "dev" | "build",
+	config: Record<string, unknown>,
+): never {
+	const dev = command === "dev";
+	const mode = dev ? "development" : "production";
+	return {
+		root,
+		mode,
+		envDir: root,
+		envPrefix: "PUBLIC_",
+		env: { BASE_URL: "/", MODE: mode, DEV: dev, PROD: !dev },
+		define: {},
+		...config,
+	} as never;
+}
+
 /** The integration set up as Astro sets it up: the plugin, and the types file it injects. */
-async function setup(command: "dev" | "build" = "build") {
+async function setup(
+	command: "dev" | "build" = "build",
+	{
+		site,
+		vite: userVite,
+	}: { site?: string; vite?: Record<string, unknown> } = {},
+) {
 	const logger = fakeLogger();
 	const integration = starbind();
 	let vite: { plugins: Plugin[]; optimizeDeps: unknown } | undefined;
@@ -107,6 +134,8 @@ async function setup(command: "dev" | "build" = "build") {
 		config: {
 			root: pathToFileURL(`${root}/`),
 			srcDir: pathToFileURL(`${srcDir}/`),
+			site,
+			vite: userVite,
 		},
 		updateConfig: (c: { vite: NonNullable<typeof vite> }) => {
 			vite = c.vite;
@@ -151,8 +180,14 @@ async function setup(command: "dev" | "build" = "build") {
 	const start = async ({
 		server = command === "dev",
 		resolve = resolveLikeVite,
+		config = {},
+	}: {
+		server?: boolean;
+		resolve?: typeof resolveLikeVite;
+		config?: Record<string, unknown>;
 	} = {}) => {
 		await done();
+		await hook(plugin.configResolved as Fn)(viteConfig(command, config));
 		if (server) configureServer(plugin);
 		await hook(plugin.buildStart as Fn).call({ resolve } as never);
 	};
@@ -323,6 +358,102 @@ import { UNWRITTEN } from "optimized:dep";
 		const { start, types } = await setup();
 		await start();
 		expect(await types()).toContain('declare module "starbind:Layout" {');
+	});
+
+	/** Each binding of the types written: its name, and whether it is required. */
+	const kinds = async (types: () => Promise<string>) =>
+		[
+			...(await types()).matchAll(
+				/\(([^)]+)\) in `src\/Env\.astro` \*\/\n\t\treadonly "(\w+)"/g,
+			),
+		].map((m) => [m[2], m[1]]);
+
+	describe("import.meta.env", () => {
+		// What Vitest sets in the process, which Astro would set over Vite's env as well.
+		beforeEach(() => {
+			for (const key of ["MODE", "DEV", "PROD", "SSR", "BASE_URL"])
+				vi.stubEnv(key, undefined);
+		});
+		afterEach(() => {
+			vi.unstubAllEnvs();
+		});
+
+		test("is what the build defines for the server: Vite's env, SSR, Astro's defines, and over them the variables of the env files and of the process Astro gives the server; Astro.site and Astro.generator are Astro's", async () => {
+			vi.stubEnv("FROM_PROCESS", "proc");
+			await writeFile(
+				path.join(root, ".env"),
+				"SECRET=s\nPUBLIC_SHOWN=p\nnot-a-name=x\n",
+			);
+			await writeFile(
+				path.join(srcDir, "Env.astro"),
+				`{import.meta.env.PROD && <p id="prod"></p>}
+{import.meta.env.DEV && <p id="dev"></p>}
+{import.meta.env.SSR && <p id={import.meta.env.MODE}></p>}
+<p id={import.meta.env.PUBLIC_SHOWN}></p>
+<p id={import.meta.env.SECRET}></p>
+<p id={import.meta.env.SITE}></p>
+<p id={import.meta.env.CODE}></p>
+{import.meta.env.ASSETS_PREFIX ?? <p id="no-prefix"></p>}
+<p id={Astro.site.hostname}></p>
+<p id={Astro.generator.split(" ")[0]}></p>
+<p id={import.meta.env.FROM_PROCESS}></p>`,
+			);
+			const { start, types } = await setup("build", {
+				site: "https://example.com/",
+			});
+			await start({
+				config: {
+					env: {
+						BASE_URL: "/",
+						MODE: "production",
+						DEV: false,
+						PROD: true,
+						PUBLIC_SHOWN: "p",
+					},
+					define: {
+						"import.meta.env.SITE": '"https://example.com/"',
+						"import.meta.env.ASSETS_PREFIX": "undefined",
+						"import.meta.env.CODE": "globalThis.code",
+						"process.env.OTHER": '"o"',
+					},
+				},
+			});
+			expect(await kinds(types)).toEqual([
+				["prod", "eager required"],
+				["production", "eager required"],
+				["p", "eager required"],
+				["s", "eager required"],
+				["httpsExampleCom", "eager required"],
+				["envCODE", "found on each call"],
+				["noPrefix", "eager required"],
+				["exampleCom", "eager required"],
+				["Astro", "eager required"],
+				["proc", "eager required"],
+			]);
+		});
+
+		test("Astro reads the env files from the envDir and with the prefixes its Vite config sets; with envDir false, the process only", async () => {
+			vi.stubEnv("FROM_PROCESS", "proc");
+			await mkdir(path.join(root, "env"));
+			await writeFile(path.join(root, "env/.env"), "SECRET=s\nMINE_X=m\n");
+			await writeFile(
+				path.join(srcDir, "Env.astro"),
+				`<p id={import.meta.env.SECRET}></p><p id={import.meta.env.MINE_X}></p><p id={import.meta.env.FROM_PROCESS}></p>`,
+			);
+			const { start, types } = await setup("dev", {
+				vite: { envDir: path.join(root, "env"), envPrefix: ["MINE_"] },
+			});
+			await start();
+			expect(await kinds(types)).toEqual([
+				// A prefixed variable is Vite's to give, in env: here it gives none, so it is
+				// `undefined`, which renders no id.
+				["s", "eager required"],
+				["proc", "eager required"],
+			]);
+			const without = await setup("dev", { vite: { envDir: false } });
+			await without.start();
+			expect(await kinds(without.types)).toEqual([["proc", "eager required"]]);
+		});
 	});
 });
 
@@ -967,6 +1098,93 @@ import Named from "../components/Named.astro"; import Repeat from "pkg/Repeat.as
 			`${INDEX}:19: id "rep" renders twice on this page: <i> at node_modules/pkg/Repeat.astro:1 through <Repeat> on line 19, and <b> at node_modules/pkg/Repeat.astro:1 through <Repeat> on line 19.`,
 			// An element that is all of `{…}` goes to the slot it names, as one written bare does.
 			`${INDEX}:20: id "side" renders twice on this page: <p> on line 20, and <p> on line 20.`,
+			INJECTED,
+			TWICE,
+		]);
+	});
+
+	test("an id a component renders from its props counts where the page passes a value known at build time, or passes none and the prop has a default, through each component that passes it on", async () => {
+		await writeFile(
+			path.join(srcDir, "components/ids.ts"),
+			`export class Ids { static readonly toast = "toast"; }`,
+		);
+		await writeFile(
+			path.join(srcDir, "components/Toast.astro"),
+			`---\nconst { id } = Astro.props;\n---\n<div id={id} popover></div>`,
+		);
+		await writeFile(
+			path.join(srcDir, "components/Wrap.astro"),
+			`---\nimport Toast from "./Toast.astro";\n---\n<Toast id={\`\${Astro.props.name}-toast\`} />`,
+		);
+		await writeFile(
+			path.join(srcDir, "components/Notice.astro"),
+			`---\nconst { id = "notice" } = Astro.props;\n---\n<aside id={id}></aside>`,
+		);
+		await writeFile(
+			path.join(srcDir, "components/Relay.astro"),
+			`---\nimport Notice from "./Notice.astro";\n---\n<Notice id={Astro.props.target} />`,
+		);
+		await writeFile(
+			path.join(srcDir, "components/Pass.astro"),
+			`---\nimport Notice from "./Notice.astro";\nimport Toast from "./Toast.astro";\nconst { skip, ...rest } = Astro.props;\n---\n<Notice {...rest} /><Toast {...Astro.props} />`,
+		);
+		await writeFile(
+			path.join(srcDir, "components/Cond.astro"),
+			`{Astro.props.open && <dialog id="dlg"></dialog>}{Astro.props.label ?? <span id="unlabeled"></span>}{Astro.props.open ? null : <i id="closed"></i>}`,
+		);
+		await writeFile(
+			path.join(srcDir, "components/Fallback.astro"),
+			`<span id={Astro.props.id ?? "fb"}></span><b id={Astro.props.other || "or"}></b><i id={Astro.props.flag && "and"}></i>`,
+		);
+		// The props a page is passed are not known: its defaults are not counted.
+		await writeFile(
+			path.join(srcDir, "pages/index.astro"),
+			`---
+import Toast from "../components/Toast.astro";
+import Wrap from "../components/Wrap.astro";
+import { Ids } from "../components/ids.ts";
+import Notice from "../components/Notice.astro"; const { pageId = "notice" } = Astro.props;
+import Relay from "../components/Relay.astro"; import Fallback from "../components/Fallback.astro"; import Pass from "../components/Pass.astro"; import Cond from "../components/Cond.astro";
+---
+<Toast id={Ids.toast} />
+<p id={Ids.toast}></p>
+<Wrap name="site" /><p id="site-toast"></p>
+<Toast id={unknown} /><Toast /><Toast id={null} /><Wrap /><p id="undefined"></p><p id="null"></p><p id="undefined-toast"></p>
+<Toast id="" /><Toast id="" />
+<Toast id="x" {...rest} /><p id="x"></p>
+<Notice /><p id="notice"></p><Notice {...rest} /><Notice id={unknown} /><p id={pageId}></p>
+<Notice id={undefined} />
+<Relay />
+<Fallback id={null} other="" flag /><p id="fb"></p><p id="or"></p><p id="and"></p><Fallback {...rest} />
+<Fallback id="kept" /><Wrap {...rest} />
+<Pass id="passed" skip /><p id="passed"></p><Notice {...Astro.props} />
+<Cond open /><Cond /><p id="dlg"></p><p id="unlabeled"></p><p id="closed"></p><Cond {...rest} />`,
+		);
+		const { messages } = await startDev();
+		// A prop not passed is `undefined`, which a text joins as its word.
+		const notice = (line: number, through: string) =>
+			`${INDEX}:${line}: id "notice" renders twice on this page: <p> on line 14, and <aside> at src/components/Notice.astro:4 through <${through}> on line ${line}.`;
+		const fallback = (id: string, tag: string) =>
+			`${INDEX}:17: id "${id}" renders twice on this page: <p> on line 17, and <${tag}> at src/components/Fallback.astro:1 through <Fallback> on line 17.`;
+		expect(messages()).toEqual([
+			`${INDEX}:9: id "toast" renders twice on this page: <div> at src/components/Toast.astro:4 through <Toast> on line 8, and <p> on line 9.`,
+			`${INDEX}:10: id "site-toast" renders twice on this page: <p> on line 10, and <div> at src/components/Toast.astro:4 through <Wrap> on line 10.`,
+			`${INDEX}:11: id "undefined-toast" renders twice on this page: <p> on line 11, and <div> at src/components/Toast.astro:4 through <Wrap> on line 11.`,
+			notice(14, "Notice"),
+			notice(15, "Notice"),
+			notice(16, "Relay"),
+			fallback("fb", "span"),
+			fallback("or", "b"),
+			fallback("and", "i"),
+			`${INDEX}:18: id "or" renders twice on this page: <p> on line 17, and <b> at src/components/Fallback.astro:1 through <Fallback> on line 18.`,
+			// A spread of the props passes them on, but those a rest leaves out; a page's may be any.
+			`${INDEX}:19: id "passed" renders twice on this page: <p> on line 19, and <aside> at src/components/Notice.astro:4 through <Pass> on line 19.`,
+			`${INDEX}:19: id "passed" renders twice on this page: <p> on line 19, and <div> at src/components/Toast.astro:4 through <Pass> on line 19.`,
+			// What renders when the props passed meet a condition counts.
+			`${INDEX}:20: id "dlg" renders twice on this page: <p> on line 20, and <dialog> at src/components/Cond.astro:1 through <Cond> on line 20.`,
+			`${INDEX}:20: id "unlabeled" renders twice on this page: <p> on line 20, and <span> at src/components/Cond.astro:1 through <Cond> on line 20.`,
+			`${INDEX}:20: id "unlabeled" renders twice on this page: <p> on line 20, and <span> at src/components/Cond.astro:1 through <Cond> on line 20.`,
+			`${INDEX}:20: id "closed" renders twice on this page: <p> on line 20, and <i> at src/components/Cond.astro:1 through <Cond> on line 20.`,
 			INJECTED,
 			TWICE,
 		]);

@@ -3,15 +3,16 @@
 // `types.d.ts` references.
 
 import fs from "node:fs/promises";
+import { createRequire } from "node:module";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import type { AstroIntegration, AstroIntegrationLogger } from "astro";
-import type { Plugin } from "vite";
+import type { Plugin, ResolvedConfig } from "vite";
 import {
 	generateRuntimeModule,
 	generateTypeDeclarationBlock,
 } from "./codegen.ts";
-import type { ModuleSource } from "./evaluate.ts";
+import { type BuildConstants, type ModuleSource, UNKNOWN } from "./evaluate.ts";
 import { pageDiagnostics, type Template } from "./page.ts";
 import {
 	type BindingDiagnostic,
@@ -117,16 +118,85 @@ class Modules {
 }
 
 /** A template's bindings, its frontmatter's imports read from the template's file. */
-function parseTemplate(file: string, source: string, read: Read) {
-	return parseAstroBindings(source, (specifier, importer) =>
-		read(specifier, importer ?? file),
+function parseTemplate(
+	file: string,
+	source: string,
+	read: Read,
+	constants: BuildConstants | null,
+) {
+	return parseAstroBindings(
+		source,
+		(specifier, importer) => read(specifier, importer ?? file),
+		constants,
 	);
+}
+
+/** The value a `define` gives: JSON, `undefined`, or code, whose value is not known. */
+function defined(code: unknown): unknown {
+	if (code === "undefined") return undefined;
+	try {
+		return JSON.parse(code as string);
+	} catch {
+		return UNKNOWN;
+	}
+}
+
+/** A valid JavaScript name, as Astro requires of the env variables it defines. */
+const IDENTIFIER = /^[_$a-zA-Z][\w$]*$/;
+
+/** What of Astro's config the constants are made of: its site, and the Vite config written in it. */
+interface AstroSettings {
+	site: string | undefined;
+	root: string;
+	vite: {
+		envDir: string | false | undefined;
+		envPrefix: string | string[] | undefined;
+	};
+}
+
+/**
+ * What the build fixes besides the source, as the server's modules read it. `import.meta.env`
+ * is Vite's (`MODE`, `DEV`, `PROD`, `BASE_URL`, the variables of its prefixes), `SSR`, what
+ * `define` sets (Astro's `SITE`, `BASE_URL`, `ASSETS_PREFIX`), and, over them, the variables of
+ * the env files and of the process but those of the prefixes, which Astro sets for the server as
+ * it loads them, with Astro's Vite; `Astro.site` is the site configured, and `Astro.generator`
+ * names Astro's version.
+ */
+async function buildConstants(
+	config: ResolvedConfig,
+	astro: AstroSettings,
+): Promise<BuildConstants> {
+	const require = createRequire(import.meta.url);
+	const astroPackage = require.resolve("astro/package.json");
+	const { version } = JSON.parse(await fs.readFile(astroPackage, "utf8")) as {
+		version: string;
+	};
+	const { loadEnv } = (await import(
+		pathToFileURL(createRequire(astroPackage).resolve("vite")).href
+	)) as typeof import("vite");
+	const env: Record<string, unknown> = { ...config.env, SSR: true };
+	// Astro always defines some (`SITE`).
+	for (const [key, code] of Object.entries(
+		config.define as Record<string, unknown>,
+	))
+		if (key.startsWith("import.meta.env."))
+			env[key.slice("import.meta.env.".length)] = defined(code);
+	const prefixes = [astro.vite.envPrefix ?? "PUBLIC_"].flat();
+	for (const [key, value] of Object.entries(
+		loadEnv(config.mode, astro.vite.envDir ?? astro.root, ""),
+	))
+		if (IDENTIFIER.test(key) && !prefixes.some((p) => key.startsWith(p)))
+			env[key] = value;
+	return { env, site: astro.site, generator: `Astro v${version}` };
 }
 
 export default function starbind(): AstroIntegration {
 	// Set by astro:config:setup, which Astro runs first.
 	let srcDir: string;
 	let rootDir: string;
+	let astro: AstroSettings;
+	/** Set by configResolved, which Vite runs before any module or check. */
+	let constants: BuildConstants;
 	/** Set by astro:config:done, which Astro runs before it starts Vite. */
 	let typesPath: string;
 	let timestamp = -1;
@@ -211,7 +281,7 @@ export default function starbind(): AstroIntegration {
 		for (const [i, absFile] of files.entries()) {
 			const source = sources[i] as string;
 			const { bindings, diagnostics } = await modules.settle((read) =>
-				parseTemplate(absFile, source, read),
+				parseTemplate(absFile, source, read, constants),
 			);
 			checked.set(absFile, { bindings, diagnostics });
 			report(absFile, diagnostics, logger, next);
@@ -243,7 +313,7 @@ export default function starbind(): AstroIntegration {
 						template = {
 							id,
 							name: relFromRoot(id),
-							...parseTemplate(id, source, read),
+							rendered: parseTemplate(id, source, read, constants).rendered,
 						};
 						templates.set(id, template);
 					}
@@ -290,6 +360,9 @@ export default function starbind(): AstroIntegration {
 		let started = false;
 		return {
 			name: "vite-plugin-starbind",
+			async configResolved(config) {
+				constants = await buildConstants(config, astro);
+			},
 			configureServer(server) {
 				const ssr = server.environments.ssr;
 				resolveOnServer = toResolver((specifier, importer) =>
@@ -336,7 +409,7 @@ export default function starbind(): AstroIntegration {
 				const readInDev = async () => {
 					const modules = new Modules(resolveOnServer as Resolver);
 					const parsed = await modules.settle((read) =>
-						parseTemplate(absFile, source, read),
+						parseTemplate(absFile, source, read, constants),
 					);
 					// An edit to the file, or to a module it imports, then reloads this module.
 					for (const ids of awaitedBy.values()) ids.delete(id);
@@ -393,6 +466,14 @@ export default function starbind(): AstroIntegration {
 				dev = command === "dev";
 				srcDir = fileURLToPath(config.srcDir);
 				rootDir = fileURLToPath(config.root);
+				astro = {
+					site: config.site,
+					root: rootDir,
+					vite: {
+						envDir: config.vite?.envDir,
+						envPrefix: config.vite?.envPrefix,
+					},
+				};
 				updateConfig({
 					vite: { plugins: [vitePlugin(logger)] },
 				});

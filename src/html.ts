@@ -3,6 +3,22 @@
 
 import type { Namespace } from "./dom-types.ts";
 
+/**
+ * HTML elements the browser drops, or merges into one it has, depending on the elements open
+ * around them (`<tr>` outside a table, `<form>` in a form, a second `<body>`), which include
+ * those of the page the component is placed in.
+ */
+export const DROPPABLE: ReadonlySet<string> = new Set(
+	"html head body form select caption col colgroup tbody thead tfoot tr td th frame frameset".split(
+		" ",
+	),
+);
+
+/** The browser's input stream reads CR and CRLF as LF, and NUL in an attribute as U+FFFD. */
+export function asRead(text: string): string {
+	return text.replace(/\r\n?/g, "\n").replaceAll("\0", "\uFFFD");
+}
+
 /** An element the parser has open. */
 export interface OpenElement {
 	/** The tag name the element has: `div`, `foreignObject`. */

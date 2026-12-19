@@ -4,15 +4,25 @@ import { parse } from "@astrojs/compiler-rs";
 import { resolveDomType, toCamelCaseIdentifier } from "./dom-types.ts";
 import {
 	type AstNode,
-	componentOf,
+	type BuildConstants,
+	conditionOf,
+	type Env,
+	evaluate,
 	evaluateId,
 	frontmatterScope,
+	isKnown,
 	isNode,
 	type ModuleReader,
-	type ModuleSource,
 	type Scope,
+	stringOf,
+	tagValue,
+	truthy,
+	UNKNOWN,
+	type Value,
 } from "./evaluate.ts";
 import {
+	asRead,
+	DROPPABLE,
 	end,
 	holdsText,
 	isTemplate,
@@ -21,6 +31,7 @@ import {
 	start,
 	textEnd,
 } from "./html.ts";
+import { templateDiagnostics } from "./page.ts";
 
 export interface ElementBinding {
 	propName: string;
@@ -42,42 +53,89 @@ export interface BindingDiagnostic {
 	line: number;
 }
 
-/** An element with an id known at build time that a template always renders. */
+/**
+ * An element with an id that its owner always renders: the id, a build-time constant (as the
+ * browser reads it) or made of the props; its tag; and where it is.
+ */
 export interface RenderedId {
-	id: string;
+	id: Value;
 	tagName: string;
+	/** The id's text in the template, which a diagnostic quotes. */
+	text: string;
+	start: number;
 	line: number;
 }
 
-/** A component a template always renders, and the markup it passes to each of its slots. */
+/**
+ * What a component's tag passes: a prop and its value, or a spread (`{...value}`), which
+ * passes the value's properties.
+ */
+export type Pass = { name: string; value: Value } | { spread: Value };
+
+/**
+ * Children passed to a component's slot: the slot's name, written as text (`slot="a"`, or none
+ * for the default one) or as an expression (`slot={name}`), and what they render.
+ */
+export interface RenderedFill {
+	name: Value;
+	expression: boolean;
+	rendered: Rendered;
+}
+
+/**
+ * A component its owner always renders: its tag's value (a component, or a string, which
+ * renders an element of that name), its `id` attribute for that element, the props it passes,
+ * and its children, by slot.
+ */
 export interface RenderedComponent {
 	/** Its tag: `Card`, `UI.Card`. */
 	name: string;
 	line: number;
-	/** By slot name, `default` for children without `slot`. */
-	slots: Map<string, Rendered>;
+	tag: Value;
+	id: RenderedId | null;
+	/** What its tag passes, in order: of two of a prop, the last. */
+	passes: Pass[];
+	fills: RenderedFill[];
+}
+
+/** A `<slot>` its owner always renders, and what renders when nothing fills it. */
+export interface RenderedSlot {
+	name: Value;
+	line: number;
+	fallback: Rendered;
 }
 
 /**
- * What a template, or the markup it passes to a slot, renders whenever it renders: the
- * elements with an id known at build time, the components, and its own `<slot>`s, by name.
+ * Content that renders by a test made of the props, or not known (`{test ? a : b}`,
+ * `{test && a}`): what renders when it is truthy, and when it is falsy.
+ */
+export interface RenderedBranch {
+	test: Value;
+	truthy: Rendered;
+	falsy: Rendered;
+}
+
+/**
+ * What a template, or markup it passes, renders whenever it renders: the elements with an id,
+ * the components, its own `<slot>`s, what renders by a test not known at build time, and the
+ * values made of the props it renders (`{Astro.props.sidebar}`), which may be markup.
  */
 export interface Rendered {
 	ids: RenderedId[];
 	components: RenderedComponent[];
-	slots: { name: string; line: number }[];
+	slots: RenderedSlot[];
+	branches: RenderedBranch[];
+	values: Value[];
 }
 
 export interface ParsedAstroBindings {
 	bindings: ElementBinding[];
 	diagnostics: BindingDiagnostic[];
 	rendered: Rendered;
-	/** The module of the component a tag of `rendered` names, as the frontmatter imports it. */
-	componentOf: (tag: string) => ModuleSource | null;
 }
 
-function renderedNothing(): Rendered {
-	return { ids: [], components: [], slots: [] };
+export function renderedNothing(): Rendered {
+	return { ids: [], components: [], slots: [], branches: [], values: [] };
 }
 
 /** An expression without the parentheses around it. */
@@ -111,6 +169,7 @@ interface WrittenValue {
 	parts: string[];
 	/** The names of the values an expression leaves to run time, between `parts`. */
 	params: string[];
+	value: Value;
 	/** Whether it is written in HTML (`a="x"`, `a=x`): `a={…}` is not, and Astro escapes it. */
 	html: boolean;
 	/** Its text in the template: `"x"`, `{"x"}`. */
@@ -129,11 +188,6 @@ function unquote(text: string): string {
 	return /^["']/.test(text) ? text.slice(1, -1) : text;
 }
 
-/** The browser's input stream reads CR and CRLF as LF, and NUL in an attribute as U+FFFD. */
-function asRead(text: string): string {
-	return text.replace(/\r\n?/g, "\n").replaceAll("\0", "\uFFFD");
-}
-
 function isComponentTag(tagName: string): boolean {
 	return /^[A-Z]/.test(tagName) || tagName.includes(".");
 }
@@ -147,29 +201,18 @@ interface Context {
 	conditional: boolean;
 	/** The names functions and classes around the element declare, which hide the frontmatter's. */
 	shadowed: ReadonlySet<string>;
-	/** The outermost ternary around the element, by the order it is visited in; null outside any. */
-	ternary: number | null;
-	/** What the element is rendered with: the template, or the markup passed to a slot. */
+	/** What the element is rendered with: the template, or markup it passes. */
 	owner: Rendered;
 	/** Whether the element renders whenever its owner does: in no `{…}`, slot fallback or text. */
 	certain: boolean;
+	/** Whether markup there is a value (`a={<b />}`), which renders where what it is passed to renders it. */
+	value: boolean;
 }
 
 /** Content that may render any number of times, none included: never certain. */
 function optional(ctx: Context): Context {
 	return { ...ctx, conditional: true, certain: false };
 }
-
-/**
- * HTML elements the browser drops, or merges into one it has, depending on the elements open
- * around them (`<tr>` outside a table, `<form>` in a form, a second `<body>`), which include
- * those of the page the component is placed in.
- */
-const DROPPABLE = new Set(
-	"html head body form select caption col colgroup tbody thead tfoot tr td th frame frameset".split(
-		" ",
-	),
-);
 
 /** The names a binding pattern declares: `a`, `{ a, b: [c, ...d] = [] }`, `private a`. */
 function patternNames(pattern: unknown, names: Set<string>): void {
@@ -308,22 +351,29 @@ interface Occurrence {
 	domTypes: string[];
 	conditional: boolean;
 	start: number;
-	ternary: number | null;
-	/** Whether the browser keeps the element wherever it is placed: it is not `DROPPABLE`. */
-	kept: boolean;
+}
+
+/** Text that renders nothing, and so passes no slot: white space. */
+function isBlank(node: AstNode): boolean {
+	return node.type === "JSXText" && (node.value as string).trim() === "";
 }
 
 /**
  * The bindings of a template, and what is wrong with them. `read` reads the modules its
- * frontmatter imports, for the constants an `id` may use.
+ * frontmatter imports; `constants` are what the build fixes besides the source.
  */
 export function parseAstroBindings(
 	source: string,
 	read: ModuleReader = () => null,
+	constants: BuildConstants | null = null,
 ): ParsedAstroBindings {
 	// A template the compiler cannot read is Astro's to report: it compiles every file.
 	const { ast } = parse(source);
-	const constants: Scope = frontmatterScope((ast as AstNode).frontmatter, read);
+	const scope: Scope = frontmatterScope(
+		(ast as AstNode).frontmatter,
+		read,
+		constants,
+	);
 	const errors = new Map<string, BindingDiagnostic>();
 	/** The line of an offset, which counts UTF-16 code units, as a string does. */
 	const lineOf = (at: number) => source.slice(0, at).split("\n").length;
@@ -332,8 +382,23 @@ export function parseAstroBindings(
 		errors.set(`${at} ${message}`, { message, line: lineOf(at) });
 
 	const occurrences: Occurrence[] = [];
-	/** The ternaries visited, which number their branches. */
-	let ternaries = 0;
+
+	/** What markup written as a value renders, by where it starts. */
+	const markups = new Map<number, Rendered>();
+	const markupOf = (node: AstNode): Rendered => {
+		const at = node.start as number;
+		let rendered = markups.get(at);
+		if (rendered === undefined) {
+			rendered = renderedNothing();
+			markups.set(at, rendered);
+		}
+		return rendered;
+	};
+	const envOf = (ctx: Context): Env => ({
+		scope,
+		shadowed: ctx.shadowed,
+		markup: markupOf,
+	});
 
 	/** The value of an attribute, else null for one that renders none. */
 	function readValue(attr: AstNode, ctx: Context): WrittenValue | null {
@@ -345,12 +410,64 @@ export function parseAstroBindings(
 			return {
 				parts: [unquote(text)],
 				params: [],
+				value: unquote(text),
 				html: true,
 				text,
 				start: at,
 			};
-		const id = evaluateId(value.expression, constants, ctx.shadowed);
-		return id === null ? null : { ...id, html: false, text, start: at };
+		const env = envOf(ctx);
+		const id = evaluateId(value.expression, env);
+		if (id === null) return null;
+		return {
+			...id,
+			value: evaluate(value.expression, env),
+			html: false,
+			text,
+			start: at,
+		};
+	}
+
+	/**
+	 * The value a component's attribute passes, as Astro passes it: `true` without a value,
+	 * a string as written, an expression's value; markup not in `{…}` (`a=<b />`) is the
+	 * string `[JSX]`.
+	 */
+	function passedValue(attr: AstNode, ctx: Context): Value {
+		const value = attr.value;
+		if (!isNode(value)) return true;
+		if (value.type === "Literal")
+			return unquote(source.slice(value.start as number, value.end as number));
+		if (value.type !== "JSXExpressionContainer") return "[JSX]";
+		return evaluate(value.expression, envOf(ctx));
+	}
+
+	/** The starts recorded into each owner: content visited more than once is recorded once. */
+	const recorded = new WeakMap<Rendered, Set<number>>();
+	function once(owner: Rendered, at: number): boolean {
+		const starts = recorded.get(owner) ?? new Set<number>();
+		recorded.set(owner, starts);
+		if (starts.has(at)) return false;
+		starts.add(at);
+		return true;
+	}
+
+	/** An element's id as its owner renders it, or null for one not known even where it renders. */
+	function renderedId(
+		written: WrittenValue,
+		tagName: string,
+	): RenderedId | null {
+		const id =
+			written.params.length === 0
+				? asRead(written.parts[0] as string)
+				: written.value;
+		if (id === UNKNOWN) return null;
+		return {
+			id,
+			tagName,
+			text: written.text,
+			start: written.start,
+			line: lineOf(written.start),
+		};
 	}
 
 	function readId(
@@ -359,7 +476,7 @@ export function parseAstroBindings(
 		domTypes: string[],
 		ctx: Context,
 	): void {
-		const { conditional, certain, ternary } = ctx;
+		const { conditional, certain } = ctx;
 		const parts = written.parts.map(asRead);
 		const { params } = written;
 		const occurrence = {
@@ -370,11 +487,16 @@ export function parseAstroBindings(
 			tagName,
 			domTypes,
 			start: written.start,
-			ternary,
-			kept: !DROPPABLE.has(tagName.toLowerCase()),
+		};
+		const kept = !DROPPABLE.has(tagName.toLowerCase());
+		const record = () => {
+			const id = renderedId(written, tagName);
+			if (id !== null && certain && kept && once(ctx.owner, written.start))
+				ctx.owner.ids.push(id);
 		};
 		// An id set at run time is named for its text, else for its values; its function
-		// finds the element only if it is there.
+		// finds the element only if it is there. Made of the props, it is known where the
+		// template renders.
 		if (params.length > 0) {
 			occurrences.push({
 				...occurrence,
@@ -383,6 +505,7 @@ export function parseAstroBindings(
 					toCamelCaseIdentifier(params.join("-")),
 				conditional: true,
 			});
+			record();
 			return;
 		}
 		const value = parts[0] as string;
@@ -403,8 +526,7 @@ export function parseAstroBindings(
 			return;
 		}
 		occurrences.push({ ...occurrence, propName, conditional });
-		if (certain && occurrence.kept && once(ctx.owner, written.start))
-			ctx.owner.ids.push({ id: value, tagName, line: lineOf(written.start) });
+		record();
 	}
 
 	/** Markup Astro renders as written (`is:raw`), from `from` to `to`, read as the browser does. */
@@ -456,6 +578,7 @@ export function parseAstroBindings(
 						id: {
 							parts: [unquote(id.text)],
 							params: [],
+							value: unquote(id.text),
 							html: true,
 							text: id.text,
 							start: id.start,
@@ -481,32 +604,31 @@ export function parseAstroBindings(
 		return distinct(after);
 	}
 
-	/** The starts recorded into each owner: content visited more than once is recorded once. */
-	const recorded = new WeakMap<Rendered, Set<number>>();
-	function once(owner: Rendered, at: number): boolean {
-		const starts = recorded.get(owner) ?? new Set<number>();
-		recorded.set(owner, starts);
-		if (starts.has(at)) return false;
-		starts.add(at);
-		return true;
-	}
-
 	/**
 	 * The slot a `slot` or `name` attribute names: `default` without the attribute or a value
-	 * for it, else its text known at build time; null for one set at run time, which may be any.
+	 * for it, its text as written, or the key an expression's value is.
 	 */
-	function slotName(attr: AstNode | undefined, ctx: Context): string | null {
+	function slotName(attr: AstNode | undefined, ctx: Context): Value {
 		if (attr === undefined || !isNode(attr.value)) return "default";
-		return knownText(readValue(attr, ctx));
+		const value = attr.value;
+		if (value.type === "Literal")
+			return unquote(source.slice(value.start as number, value.end as number));
+		const name = evaluate((value as AstNode).expression, envOf(ctx));
+		return isKnown(name) ? stringOf(name) : name;
 	}
 
 	function visitElement(node: AstNode, ctx: Context, states: States): States {
 		const opening = node.openingElement as AstNode;
-		const tagName = getJsxName(opening.name as AstNode);
+		const written = getJsxName(opening.name as AstNode);
 		const allAttrs = opening.attributes as AstNode[];
 		// A JSXSpreadAttribute (`{...props}`) names nothing to bind.
 		const attrs = allAttrs.filter((a) => a.type === "JSXAttribute");
 		const names = attrs.map((a) => getJsxName(a.name as AstNode));
+		// A tag that names a string renders an element of that name.
+		const tag = isComponentTag(written)
+			? tagValue(written, envOf(ctx))
+			: written;
+		const tagName = typeof tag === "string" ? tag : written;
 		// Astro processes a <style> itself, unless it is:inline. A <script> it processes has
 		// no attribute but `src`, so no id: one with an id is rendered as written.
 		if (tagName === "style" && !names.includes("is:inline")) return states;
@@ -525,57 +647,23 @@ export function parseAstroBindings(
 		// A component renders its children only where and if it has a <slot>, and the markup
 		// in its props where and if it chooses; a <slot> renders its own children when nothing
 		// fills it, and <Fragment> always. `<slot is:inline>` is an element.
-		if (tagName === "Fragment")
+		if (written === "Fragment")
 			return rendersChildren ? visitChildren(ctx, states) : states;
-		if (tagName === "slot" && !names.includes("is:inline")) {
-			const name = slotName(attributeNamed(opening, "name"), ctx);
-			if (name !== null && ctx.certain && once(ctx.owner, node.start as number))
-				ctx.owner.slots.push({ name, line: lineOf(node.start as number) });
-			return visitOptional((s) => visitChildren(optional(ctx), s), states);
+		if (written === "slot" && !names.includes("is:inline")) {
+			// What it renders when nothing fills it is certain then.
+			const slot = ctx.certain ? slotOf(ctx.owner, node, ctx) : null;
+			return visitOptional(
+				(s) =>
+					visitChildren(
+						slot === null
+							? optional(ctx)
+							: { ...ctx, conditional: true, owner: slot.fallback },
+						s,
+					),
+				states,
+			);
 		}
-		if (isComponentTag(tagName)) {
-			// Its children go to its slots: the one their `slot` names, else the default one; a
-			// slot named at run time may be any, so what is passed to it renders nowhere certain.
-			const component: RenderedComponent = {
-				name: tagName,
-				line: lineOf(node.start as number),
-				slots: new Map(),
-			};
-			if (ctx.certain && once(ctx.owner, node.start as number))
-				ctx.owner.components.push(component);
-			const slotOf = (child: unknown): Rendered => {
-				// An element that is all of `{…}` goes to the slot it names, as one written bare does.
-				const element =
-					isNode(child) && child.type === "JSXExpressionContainer"
-						? unwrap(child.expression)
-						: child;
-				const name = slotName(
-					isNode(element) && element.type === "JSXElement"
-						? attributeNamed(element.openingElement as AstNode, "slot")
-						: undefined,
-					ctx,
-				);
-				if (name === null) return renderedNothing();
-				const slot = component.slots.get(name) ?? renderedNothing();
-				component.slots.set(name, slot);
-				return slot;
-			};
-			const inSlot = (child: unknown): Context => ({
-				...ctx,
-				conditional: true,
-				owner: slotOf(child),
-			});
-			return visitOptional((s) => {
-				const afterProps = visit(allAttrs, optional(ctx), s);
-				if (!rendersChildren) return afterProps;
-				if (names.includes("is:raw"))
-					return visitChildren(inSlot(null), afterProps);
-				return (node.children as unknown[]).reduce(
-					(states: States, child) => visit(child, inSlot(child), states),
-					afterProps,
-				);
-			}, states);
-		}
+		if (typeof tag !== "string") return visitComponent(node, tag, ctx, states);
 
 		// Attribute names are not case-sensitive, and the first of a name is the one kept.
 		const byName = new Map<string, AstNode>();
@@ -590,8 +678,8 @@ export function parseAstroBindings(
 				knownText(readValue(attr, ctx)),
 			]),
 		);
-		const tag = tagName.toLowerCase();
-		const placed = states.map((s) => start(s, tag, values, false));
+		const lower = tagName.toLowerCase();
+		const placed = states.map((s) => start(s, lower, values, false));
 
 		// A spread before the id may render an id of its own, which the browser keeps.
 		const idAttr = byName.get("id");
@@ -626,8 +714,125 @@ export function parseAstroBindings(
 						parsed.map((p) => p.open),
 					);
 		return distinct(
-			[...after, ...skipped.map((p) => p.open)].map((s) => end(s, tag)),
+			[...after, ...skipped.map((p) => p.open)].map((s) => end(s, lower)),
 		);
+	}
+
+	/**
+	 * A component: it renders its children only where and if it has a `<slot>` they fill, and
+	 * markup it is passed where and if it chooses. Its children go to the slot their `slot`
+	 * names, else the default one; Astro passes its attributes and spreads in order, the last of
+	 * a prop winning. A tag whose value is a string where the template renders renders an
+	 * element, with every slot's children in it.
+	 */
+	function visitComponent(
+		node: AstNode,
+		tag: Value,
+		ctx: Context,
+		states: States,
+	): States {
+		const opening = node.openingElement as AstNode;
+		const allAttrs = opening.attributes as AstNode[];
+		const names = allAttrs
+			.filter((a) => a.type === "JSXAttribute")
+			.map((a) => getJsxName(a.name as AstNode));
+		const rendersChildren = !names.some((n) => CONTENT_DIRECTIVES.has(n));
+		const env = envOf(ctx);
+		const passes = allAttrs.map(
+			(attr): Pass =>
+				attr.type === "JSXAttribute"
+					? {
+							name: getJsxName(attr.name as AstNode),
+							value: passedValue(attr, ctx),
+						}
+					: { spread: evaluate(attr.argument, env) },
+		);
+		const idAttr = attributeNamed(opening, "id");
+		const idValue =
+			idAttr === undefined ||
+			allAttrs
+				.slice(0, allAttrs.indexOf(idAttr))
+				.some((a) => a.type === "JSXSpreadAttribute")
+				? null
+				: readValue(idAttr, ctx);
+		const component: RenderedComponent = {
+			name: getJsxName(opening.name as AstNode),
+			line: lineOf(node.start as number),
+			tag,
+			id:
+				idValue === null
+					? null
+					: renderedId(idValue, getJsxName(opening.name as AstNode)),
+			passes,
+			fills: [],
+		};
+		const recording = ctx.certain && once(ctx.owner, node.start as number);
+		if (recording) ctx.owner.components.push(component);
+		const fills = new Map<string, RenderedFill>();
+		/** What a child renders with: the fill of the slot it goes to. */
+		const fillOf = (child: unknown): Rendered => {
+			// An element that is all of `{…}` goes to the slot it names, as one written bare does.
+			const element =
+				isNode(child) && child.type === "JSXExpressionContainer"
+					? unwrap(child.expression)
+					: child;
+			const attr =
+				isNode(element) && element.type === "JSXElement"
+					? attributeNamed(element.openingElement as AstNode, "slot")
+					: undefined;
+			const expression =
+				attr !== undefined &&
+				isNode(attr.value) &&
+				attr.value.type === "JSXExpressionContainer";
+			const name = slotName(attr, ctx);
+			// Children with a slot written as text go to one fill; one written as an expression
+			// is a fill of its own.
+			const key = expression
+				? `${(child as AstNode).start}`
+				: `"${name as string}`;
+			let fill = fills.get(key);
+			if (fill === undefined) {
+				fill = { name, expression, rendered: renderedNothing() };
+				fills.set(key, fill);
+				component.fills.push(fill);
+			}
+			return fill.rendered;
+		};
+		const inFill = (child: unknown): Context => ({
+			...ctx,
+			conditional: true,
+			certain: recording,
+			owner: recording ? fillOf(child) : ctx.owner,
+		});
+		const children = (node.children as AstNode[]).filter(
+			// White space, a comment and nothing (`{}`) pass no slot.
+			(child) =>
+				!isBlank(child) &&
+				child.type !== "AstroComment" &&
+				!(
+					child.type === "JSXExpressionContainer" &&
+					(child.expression as AstNode).type === "JSXEmptyExpression"
+				),
+		);
+		return visitOptional((s) => {
+			const afterProps = visit(allAttrs, { ...optional(ctx), value: true }, s);
+			if (!rendersChildren) return afterProps;
+			if (names.includes("is:raw")) {
+				const closing = node.closingElement as AstNode | null;
+				return closing === null
+					? afterProps
+					: visitMarkup(
+							opening.end as number,
+							closing.start as number,
+							inFill(null),
+							afterProps,
+						);
+			}
+			return children.reduce(
+				(states: States, child) => visit(child, inFill(child), states),
+				afterProps,
+			);
+		}, states);
 	}
 
 	/**
@@ -649,25 +854,99 @@ export function parseAstroBindings(
 		return all;
 	}
 
+	/** The `<slot>` of an owner an element is: recorded once. */
+	const slots = new WeakMap<Rendered, Map<number, RenderedSlot>>();
+	function slotOf(owner: Rendered, node: AstNode, ctx: Context): RenderedSlot {
+		const at = node.start as number;
+		const byStart = slots.get(owner) ?? new Map<number, RenderedSlot>();
+		slots.set(owner, byStart);
+		let slot = byStart.get(at);
+		if (slot === undefined) {
+			slot = {
+				name: slotName(
+					attributeNamed(node.openingElement as AstNode, "name"),
+					ctx,
+				),
+				line: lineOf(at),
+				fallback: renderedNothing(),
+			};
+			byStart.set(at, slot);
+			owner.slots.push(slot);
+		}
+		return slot;
+	}
+
+	/** The branch of an owner that content starting at `at` renders in: recorded once. */
+	const branches = new WeakMap<Rendered, Map<number, RenderedBranch>>();
+	function branchOf(owner: Rendered, at: number, test: Value): RenderedBranch {
+		const byStart = branches.get(owner) ?? new Map<number, RenderedBranch>();
+		branches.set(owner, byStart);
+		let branch = byStart.get(at);
+		if (branch === undefined) {
+			branch = { test, truthy: renderedNothing(), falsy: renderedNothing() };
+			byStart.set(at, branch);
+			owner.branches.push(branch);
+		}
+		return branch;
+	}
+
 	/**
-	 * `{test ? a : b}`: exactly one branch renders, so an id that each branch always renders
-	 * is always rendered. Any other element of a branch may be absent.
+	 * Content that renders by a test: `{test ? a : b}`, or `{left && a}`, `{left || a}`,
+	 * `{left ?? a}`, which render `left`'s value otherwise. A test that is a build-time
+	 * constant renders one side, as if written alone. Of a ternary otherwise, exactly one
+	 * branch renders, so an id that each branch always renders is always rendered; any other
+	 * element of a branch may be absent.
 	 */
-	function visitTernary(node: AstNode, ctx: Context, states: States): States {
+	function visitChoice(node: AstNode, ctx: Context, states: States): States {
+		const ternary = node.type === "ConditionalExpression";
+		const testNode = ternary ? node.test : node.left;
 		const before = visitOptional(
-			(s) => visit(node.test, optional(ctx), s),
+			(s) => visit(testNode, optional(ctx), s),
 			states,
 		);
-		const start = occurrences.length;
-		const inner = {
-			...ctx,
-			ternary: ctx.ternary ?? ternaries++,
-			certain: false,
-		};
-		const afterFirst = visitBranch(node.consequent, inner, before);
-		const first = occurrences.splice(start);
-		const afterSecond = visitBranch(node.alternate, inner, before);
-		const second = occurrences.splice(start);
+		const env = envOf(ctx);
+		const left = evaluate(testNode, env);
+		const test = ternary ? left : conditionOf(left, node.operator as string);
+		const thenNode = ternary ? node.consequent : node.right;
+		if (isKnown(test)) {
+			if (truthy(test)) return visitBranch(thenNode, ctx, before);
+			return ternary ? visitBranch(node.alternate, ctx, before) : before;
+		}
+		const branch = ctx.certain
+			? branchOf(ctx.owner, (thenNode as AstNode).start as number, test)
+			: null;
+		const inBranch = (rendered: Rendered | undefined): Context =>
+			rendered === undefined
+				? { ...ctx, certain: false }
+				: { ...ctx, owner: rendered, certain: true };
+		if (!ternary) {
+			// Otherwise it renders the test's value, which may be markup.
+			if (
+				branch !== null &&
+				!isKnown(left) &&
+				left !== UNKNOWN &&
+				once(branch.falsy, (testNode as AstNode).start as number)
+			)
+				branch.falsy.values.push(left);
+			return visitOptional(
+				(s) =>
+					visitBranch(
+						thenNode,
+						{ ...inBranch(branch?.truthy), conditional: true },
+						s,
+					),
+				before,
+			);
+		}
+		const startAt = occurrences.length;
+		const afterFirst = visitBranch(thenNode, inBranch(branch?.truthy), before);
+		const first = occurrences.splice(startAt);
+		const afterSecond = visitBranch(
+			node.alternate,
+			inBranch(branch?.falsy),
+			before,
+		);
+		const second = occurrences.splice(startAt);
 
 		const always = (list: Occurrence[]) =>
 			new Set(list.filter((o) => !o.conditional).map((o) => o.key));
@@ -680,15 +959,34 @@ export function parseAstroBindings(
 	}
 
 	/**
-	 * An expression that renders: `{…}` or a branch of a ternary. It always renders the element
-	 * it is, or a ternary's; anything else may render nothing, or many times.
+	 * An expression that renders: `{…}` or a side of a condition. It always renders the element
+	 * it is, or one a condition renders; anything else may render nothing, or many times, and a
+	 * value made of the props may be markup.
 	 */
 	function visitBranch(node: unknown, ctx: Context, states: States): States {
 		const branch = unwrap(node) as AstNode;
-		if (branch.type === "ConditionalExpression")
-			return visitTernary(branch, ctx, states);
+		if (
+			branch.type === "ConditionalExpression" ||
+			branch.type === "LogicalExpression"
+		)
+			return visitChoice(branch, ctx, states);
 		if (branch.type === "JSXElement" || branch.type === "JSXFragment")
-			return visit(branch, ctx, states);
+			return visit(
+				branch,
+				ctx.value
+					? { ...ctx, owner: markupOf(branch), certain: true, value: false }
+					: ctx,
+				states,
+			);
+		if (ctx.certain) {
+			const value = evaluate(branch, envOf(ctx));
+			if (
+				!isKnown(value) &&
+				value !== UNKNOWN &&
+				once(ctx.owner, branch.start as number)
+			)
+				ctx.owner.values.push(value);
+		}
 		return visitOptional((s) => visit(branch, optional(ctx), s), states);
 	}
 
@@ -700,7 +998,7 @@ export function parseAstroBindings(
 			case "JSXElement":
 				return visitElement(node, ctx, states);
 			case "JSXExpressionContainer":
-				// `{…}` renders what its expression is, as a branch of a ternary does.
+				// `{…}` renders what its expression is, as a side of a condition does.
 				return visitBranch(node.expression, ctx, states);
 			default: {
 				// What a function or class declares hides the frontmatter's names inside it.
@@ -721,9 +1019,9 @@ export function parseAstroBindings(
 		{
 			conditional: false,
 			shadowed: new Set(),
-			ternary: null,
 			owner: rendered,
 			certain: true,
+			value: false,
 		},
 		[[]],
 	);
@@ -776,30 +1074,9 @@ export function parseAstroBindings(
 			for (const o of occurrences)
 				if (mayBeSame(binding.parts, o.parts)) add(binding, o);
 
-	// An id renders twice for certain when two of what renders it always do: an element always
-	// rendered outside any ternary, or a ternary each of whose branches always renders it, in
-	// one of them. An element the browser may drop or merge is not certain to be there.
-	const renders = new Map<string, Occurrence[]>();
-	for (const o of occurrences) {
-		if (o.conditional || !o.kept) continue;
-		const sources = renders.get(o.key) ?? [];
-		if (o.ternary === null || !sources.some((s) => s.ternary === o.ternary))
-			sources.push(o);
-		renders.set(o.key, sources);
-	}
-	for (const [first, ...again] of renders.values())
-		for (const o of again)
-			error(
-				`\`id=${o.text}\` on <${o.tagName}> repeats the id of <${(first as Occurrence).tagName}> on line ${lineOf((first as Occurrence).start)}: both always render, and an id must be unique.`,
-				o.start,
-			);
-
 	return {
 		bindings: [...bindings.values()].map((m) => m.binding),
-		diagnostics: [...errors.values()],
+		diagnostics: [...errors.values(), ...templateDiagnostics(rendered)],
 		rendered,
-		// A tag in a function, which may name what the function declares, is never always
-		// rendered: the frontmatter's names are the ones a component of `rendered` uses.
-		componentOf: (tag) => componentOf(tag, constants),
 	};
 }

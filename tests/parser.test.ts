@@ -17,9 +17,6 @@ const idOf = (b: ElementBinding) =>
 const ids = (parsed: ReturnType<typeof parseAstroBindings>) =>
 	parsed.bindings.map((b) => [b.propName, idOf(b)]);
 
-/** What renders nothing certain. */
-const nothing = () => ({ ids: [], components: [], slots: [] });
-
 describe("parseAstroBindings", () => {
 	test("reads the required and conditional elements with an id", () => {
 		const parsed = parseAstroBindings(`---
@@ -155,7 +152,7 @@ const PREFIX = "row";
 <p id={this.default}></p>
 <p id={item[key]}></p>
 <p id={1 + count}></p>
-<p id={\`m-\${2 - 1}\`}></p>`);
+<p id={\`m-\${count - 1}\`}></p>`);
 			expect(parsed.diagnostics).toEqual([]);
 			expect(ids(parsed)).toEqual([
 				["row", "row-{itemId}"],
@@ -174,7 +171,6 @@ const PREFIX = "row";
 				["item", "{item}"],
 				// `+` between values that may be numbers adds them: one value.
 				["value", "{value}"],
-				// Only `+` is evaluated.
 				["m", "m-{value}"],
 			]);
 			expect(parsed.bindings.every((b) => b.isNullable)).toBe(true);
@@ -203,7 +199,8 @@ const IDS = { a: "a" } as const;
 <p id={"a-" + null}></p>
 <p id={\`u-\${undefined}\`}></p>
 <p id={"o-" + IDS}></p>
-<p id={true + 1}></p>`);
+<p id={true + 2}></p>
+<p id={2n + 1}></p>`);
 			expect(parsed.diagnostics).toEqual([]);
 			expect(ids(parsed)).toEqual([
 				["true", "true"],
@@ -216,7 +213,8 @@ const IDS = { a: "a" } as const;
 				["aNull", "a-null"],
 				["uUndefined", "u-undefined"],
 				["oObjectObject", "o-[object Object]"],
-				// `+` without a string is only evaluated between numbers.
+				// `+` adds as JavaScript does; what throws (`2n + 1`) fails the render.
+				["_3", "3"],
 				["value", "{value}"],
 			]);
 		});
@@ -330,7 +328,7 @@ const OWN = { __proto__ } as const;
 <p id={IDS.missing}></p>
 <p id={IDS?.a}></p>
 <p id={IDS[fromProps]}></p>
-<p id={IDS.a.length}></p>
+<p id={IDS.a.at}></p>
 <p id={undeclared}></p>
 <p id={DUPLICATE.a}></p>
 <p id={CUSTOM}></p>
@@ -354,10 +352,12 @@ const OWN = { __proto__ } as const;
 				// `IDS` itself is a constant object, which renders "[object Object]".
 				["objectObject", "[object Object]"],
 				["IDSF", "{IDSF}"],
-				["IDSMissing", "{IDSMissing}"],
-				["IDSA", "{IDSA}"],
+				// A property a readonly object has not is `undefined`, which renders no id; `?.` reads
+				// one it has.
+				["a", "a"],
 				["IDS", "{IDS}"],
-				["IDSALength", "{IDSALength}"],
+				// A method is called, not rendered.
+				["IDSAAt", "{IDSAAt}"],
 				["undeclared", "{undeclared}"],
 				// The last of two keys is the one an object keeps.
 				["DUPLICATEA", "{DUPLICATEA}"],
@@ -370,6 +370,329 @@ const OWN = { __proto__ } as const;
 				["PROTOKEYProto", "{PROTOKEYProto}"],
 				// A shorthand `__proto__` is a property.
 				["own", "own"],
+			]);
+		});
+
+		test("an id may use a class's `static readonly` properties, fixed as the class is defined, unless a decorator or a `static` block may change them", () => {
+			const parsed = parseAstroBindings(`---
+class Ids {
+	static readonly toast = "toast";
+	static readonly nested = { dialog: "dialog" } as const;
+	static readonly "quoted-key" = "quoted";
+	static readonly mutableObject = { a: "a" };
+	static readonly unknown = make();
+	static plain = "plain";
+	readonly instance = "instance";
+	static readonly [computed] = "computed";
+	static readonly #hidden = "hidden";
+	declare static readonly declared: string;
+	@mark static readonly decorated = "decorated";
+	static method() {}
+}
+const Expressed = class { static readonly expressed = "expressed"; };
+const FROZEN = { Inner: class { static readonly o = { a: "a" }; } } as const;
+@mark class Decorated { static readonly a = "decorated-class"; }
+class Blocked { static readonly a = "blocked"; static {} }
+class Self {
+	static readonly prefix = "self";
+	static mutable = "m";
+	static readonly secret = "public";
+	static readonly #secret = "private";
+	@mark static readonly marked = "marked";
+	static readonly toast = \`\${Self.prefix}-toast\`;
+	static readonly viaThis = this.prefix + "-this";
+	static readonly fromMutable = Self.mutable + "-from";
+	static readonly early = Self.after;
+	static readonly after = "after";
+	static readonly hidden = this.#secret;
+	static readonly fromMarked = Self.marked;
+}
+---
+<p id={Ids.toast}></p>
+<p id={Ids.nested.dialog}></p>
+<p id={Ids["quoted-key"]}></p>
+<p id={Ids.mutableObject.a}></p>
+<p id={Ids.unknown}></p>
+<p id={Ids.plain}></p>
+<p id={Ids.instance}></p>
+<p id={Ids.computed}></p>
+<p id={Ids.hidden}></p>
+<p id={Ids.declared}></p>
+<p id={Ids.decorated}></p>
+<p id={Ids.method}></p>
+<p id={Ids}></p>
+<p id={Expressed.expressed}></p>
+<p id={FROZEN.Inner.o.a}></p>
+<p id={Decorated.a}></p>
+<p id={Blocked.a}></p>
+<p id={Self.toast}></p>
+<p id={Self.viaThis}></p>
+<p id={Self.fromMutable}></p>
+<p id={Self.early}></p>
+<p id={Self.hidden}></p>
+<p id={Self.fromMarked}></p>
+<p id={this.prefix}></p>`);
+			expect(parsed.diagnostics).toEqual([]);
+			expect(ids(parsed)).toEqual([
+				["toast", "toast"],
+				["dialog", "dialog"],
+				["quoted", "quoted"],
+				// An object without `as const` may be changed, in a readonly property as well.
+				["IdsMutableObjectA", "{IdsMutableObjectA}"],
+				["IdsUnknown", "{IdsUnknown}"],
+				["IdsPlain", "{IdsPlain}"],
+				["IdsInstance", "{IdsInstance}"],
+				["IdsComputed", "{IdsComputed}"],
+				["IdsHidden", "{IdsHidden}"],
+				["IdsDeclared", "{IdsDeclared}"],
+				["IdsDecorated", "{IdsDecorated}"],
+				["IdsMethod", "{IdsMethod}"],
+				// A class renders its code.
+				["Ids", "{Ids}"],
+				["expressed", "expressed"],
+				// A class in an object written `as const` is not itself made readonly.
+				["FROZENInnerOA", "{FROZENInnerOA}"],
+				["DecoratedA", "{DecoratedA}"],
+				["BlockedA", "{BlockedA}"],
+				// In a static initializer, the class's name and `this` have the static properties
+				// defined before, readonly or not, with the values they were defined with.
+				["selfToast", "self-toast"],
+				["selfThis", "self-this"],
+				["mFrom", "m-from"],
+				["SelfEarly", "{SelfEarly}"],
+				// `#secret` is not `secret`.
+				["SelfHidden", "{SelfHidden}"],
+				["SelfFromMarked", "{SelfFromMarked}"],
+				// A template has no `this` known.
+				["prefix", "{prefix}"],
+			]);
+		});
+
+		test("`??`, `||` and `&&` are evaluated: `??` takes its right side for `null` or `undefined`, `||` for a falsy value, `&&` for a truthy one", () => {
+			const parsed = parseAstroBindings(`---
+const NONE = undefined;
+---
+<p id={NONE ?? "nullish"}></p>
+<p id={null ?? "null-right"}></p>
+<p id={"kept" ?? "x"}></p>
+<p id={"" || "empty"}></p>
+<p id={0 || "zero"}></p>
+<p id={false || "from-false"}></p>
+<p id={0n || "bigint"}></p>
+<p id={null || "or-null"}></p>
+<p id={"truthy" || "x"}></p>
+<p id={/r/ || "x"}></p>
+<p id={"a" && "and"}></p>
+<p id={true && "and-true"}></p>
+<p id={0 && "x"}></p>
+<p id={make() ?? "x"}></p>`);
+			expect(parsed.diagnostics).toEqual([]);
+			expect(ids(parsed)).toEqual([
+				["nullish", "nullish"],
+				["nullRight", "null-right"],
+				["kept", "kept"],
+				["empty", "empty"],
+				["zero", "zero"],
+				["fromFalse", "from-false"],
+				["bigint", "bigint"],
+				["orNull", "or-null"],
+				["truthy", "truthy"],
+				["r", "/r/"],
+				["and", "and"],
+				["andTrue", "and-true"],
+				["_0", "0"],
+				// A left side not known leaves the whole to run time.
+				["value", "{value}"],
+			]);
+		});
+
+		test("an id may use the names a `const` destructures from a readonly object; a property `undefined` takes its default", () => {
+			const parsed = parseAstroBindings(`---
+const IDS = { a: "a", b: "b", kept: "kept", u: undefined, v: undefined, n: make(), nested: { deep: "deep" } } as const;
+const { a, b: renamed, kept = "unused", u = "fallback", v, missing = "missing-default", n, nested: { deep }, [key]: computed, ...rest } = IDS;
+const { x } = make();
+const [first] = ["first"] as const;
+---
+<p id={a}></p>
+<p id={renamed}></p>
+<p id={kept}></p>
+<p id={u}></p>
+<p id={v}></p>
+<p id={missing}></p>
+<p id={n}></p>
+<p id={deep}></p>
+<p id={computed}></p>
+<p id={rest}></p>
+<p id={x}></p>
+<p id={first}></p>`);
+			expect(parsed.diagnostics).toEqual([]);
+			expect(ids(parsed)).toEqual([
+				["a", "a"],
+				["b", "b"],
+				["kept", "kept"],
+				["fallback", "fallback"],
+				// `v` is `undefined`, which renders no id; so is a property a readonly object has not,
+				// which takes its default.
+				["missingDefault", "missing-default"],
+				["n", "{n}"],
+				["deep", "deep"],
+				["computed", "{computed}"],
+				["rest", "{rest}"],
+				["x", "{x}"],
+				// An array destructures by index.
+				["first", "first"],
+			]);
+		});
+
+		test("the standard library's functions that return the same for the same arguments are called; any other function, method or value not known is not", () => {
+			const parsed = parseAstroBindings(`---
+const NUMS = [3, 1, 2] as const;
+const NONE = null;
+function f() { return "f"; }
+class K {}
+class P { static #x() { return "x"; } static readonly y = P.#x(); }
+const IDS = { a: "a" } as const;
+---
+<p id={"Ab".toUpperCase()}></p>
+<p id={"a".localeCompare("b")}></p>
+<p id={NUMS.toSorted().join("-")}></p>
+<p id={[NONE, "j", undefined].join()}></p>
+<p id={[f(), "a"].join("-")}></p>
+<p id={"a-b".split(/-/).at(-1)}></p>
+<p id={JSON.stringify({ a: "j" })}></p>
+<p id={JSON.stringify(Astro)}></p>
+<p id={String(Math.max(...NUMS))}></p>
+<p id={Math.PI.toFixed(2)}></p>
+<p id={Math.nothing}></p>
+<p id={Math()}></p>
+<p id={f()}></p>
+<p id={IDS.toString()}></p>
+<p id={NONE?.()}></p>
+<p id={NONE?.toUpperCase()}></p>
+<p id={"a".nothing?.()}></p>
+<p id={"z"["toUpperCase"]()}></p>
+<p id={[[{ a: "deep" }]].flat()[0].a}></p>
+<p id={[[{ a: "deep" }]].flat()[0][0].a}></p>
+<p id={[..."ab"].join("+")}></p>
+<p id={[...1]}></p>
+<p id={Object.freeze({ a: "fz" }).a}></p>
+<p id={Object.freeze(["fa"])[0]}></p>
+<p id={Object.freeze("fs")}></p>
+<p id={Object.freeze(IDS).a}></p>
+<p id={"ab".matchAll(/a/g)}></p>
+<p id={Math}></p>
+<p id={IDS[K]}></p>
+<p id={String.raw\`r\\n\${"x"}\`}></p>
+<p id={f\`t\`}></p>
+<p id={P.y}></p>
+<p id={NUMS.foo}></p>
+<p id={NONE.a}></p>
+<p id={[f()]}></p>
+<p id={Object.keys({ k: 1, l: 2 })}></p>
+<p id={\`v-\${IDS.valueOf()}\`}></p>
+<p id={/re/.toString()}></p>
+<p id={String.nothing}></p>
+<p id={Math.random()}></p>`);
+			expect(parsed.diagnostics).toEqual([]);
+			expect(ids(parsed)).toEqual([
+				["AB", "AB"],
+				// Its result depends on the locale.
+				["localeCompare", "{localeCompare}"],
+				["_123", "1-2-3"],
+				// `null` and `undefined` join as nothing.
+				["j", ",j,"],
+				// An array with an item not known, joined, is not.
+				["join", "{join}"],
+				["b", "b"],
+				["aJ", '{"a":"j"}'],
+				// An object with properties not known.
+				["JSONStringify", "{JSONStringify}"],
+				["_3", "3"],
+				["_314", "3.14"],
+				// `Math()` throws, which fails the render.
+				["Math", "{Math}"],
+				// A function of the template's own.
+				["f", "{f}"],
+				// An object's `toString` renders its text; `?.` on `null` or `undefined` is
+				// `undefined`, which renders no id, as `Math.nothing` and `String.nothing` are.
+				["objectObject", "[object Object]"],
+				["Z", "Z"],
+				["deep", "deep"],
+				// The object has no `0`: reading `a` of `undefined` throws.
+				["flatA", "{flatA}"],
+				["aB", "a+b"],
+				// A number has no items, nor `[f()]` text known.
+				["value", "{value}"],
+				["fz", "fz"],
+				["fa", "fa"],
+				["fs", "fs"],
+				["a", "a"],
+				// An iterator is no plain value.
+				["matchAll", "{matchAll}"],
+				["objectMath", "[object Math]"],
+				// A class's text is its code.
+				["IDS", "{IDS}"],
+				["rNx", "r\\nx"],
+				// `#x` is no property by its name.
+				["PY", "{PY}"],
+				// `null` has no properties: reading one throws.
+				["NONEA", "{NONEA}"],
+				["kL", "k,l"],
+				["vObjectObject", "v-[object Object]"],
+				["re", "/re/"],
+				// Left out: it returns another number each time.
+				["MathRandom", "{MathRandom}"],
+			]);
+		});
+
+		test("operators, `in`, sequences, objects and arrays evaluate as JavaScript evaluates them", () => {
+			const parsed = parseAstroBindings(`---
+const IDS = { a: "a" } as const;
+const ARR = ["x"] as const;
+class K {}
+const S = { ..."ab" } as const;
+const A2 = { ...["c"] } as const;
+const PR = { ...1, n: "n" } as const;
+const H = { a: "kept", [make()]: "x" } as const;
+const KC = { [K]: "x", b: "b" } as const;
+const NP = { __proto__: null, a: "np" } as const;
+---
+<p id={\`o-\${~1}-\${5 - 2}-\${7 % 4}-\${2 ** 3}-\${1 != 2}-\${1 !== 1}-\${1 <= 1}-\${2 >= 3}-\${1 << 2}-\${-8 >> 1}-\${-1 >>> 28}-\${6 & 3}-\${6 | 3}-\${6 ^ 3}\`}></p>
+<p id={\`in-\${"a" in IDS}-\${"0" in ARR}-\${"5" in ARR}-\${"toString" in IDS}-\${"b" in IDS}\`}></p>
+<p id={"a" in Astro}></p>
+<p id={"a" in "str"}></p>
+<p id={IDS instanceof Object}></p>
+<p id={delete IDS.a}></p>
+<p id={(0, "seq")}></p>
+<p id={\`g-\${NaN}-\${Infinity}\`}></p>
+<p id={\`s-\${S[0]}\${S[1]}-\${A2[0]}-\${PR.n}\`}></p>
+<p id={H.a}></p>
+<p id={KC.b}></p>
+<p id={KC.c}></p>
+<p id={NP.a}></p>
+<p id={NP}></p>`);
+			expect(parsed.diagnostics).toEqual([]);
+			expect(ids(parsed)).toEqual([
+				[
+					"o2338TrueFalseTrueFalse4415275",
+					"o--2-3-3-8-true-false-true-false-4--4-15-2-7-5",
+				],
+				// An object written has the properties it lists, and those every object has.
+				["inTrueTrueFalseTrueFalse", "in-true-true-false-true-false"],
+				// `Astro` may have any property; `in` a string throws; `instanceof` and `delete`
+				// are not evaluated.
+				["value", "{value}"],
+				["seq", "seq"],
+				["gNaNInfinity", "g-NaN-Infinity"],
+				// A string spreads its characters, an array its items, a number nothing.
+				["sAbCN", "s-ab-c-n"],
+				// A key not known may be any, `a` included.
+				["HA", "{HA}"],
+				["b", "b"],
+				["KCC", "{KCC}"],
+				// `__proto__: null` leaves the object no `toString`: rendering it throws.
+				["np", "np"],
+				["NP", "{NP}"],
 			]);
 		});
 
@@ -426,6 +749,68 @@ const NESTED = "nested", HOISTED = "hoisted", CLASS_DECLARATION = "class-declara
 			]);
 		});
 
+		test("declarations: enums declared again, `declare`d ones, patterns with holes and rests, `const` without a value, functions and markup", () => {
+			const parsed = parseAstroBindings(`---
+enum E { A = "a" }
+enum E { B = E.A + "b", C = make(), D }
+const NOT_ENUM = 1;
+enum NOT_ENUM { X }
+declare enum DE { A }
+declare function df(): string;
+declare class DC {}
+function f() {}
+class Empty { static readonly none; }
+const [, second, ...others] = ["a", "b", "c", "d"] as const;
+const { a, ...restOf } = { a: "a", r: "r" } as const;
+const NOINIT;
+const markup = <i id="from-frontmatter"></i>;
+const SPREAD = { ...make(), ...{ s: "s" } } as const;
+const ARR = [, "hole"] as const;
+---
+<p id={\`e-\${E.A}-\${E.B}\`}></p>
+<p id={E.C}></p>
+<p id={E.D}></p>
+<p id={NOT_ENUM.X}></p>
+<p id={DE.A}></p>
+<p id={df()}></p>
+<p id={DC}></p>
+<p id={typeof f}></p>
+<p id={f.toString()}></p>
+<p id={SPREAD.hasOwnProperty("s")}></p>
+<p id={Empty.none}></p>
+<p id={\`r-\${second}-\${others.join("")}\`}></p>
+<p id={restOf.r}></p>
+<p id={NOINIT}></p>
+<div>{markup}</div>
+<p id={SPREAD.s}></p>
+<p id={\`h-\${ARR[0]}-\${ARR[1]}\`}></p>`);
+			expect(parsed.diagnostics).toEqual([]);
+			expect(ids(parsed)).toEqual([
+				// An enum declared again adds to the one before.
+				["eAAb", "e-a-ab"],
+				// A member not a number nor a string, and one after it with no value, are not known.
+				["EC", "{EC}"],
+				["ED", "{ED}"],
+				["NOTENUMX", "{NOTENUMX}"],
+				// What is `declare`d is defined elsewhere.
+				["DEA", "{DEA}"],
+				["df", "{df}"],
+				["DC", "{DC}"],
+				["function", "function"],
+				["fToString", "{fToString}"],
+				// An object's methods but `toString` and `valueOf` are not called.
+				["SPREADHasOwnProperty", "{SPREADHasOwnProperty}"],
+				// `Empty.none` is `undefined`, which renders no id.
+				["rBCd", "r-b-cd"],
+				// The rest of an object other than the props is a new object, which may change.
+				["restOfR", "{restOfR}"],
+				["NOINIT", "{NOINIT}"],
+				// Markup in the frontmatter renders nothing this template binds.
+				["s", "s"],
+				["hUndefinedHole", "h-undefined-hole"],
+			]);
+		});
+
 		describe("imported from modules", () => {
 			const MODULES: Record<string, string> = {
 				"./ids": `
@@ -434,6 +819,7 @@ import type { Type } from "./prefix";
 import { type Type2 } from "./prefix";
 export const IDS = { plan: \`\${PREFIX}-plan\` } as const;
 export const VIA_NAMESPACE = "via-namespace";
+export class CLASS_IDS { static readonly fromClass = "from-class"; }
 const LOCAL = "local";
 const OTHER_LOCAL = "other-local";
 export { LOCAL, OTHER_LOCAL as "re-named" };
@@ -474,10 +860,11 @@ export { DECLARED };
 				const { read, reads } = reader();
 				const parsed = parseAstroBindings(
 					`---
-import DEFAULT_ID, { IDS, LOCAL, "re-named" as RENAMED, FROM_OTHER, RENAMED_SECOND, STAR, NS } from "./ids";
+import DEFAULT_ID, { IDS, LOCAL, "re-named" as RENAMED, FROM_OTHER, RENAMED_SECOND, STAR, NS, CLASS_IDS } from "./ids";
 import * as ALL from "./ids";
 ---
 <p id={IDS.plan}></p>
+<p id={CLASS_IDS.fromClass}></p>
 <p id={LOCAL}></p>
 <p id={RENAMED}></p>
 <p id={FROM_OTHER}></p>
@@ -491,6 +878,7 @@ import * as ALL from "./ids";
 				expect(parsed.diagnostics).toEqual([]);
 				expect(ids(parsed)).toEqual([
 					["orderPlan", "order-plan"],
+					["fromClass", "from-class"],
 					["local", "local"],
 					["otherLocal", "other-local"],
 					["fromOther", "from-other"],
@@ -551,6 +939,38 @@ import { NOPE } from "./nowhere";
 					`---\nimport { IDS } from "./ids";\n---\n<p id={IDS.plan}></p>`,
 				);
 				expect(ids(parsed)).toEqual([["IDSPlan", "{IDSPlan}"]]);
+			});
+
+			test("a module's default export may be a named class or function; a namespace imported twice is one object; an export of a name not declared is not known", () => {
+				const modules: Record<string, string> = {
+					"./class": `export default class Named { static readonly id = "named-class"; }`,
+					"./function": `export default function named() {}`,
+					"./missing": `export { NOWHERE };`,
+				};
+				const read: ModuleReader = (specifier) => {
+					const source = modules[specifier];
+					return source === undefined ? null : { id: specifier, source };
+				};
+				const parsed = parseAstroBindings(
+					`---
+import Named from "./class";
+import named from "./function";
+import { NOWHERE } from "./missing";
+import * as ONE from "./class";
+import * as TWO from "./class";
+---
+<p id={Named.id}></p>
+<p id={typeof named}></p>
+<p id={NOWHERE}></p>
+<p id={\`same-\${ONE === TWO}\`}></p>`,
+					read,
+				);
+				expect(ids(parsed)).toEqual([
+					["namedClass", "named-class"],
+					["function", "function"],
+					["NOWHERE", "{NOWHERE}"],
+					["sameTrue", "same-true"],
+				]);
 			});
 		});
 	});
@@ -801,6 +1221,16 @@ import { NOPE } from "./nowhere";
 			]);
 		});
 
+		test("content a test known at build time renders counts as if written alone", () => {
+			expect(
+				errors(
+					`---\nconst ON = true;\n---\n{ON && <p id="dup"></p>}<b id="dup"></b>{!ON && <i id="dup"></i>}`,
+				),
+			).toEqual([
+				'`id="dup"` on <b> repeats the id of <p> on line 4: both always render, and an id must be unique.',
+			]);
+		});
+
 		test("an id rendered more than once is reported once", () => {
 			expect(
 				errors(`<svg>{xs.map(() => <g><p id="--"></p></g>)}</svg>`),
@@ -1041,137 +1471,184 @@ import { NOPE } from "./nowhere";
 		});
 	});
 
-	describe("what renders whenever the template does", () => {
-		test("the ids, components and slots a template always renders, the markup passed to each component's slots, and the module of the component a tag names", () => {
-			// An `.astro` module's default export is its component; a module may re-export it.
-			const LAYOUT = { id: "/layouts/Layout.astro", source: "<slot />" };
-			const CARD = { id: "/card.astro", source: "<b></b>" };
-			const ALL = { id: "/all.astro", source: "" };
-			const modules: Record<string, { id: string; source: string }> = {
-				"../layouts/Layout.astro": LAYOUT,
-				"./ui.ts": {
-					id: "/ui.ts",
-					source: `export { default as Card } from "./card.astro";`,
-				},
-				"./card.astro": CARD,
-				"./all.astro": ALL,
-			};
-			const read: ModuleReader = (specifier) => modules[specifier] ?? null;
-			const parsed = parseAstroBindings(
-				`---
-import Layout from "../layouts/Layout.astro";
-import { Card as Named, "a-b" as Quoted, type T } from "./ui.ts";
-import * as All from "./all.astro";
-import type { U } from "./u.ts";
+	describe("conditions", () => {
+		test("content a test known at build time renders, or not, as if written alone; a test of the props, as content that may not render", () => {
+			const parsed = parseAstroBindings(`---
+const { show, label } = Astro.props;
+const ON = true; const OFF = 0; const NONE = null;
 ---
-<Layout>
-	<h1 id="in-default"></h1>
-	<footer slot="footer" id="in-footer"></footer>
-	{a ? <b id="in-ternary"></b> : null}
-	<slot name="passed" />
-</Layout>
-<p id="own"></p>
-{a && <i id="maybe"></i>}
-{a ? <slot /> : null}
-<slot name="side"><b id="fallback"></b></slot>
-<Card title={<b id="prop"></b>} />
-<tr id="row"></tr>
-<div><Raw is:raw><p id="open"></Raw></div>
-{a && <Maybe />}`,
-				read,
-			);
-			expect(parsed.rendered).toEqual({
-				ids: [{ id: "own", tagName: "p", line: 13 }],
-				components: [
-					{
-						name: "Layout",
-						line: 7,
-						slots: new Map([
-							[
-								"default",
-								{
-									...nothing(),
-									ids: [{ id: "in-default", tagName: "h1", line: 8 }],
-									slots: [{ name: "passed", line: 11 }],
-								},
-							],
-							[
-								"footer",
-								{
-									...nothing(),
-									ids: [{ id: "in-footer", tagName: "footer", line: 9 }],
-								},
-							],
-						]),
-					},
-					{ name: "Card", line: 17, slots: new Map() },
-					{
-						name: "Raw",
-						line: 19,
-						slots: new Map([
-							[
-								"default",
-								{
-									...nothing(),
-									ids: [{ id: "open", tagName: "p", line: 19 }],
-								},
-							],
-						]),
-					},
-				],
-				slots: [{ name: "side", line: 16 }],
-			});
-			expect(
-				[
-					"Layout",
-					"Named",
-					"All.default",
-					"All",
-					"Quoted",
-					"Layout.x",
-					"Card",
-					"Card.x",
-				].map(parsed.componentOf),
-			).toEqual([LAYOUT, CARD, ALL, null, null, null, null, null]);
+{show && <p id="shown"></p>}
+{label || <span id="no-label"></span>}
+{label ?? <b id="no-label-b"></b>}
+{show ? <i id="yes"></i> : <s id="no"></s>}
+{show && (label && <u id="both"></u>)}
+{unknown && <em id="unknown"></em>}
+{ON && <p id="on"></p>}
+{OFF && <p id="off"></p>}
+{NONE ?? <p id="none"></p>}
+{OFF ? <p id="t"></p> : <p id="f"></p>}
+{OFF || <p id="or-on"></p>}
+{ON || <p id="or-off"></p>}
+{ON ?? <p id="nn-off"></p>}
+{a && (show && <p id="deep"></p>)}
+{ON ? <p id="t2"></p> : <p id="f2"></p>}
+<svg><Box>{show && <p id="breakout"></p>}</Box></svg>`);
+			expect(parsed.diagnostics).toEqual([]);
+			// Content that never renders is not bound; content that always does is required.
+			expect(parsed.bindings.map((b) => [b.propName, b.isNullable])).toEqual([
+				["shown", true],
+				["noLabel", true],
+				["noLabelB", true],
+				["yes", true],
+				["no", true],
+				["both", true],
+				["unknown", true],
+				["on", false],
+				["none", false],
+				["f", false],
+				["orOn", false],
+				["deep", true],
+				["t2", false],
+				["breakout", true],
+			]);
 		});
 
-		test("a slot named at run time is none known: the markup passed to it, and a <slot> of that name, render nowhere certain", () => {
-			const parsed = parseAstroBindings(`<Layout>
-	<div slot={where} id="anywhere"></div>
-	<div slot={null} id="null-slot"></div>
-	<div slot id="valueless"></div>
-	<div slot={"side"} id="side"></div>
-</Layout>
-<slot name={which} />
-<slot name />
-<slot name={undefined} />`);
-			expect(parsed.rendered).toEqual({
-				ids: [],
-				components: [
-					{
-						name: "Layout",
-						line: 1,
-						slots: new Map([
-							[
-								"default",
-								{
-									...nothing(),
-									ids: [{ id: "valueless", tagName: "div", line: 4 }],
-								},
-							],
-							[
-								"side",
-								{
-									...nothing(),
-									ids: [{ id: "side", tagName: "div", line: 5 }],
-								},
-							],
-						]),
-					},
-				],
-				// `slot` and `name` without a value are the default slot's.
-				slots: [{ name: "default", line: 8 }],
+		test("operators evaluate as JavaScript evaluates them, and a test of any value picks its side", () => {
+			const parsed = parseAstroBindings(`---
+const N = -2;
+const ITEMS = ["a", "b"] as const;
+enum Kind { A, B = "bee", C = A + 5 }
+const enum Flag { On = 1 }
+const OPT = { a: { b: "ab" } } as const;
+---
+<p id={\`n\${N * 3 + 1}\`}></p>
+<p id={\`i-\${ITEMS[1]}-\${ITEMS.length}\`}></p>
+<p id={\`k-\${Kind.A}-\${Kind.B}-\${Kind.C}-\${Kind[0]}\`}></p>
+<p id={\`f\${Flag.On}\`}></p>
+<p id={OPT?.a?.b}></p>
+<p id={OPT.x?.b}></p>
+<p id={\`t-\${typeof N}-\${-N}-\${+"3"}-\${!N}-\${void 0}\`}></p>
+<p id={\`c-\${1 == "1"}-\${1 === "1"}-\${null == undefined}-\${N < 0}\`}></p>
+<p id={\`x-\${0 / 0}-\${1 / 0}-\${-0}\`}></p>
+<p id={N > 0 ? "pos" : "neg"}></p>
+{N < 0 && <i id="negative"></i>}
+{ITEMS.includes("c") && <i id="never"></i>}
+{Kind.B === "bee" ? <i id="bee"></i> : <i id="not-bee"></i>}`);
+			expect(parsed.diagnostics).toEqual([]);
+			expect(
+				parsed.bindings.map((b) => [b.propName, idOf(b), b.isNullable]),
+			).toEqual([
+				["n5", "n-5", false],
+				["iB2", "i-b-2", false],
+				["k0Bee5A", "k-0-bee-5-A", false],
+				["f1", "f1", false],
+				["ab", "ab", false],
+				["tNumber23FalseUndefined", "t-number-2-3-false-undefined", false],
+				["cTrueFalseTrueTrue", "c-true-false-true-true", false],
+				["xNaNInfinity0", "x-NaN-Infinity-0", false],
+				["neg", "neg", false],
+				["negative", "negative", false],
+				["bee", "bee", false],
+			]);
+		});
+
+		test("an HTML tag that never renders closes no SVG, and one that always does closes it", () => {
+			const parsed = parseAstroBindings(`---
+const OFF = false;
+const ON = true;
+---
+<svg>{OFF && <p></p>}<circle id="kept"></circle></svg>
+<svg>{ON && <p></p>}<circle id="closed"></circle></svg>`);
+			expect(
+				parsed.bindings.map((b) => [b.propName, b.domTypes, b.isNullable]),
+			).toEqual([
+				["kept", [dom("circle", "svg")], false],
+				["closed", [dom("circle")], false],
+			]);
+		});
+
+		test("a test in an attribute value, a prop default or a slot name is evaluated where it is", () => {
+			const parsed = parseAstroBindings(`---
+const ON = true;
+const { show = ON } = Astro.props;
+---
+<p id={ON ? "on" : "off"}></p>
+{show && <i id="by-default"></i>}
+<math><annotation-xml encoding={ON ? "text/html" : "x"}><div id="html"></div></annotation-xml></math>`);
+			expect(parsed.diagnostics).toEqual([]);
+			expect(
+				parsed.bindings.map((b) => [b.propName, b.domTypes, b.isNullable]),
+			).toEqual([
+				["on", [dom("p")], false],
+				// The default is a prop's value only where nothing is passed.
+				["byDefault", [dom("i")], true],
+				["html", [dom("div")], false],
+			]);
+		});
+
+		test("import.meta.env is what the build defines; without it, not known", () => {
+			const source = `{import.meta.env.DEV && <p id="dev"></p>}
+{import.meta.env.PROD && <p id={import.meta.env.PUBLIC_ID}></p>}
+{import.meta.env.SSR && <p id={import.meta.env.MODE}></p>}`;
+			const parsed = parseAstroBindings(source, () => null, {
+				env: {
+					DEV: false,
+					PROD: true,
+					SSR: true,
+					MODE: "production",
+					PUBLIC_ID: "pub",
+				},
+				site: "https://example.com/docs/",
+				generator: "Astro v7",
 			});
+			expect(
+				parsed.bindings.map((b) => [b.propName, idOf(b), b.isNullable]),
+			).toEqual([
+				["pub", "pub", false],
+				["production", "production", false],
+			]);
+			expect(
+				parseAstroBindings(source).bindings.map((b) => [
+					b.propName,
+					b.isNullable,
+				]),
+			).toEqual([
+				["dev", true],
+				["envPUBLICID", true],
+				["envMODE", true],
+			]);
+		});
+
+		test("Astro.site and Astro.generator are what the build sets", () => {
+			const parsed = parseAstroBindings(
+				`<p id={Astro.site.hostname}></p><p id={Astro.site?.pathname}></p><p id={Astro.generator}></p>`,
+				() => null,
+				{ env: {}, site: "https://example.com/docs/", generator: "Astro v7" },
+			);
+			expect(ids(parsed)).toEqual([
+				["exampleCom", "example.com"],
+				["docs", "/docs/"],
+				["AstroV7", "Astro v7"],
+			]);
+		});
+
+		test("a string a tag names renders an element of that name", () => {
+			const parsed = parseAstroBindings(`---
+const Tag = "h1";
+const Heading = { level: "h2" } as const;
+---
+<Tag id="title"></Tag>
+<Heading.level id="sub"></Heading.level>
+<Tag id="title"></Tag>`);
+			expect(
+				parsed.bindings.map((b) => [b.propName, b.tagNames, b.isNullable]),
+			).toEqual([
+				["title", ["h1"], false],
+				["sub", ["h2"], false],
+			]);
+			expect(parsed.diagnostics.map((d) => d.message)).toEqual([
+				'`id="title"` on <h1> repeats the id of <h1> on line 5: both always render, and an id must be unique.',
+			]);
 		});
 	});
 
