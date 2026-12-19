@@ -55,6 +55,11 @@ function toPosixPath(p: string): string {
 	return p.split(path.sep).join("/");
 }
 
+/** A file as Vite names it, in its ids and in the file hotUpdate is passed: with `/`, on Windows too. */
+function viteFile(file: string): string {
+	return toPosixPath(path.resolve(file));
+}
+
 /**
  * The modules a pass reads, found as Vite finds them. A run reads them synchronously: the
  * first time a specifier is asked for, the run gets null, and runs again once it is resolved
@@ -77,19 +82,18 @@ class Modules {
 		importer: string,
 	): Promise<ModuleSource | null> {
 		// A virtual module, or a module left to run time, is no file; an id may carry a query.
+		// The file is kept as Vite names it.
 		const id = (await this.#resolver(specifier, importer))?.split("?")[0];
-		// Vite writes an id with `/`, on Windows too: the file is named as path.resolve names it,
-		// as is the file hotUpdate is passed.
-		const file =
-			id !== undefined && path.isAbsolute(id) ? path.resolve(id) : null;
 		const source =
-			file === null ? null : await fs.readFile(file, "utf8").catch(() => null);
+			id !== undefined && path.isAbsolute(id)
+				? await fs.readFile(id, "utf8").catch(() => null)
+				: null;
 		if (source === null) {
 			this.unresolved = true;
 			return null;
 		}
-		this.files.add(file as string);
-		return { id: file as string, source };
+		this.files.add(id as string);
+		return { id: id as string, source };
 	}
 
 	async settle<T>(run: (read: Read) => T): Promise<T> {
@@ -149,7 +153,7 @@ export default function starbind(): AstroIntegration {
 
 	/** The diagnostics last reported, by file and by page: unchanged, they are not reported again. */
 	let reported = new Map<string, string>();
-	/** The files the templates and pages read, as they were last checked. */
+	/** The files the templates and pages read, as they were last checked, as Vite names them. */
 	let dependencies = new Set<string>();
 	/**
 	 * Each template's bindings and diagnostics, by file, as they were last checked: a build
@@ -157,7 +161,7 @@ export default function starbind(): AstroIntegration {
 	 */
 	const checked = new Map<string, Checked>();
 	/**
-	 * By file, the ids of the modules that failed to load on a diagnostic after reading it:
+	 * By file, as Vite names it, the ids of the modules that failed to load on a diagnostic after reading it:
 	 * Vite links no watched file to a module that failed, so hotUpdate reloads them.
 	 */
 	const awaitedBy = new Map<string, Set<string>>();
@@ -256,7 +260,7 @@ export default function starbind(): AstroIntegration {
 		}
 		reported = next;
 		// A page outside srcDir is no template: an edit to it is a change all the same.
-		dependencies = new Set([...modules.files, ...pages]);
+		dependencies = new Set([...modules.files, ...pages.map(viteFile)]);
 	}
 
 	/**
@@ -338,7 +342,7 @@ export default function starbind(): AstroIntegration {
 					for (const ids of awaitedBy.values()) ids.delete(id);
 					if (modules.unresolved) unresolvedBy.add(id);
 					else unresolvedBy.delete(id);
-					for (const file of [absFile, ...modules.files]) {
+					for (const file of [viteFile(absFile), ...modules.files]) {
 						this.addWatchFile(file);
 						if (parsed.diagnostics.length > 0)
 							awaitedBy.set(file, (awaitedBy.get(file) ?? new Set()).add(id));
@@ -357,10 +361,9 @@ export default function starbind(): AstroIntegration {
 			},
 			// Vite calls it for an edited, added or removed file.
 			async hotUpdate({ type, file, timestamp: at, modules }) {
-				const absFile = path.resolve(file);
 				const created = type === "create";
 				const relevant = await queued(async () => {
-					if (!created && !isSourceFile(file) && !dependencies.has(absFile))
+					if (!created && !isSourceFile(file) && !dependencies.has(file))
 						return false;
 					// The hook runs once per environment for one change: check once.
 					if (at !== timestamp) {
@@ -372,7 +375,7 @@ export default function starbind(): AstroIntegration {
 				if (!relevant) return;
 				// The modules Vite's graph does not link to the file, in this environment.
 				const ids = [
-					...(awaitedBy.get(absFile) ?? []),
+					...(awaitedBy.get(file) ?? []),
 					...(created ? unresolvedBy : []),
 				];
 				const awaiting = ids.flatMap(
