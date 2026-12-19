@@ -9,10 +9,13 @@ import {
 	type Env,
 	evaluate,
 	evaluateId,
+	FRAGMENT,
 	frontmatterScope,
 	isKnown,
 	isNode,
+	Markup,
 	type ModuleReader,
+	ObjectValue,
 	type Scope,
 	stringOf,
 	tagValue,
@@ -31,7 +34,12 @@ import {
 	start,
 	textEnd,
 } from "./html.ts";
-import { templateDiagnostics } from "./page.ts";
+import {
+	elementId,
+	evaluateSlots,
+	rendersOf,
+	templateDiagnostics,
+} from "./page.ts";
 
 export interface ElementBinding {
 	propName: string;
@@ -68,34 +76,38 @@ export interface RenderedId {
 
 /**
  * What a component's tag passes: a prop and its value, or a spread (`{...value}`), which
- * passes the value's properties.
+ * passes the value's properties; its text in the template, and where it is.
  */
-export type Pass = { name: string; value: Value } | { spread: Value };
+export type Pass = ({ name: string; value: Value } | { spread: Value }) & {
+	text: string;
+	start: number;
+	line: number;
+};
 
 /**
- * Children passed to a component's slot: the slot's name, written as text (`slot="a"`, or none
- * for the default one) or as an expression (`slot={name}`), and what they render.
+ * What a component's tag passes to its slots, as Astro passes them: children that fill the slot
+ * a value names (`slot="a"`, `default` without one), and what they render; a choice of passes by
+ * a test (`{a ? <p slot="x" /> : <p slot="y" />}`); or passes Astro makes at run time
+ * (`{items.map(…)}` with slots), which may fill any slot, with what is not known.
  */
-export interface RenderedFill {
-	name: Value;
-	expression: boolean;
-	rendered: Rendered;
-}
+export type SlotPass =
+	| { name: Value; rendered: Rendered }
+	| { test: Value; truthy: SlotPass[]; falsy: SlotPass[] }
+	| { any: true };
 
 /**
- * A component its owner always renders: its tag's value (a component, or a string, which
- * renders an element of that name), its `id` attribute for that element, the props it passes,
- * and its children, by slot.
+ * A component its owner always renders: its tag's value (a component; `Fragment`; or a string,
+ * which renders an element of that name, with its props as its attributes), the props it
+ * passes, and what it passes to its slots, in order: a later pass of a slot replaces one before.
  */
 export interface RenderedComponent {
 	/** Its tag: `Card`, `UI.Card`. */
 	name: string;
 	line: number;
 	tag: Value;
-	id: RenderedId | null;
 	/** What its tag passes, in order: of two of a prop, the last. */
 	passes: Pass[];
-	fills: RenderedFill[];
+	slots: SlotPass[];
 }
 
 /** A `<slot>` its owner always renders, and what renders when nothing fills it. */
@@ -358,6 +370,217 @@ function isBlank(node: AstNode): boolean {
 	return node.type === "JSXText" && (node.value as string).trim() === "";
 }
 
+/** A component's children that pass a slot: not white space, a comment, nor nothing (`{}`). */
+function passing(child: AstNode): boolean {
+	return (
+		!isBlank(child) &&
+		child.type !== "AstroComment" &&
+		!(
+			child.type === "JSXExpressionContainer" &&
+			(child.expression as AstNode).type === "JSXEmptyExpression"
+		)
+	);
+}
+
+/** The `slot` attribute Astro reads of an element: the first with a value. */
+function slotAttribute(element: AstNode): AstNode | undefined {
+	return ((element.openingElement as AstNode).attributes as AstNode[]).find(
+		(a) =>
+			a.type === "JSXAttribute" &&
+			getJsxName(a.name as AstNode) === "slot" &&
+			isNode(a.value) &&
+			(a.value.type === "Literal" ||
+				(a.value.type === "JSXExpressionContainer" &&
+					(a.value.expression as AstNode).type !== "JSXEmptyExpression")),
+	);
+}
+
+/** The statements a function's `return`s may be in. */
+function collectFromStatements(statements: unknown[], out: AstNode[]): void {
+	for (const statement of statements) {
+		if (!isNode(statement)) continue;
+		switch (statement.type) {
+			case "ReturnStatement":
+				collectSlots(statement.argument, out);
+				break;
+			case "SwitchStatement":
+				for (const c of statement.cases as AstNode[])
+					collectFromStatements(c.consequent as unknown[], out);
+				break;
+			case "BlockStatement":
+				collectFromStatements(statement.body as unknown[], out);
+				break;
+			case "IfStatement":
+				collectFromStatements([statement.consequent, statement.alternate], out);
+				break;
+			case "TryStatement":
+				collectFromStatements(
+					[
+						statement.block,
+						(statement.handler as AstNode | null)?.body,
+						statement.finalizer,
+					],
+					out,
+				);
+				break;
+			case "ForStatement":
+			case "ForInStatement":
+			case "ForOfStatement":
+			case "WhileStatement":
+			case "DoWhileStatement":
+			case "LabeledStatement":
+				collectFromStatements([statement.body], out);
+				break;
+		}
+	}
+}
+
+/** A function a call is passed, or an arrow: what it returns. */
+function collectFromFunction(fn: AstNode, out: AstNode[]): void {
+	if (fn.type === "ArrowFunctionExpression" && fn.expression)
+		collectSlots(fn.body, out);
+	else collectFromStatements((fn.body as AstNode).body as unknown[], out);
+}
+
+/**
+ * The `slot` attributes of the elements an expression renders as the compiler finds them,
+ * which decide the slots it passes: the element it is; of a ternary, both branches; of `&&`,
+ * `||` and `??`, the right side; what a call's functions return, and its arguments, and its
+ * receiver's; an array's items.
+ */
+function collectSlots(node: unknown, out: AstNode[]): void {
+	if (!isNode(node)) return;
+	switch (node.type) {
+		case "JSXElement": {
+			const attr = slotAttribute(node);
+			if (attr !== undefined) out.push(attr);
+			return;
+		}
+		case "ConditionalExpression":
+			collectSlots(node.consequent, out);
+			collectSlots(node.alternate, out);
+			return;
+		case "LogicalExpression":
+			collectSlots(node.right, out);
+			return;
+		case "ParenthesizedExpression":
+			collectSlots(node.expression, out);
+			return;
+		case "ArrowFunctionExpression":
+			collectFromFunction(node, out);
+			return;
+		case "ChainExpression":
+			collectSlots(
+				(node.expression as AstNode).type === "CallExpression"
+					? node.expression
+					: null,
+				out,
+			);
+			return;
+		case "CallExpression":
+			for (const arg of node.arguments as AstNode[])
+				if (
+					arg.type === "ArrowFunctionExpression" ||
+					arg.type === "FunctionExpression"
+				)
+					collectFromFunction(arg, out);
+				else if (arg.type !== "SpreadElement") collectSlots(arg, out);
+			if ((node.callee as AstNode).type === "MemberExpression")
+				collectSlots((node.callee as AstNode).object, out);
+			return;
+		case "ArrayExpression":
+			for (const element of node.elements as (AstNode | null)[])
+				collectSlots(
+					element?.type === "SpreadElement" ? element.argument : element,
+					out,
+				);
+			return;
+	}
+}
+
+/** The names an expression binds anywhere in it: parameters, variables, functions, classes. */
+function boundNames(node: unknown, names: Set<string>): Set<string> {
+	if (Array.isArray(node)) {
+		for (const child of node) boundNames(child, names);
+		return names;
+	}
+	if (!isNode(node)) return names;
+	if (FUNCTIONS_AND_CLASSES.has(node.type)) {
+		patternNames(node.id, names);
+		for (const param of (node.params ?? []) as unknown[])
+			patternNames(param, names);
+	}
+	if (node.type === "VariableDeclarator") patternNames(node.id, names);
+	if (node.type === "CatchClause") patternNames(node.param, names);
+	for (const value of Object.values(node)) boundNames(value, names);
+	return names;
+}
+
+/** Whether an expression reads a name: not as a property's name (`a.name`, `{ name: … }`). */
+function reads(node: unknown, names: ReadonlySet<string>): boolean {
+	if (Array.isArray(node)) return node.some((child) => reads(child, names));
+	if (!isNode(node)) return false;
+	if (node.type === "Identifier") return names.has(node.name as string);
+	if (node.type === "MemberExpression")
+		return (
+			reads(node.object, names) ||
+			(!!node.computed && reads(node.property, names))
+		);
+	if (node.type === "Property")
+		return (
+			(!!node.computed && reads(node.key, names)) || reads(node.value, names)
+		);
+	return Object.values(node).some((value) => reads(value, names));
+}
+
+/** An expression without what changes only its type, or its parentheses. */
+function innerExpression(node: unknown): AstNode {
+	let inner = node as AstNode;
+	while (
+		[
+			"ParenthesizedExpression",
+			"TSAsExpression",
+			"TSSatisfiesExpression",
+			"TSNonNullExpression",
+			"TSTypeAssertion",
+		].includes(inner.type)
+	)
+		inner = inner.expression as AstNode;
+	return inner;
+}
+
+/**
+ * The slots a component's child that is all of `{…}` passes, as the compiler decides them: with
+ * no element with a `slot`, it is the default one's; with one, it is that slot's, whatever else
+ * it renders; with more, the slots its value gives as it renders ("merged"); with an array of
+ * them, or with a slot named by what a function in it declares
+ * (`{items.map((i) => <p slot={i.slot} />)}`), those its value gives, collected from arrays
+ * ("collected").
+ */
+function expressionSlots(
+	expression: unknown,
+): { slot: AstNode | null } | "merged" | "collected" {
+	const found: AstNode[] = [];
+	collectSlots(expression, found);
+	const bound = boundNames(expression, new Set());
+	if (
+		bound.size > 0 &&
+		found.some(
+			(attr) =>
+				(attr.value as AstNode).type === "JSXExpressionContainer" &&
+				reads((attr.value as AstNode).expression, bound),
+		)
+	)
+		return "collected";
+	if (
+		innerExpression(expression).type === "ArrayExpression" &&
+		found.length > 0
+	)
+		return "collected";
+	if (found.length > 1) return "merged";
+	return { slot: found[0] ?? null };
+}
+
 /**
  * The bindings of a template, and what is wrong with them. `read` reads the modules its
  * frontmatter imports; `constants` are what the build fixes besides the source.
@@ -369,20 +592,6 @@ export function parseAstroBindings(
 ): ParsedAstroBindings {
 	// A template the compiler cannot read is Astro's to report: it compiles every file.
 	const { ast } = parse(source);
-	const scope: Scope = frontmatterScope(
-		(ast as AstNode).frontmatter,
-		read,
-		constants,
-	);
-	const errors = new Map<string, BindingDiagnostic>();
-	/** The line of an offset, which counts UTF-16 code units, as a string does. */
-	const lineOf = (at: number) => source.slice(0, at).split("\n").length;
-	/** A diagnostic about the text at an offset. */
-	const error = (message: string, at: number) =>
-		errors.set(`${at} ${message}`, { message, line: lineOf(at) });
-
-	const occurrences: Occurrence[] = [];
-
 	/** What markup written as a value renders, by where it starts. */
 	const markups = new Map<number, Rendered>();
 	const markupOf = (node: AstNode): Rendered => {
@@ -394,6 +603,20 @@ export function parseAstroBindings(
 		}
 		return rendered;
 	};
+	const scope: Scope = frontmatterScope(
+		(ast as AstNode).frontmatter,
+		read,
+		constants,
+		markupOf,
+	);
+	const errors = new Map<string, BindingDiagnostic>();
+	/** The line of an offset, which counts UTF-16 code units, as a string does. */
+	const lineOf = (at: number) => source.slice(0, at).split("\n").length;
+	/** A diagnostic about the text at an offset. */
+	const error = (message: string, at: number) =>
+		errors.set(`${at} ${message}`, { message, line: lineOf(at) });
+
+	const occurrences: Occurrence[] = [];
 	const envOf = (ctx: Context): Env => ({
 		scope,
 		shadowed: ctx.shadowed,
@@ -646,9 +869,9 @@ export function parseAstroBindings(
 
 		// A component renders its children only where and if it has a <slot>, and the markup
 		// in its props where and if it chooses; a <slot> renders its own children when nothing
-		// fills it, and <Fragment> always. `<slot is:inline>` is an element.
-		if (written === "Fragment")
-			return rendersChildren ? visitChildren(ctx, states) : states;
+		// fills it, and <Fragment> those of its default slot. `<slot is:inline>` is an element.
+		if (written === "Fragment" || tag === FRAGMENT)
+			return visitElementLike(node, FRAGMENT, ctx, ctx, states);
 		if (written === "slot" && !names.includes("is:inline")) {
 			// What it renders when nothing fills it is certain then.
 			const slot = ctx.certain ? slotOf(ctx.owner, node, ctx) : null;
@@ -664,12 +887,15 @@ export function parseAstroBindings(
 			);
 		}
 		if (typeof tag !== "string") return visitComponent(node, tag, ctx, states);
+		// A string a tag names renders an element of that name, with its props as attributes.
+		const stringTag = isComponentTag(written);
 
-		// Attribute names are not case-sensitive, and the first of a name is the one kept.
+		// Attribute names are not case-sensitive, and the first of a name is the one kept; of
+		// props, the last of a name is the one passed.
 		const byName = new Map<string, AstNode>();
 		for (const [i, attr] of attrs.entries()) {
 			const name = (names[i] as string).toLowerCase();
-			if (!byName.has(name)) byName.set(name, attr);
+			if (stringTag || !byName.has(name)) byName.set(name, attr);
 		}
 		const values = new Map<string, string | null>(
 			// Only a value known at build time tells how the browser parses the element.
@@ -680,42 +906,143 @@ export function parseAstroBindings(
 		);
 		const lower = tagName.toLowerCase();
 		const placed = states.map((s) => start(s, lower, values, false));
+		const domTypes = [
+			...new Set(placed.map((p) => resolveDomType(p.tag, p.ns))),
+		];
 
-		// A spread before the id may render an id of its own, which the browser keeps.
-		const idAttr = byName.get("id");
-		const id = idAttr === undefined ? null : readValue(idAttr, ctx);
-		if (
-			id !== null &&
-			!allAttrs
-				.slice(0, allAttrs.indexOf(idAttr as AstNode))
-				.some((a) => a.type === "JSXSpreadAttribute")
-		)
-			readId(
-				id,
-				tagName,
-				[...new Set(placed.map((p) => resolveDomType(p.tag, p.ns)))],
-				ctx,
-			);
+		if (stringTag) readStringTagId(opening, tagName, domTypes, ctx);
+		else {
+			// A spread before the id may render an id of its own, which the browser keeps.
+			const idAttr = byName.get("id");
+			const id = idAttr === undefined ? null : readValue(idAttr, ctx);
+			if (
+				id !== null &&
+				!allAttrs
+					.slice(0, allAttrs.indexOf(idAttr as AstNode))
+					.some((a) => a.type === "JSXSpreadAttribute")
+			)
+				readId(id, tagName, domTypes, ctx);
+		}
 
 		// The browser makes no elements of text content, nor puts a <template>'s in the document.
 		const parsed = placed.filter(
 			(p) => rendersChildren && !holdsText(p) && !isTemplate(p),
 		);
 		const skipped = placed.filter((p) => !parsed.includes(p));
-		const after =
-			parsed.length === 0
+		const inside: Context = {
+			...ctx,
+			conditional: ctx.conditional || skipped.length > 0,
+			certain: ctx.certain && skipped.length === 0,
+		};
+		const after = stringTag
+			? visitElementLike(
+					node,
+					tag,
+					ctx,
+					inside,
+					parsed.map((p) => p.open),
+				)
+			: parsed.length === 0
 				? []
 				: visitChildren(
-						{
-							...ctx,
-							conditional: ctx.conditional || skipped.length > 0,
-							certain: ctx.certain && skipped.length === 0,
-						},
+						inside,
 						parsed.map((p) => p.open),
 					);
 		return distinct(
 			[...after, ...skipped.map((p) => p.open)].map((s) => end(s, lower)),
 		);
+	}
+
+	/**
+	 * The id of an element a string names (`<Tag id="x" {...rest}>`): its props, as Astro merges
+	 * them, the last of a name winning, render as its attributes, and the browser keeps the first
+	 * that is an `id`. Where a spread whose properties are not known may set it, the id written
+	 * may be absent.
+	 */
+	function readStringTagId(
+		opening: AstNode,
+		tagName: string,
+		domTypes: string[],
+		ctx: Context,
+	): void {
+		const passes = passesOf(opening, ctx);
+		const { id, pass, open } = elementId(passes, null);
+		// The element and what it renders are checked as a component of its owner.
+		const types = { ...ctx, certain: false };
+		const attrs = (opening.attributes as AstNode[]).filter(
+			(a) =>
+				a.type === "JSXAttribute" &&
+				getJsxName(a.name as AstNode).toLowerCase() === "id",
+		);
+		const attr = (p: Pass) =>
+			attrs.find((a) => passStart(a) === p.start) as AstNode;
+		if (open) {
+			// A spread whose properties are not known may set it: the id written may be absent.
+			const last = attrs.at(-1);
+			const written = last === undefined ? null : readValue(last, ctx);
+			if (written !== null)
+				readId({ ...written, html: false }, tagName, domTypes, {
+					...types,
+					conditional: true,
+				});
+			return;
+		}
+		if (pass === null) return;
+		if ("name" in pass) {
+			const written = readValue(attr(pass), ctx);
+			if (written !== null)
+				readId({ ...written, html: false }, tagName, domTypes, types);
+			return;
+		}
+		// A spread's known `id`.
+		if (typeof id === "string")
+			readId(
+				{
+					parts: [id],
+					params: [],
+					value: id,
+					html: false,
+					text: pass.text,
+					start: pass.start,
+				},
+				tagName,
+				domTypes,
+				types,
+			);
+	}
+
+	/** Where a pass's text starts: an attribute's value, or the attribute. */
+	function passStart(attr: AstNode): number {
+		return (
+			attr.type === "JSXAttribute" && isNode(attr.value)
+				? attr.value.start
+				: attr.start
+		) as number;
+	}
+
+	/** What a tag passes, in order: each attribute as Astro passes it, and each spread's value. */
+	function passesOf(opening: AstNode, ctx: Context): Pass[] {
+		const env = envOf(ctx);
+		return (opening.attributes as AstNode[]).map((attr): Pass => {
+			const startAt = passStart(attr);
+			const at = {
+				text: source.slice(
+					startAt,
+					(attr.type === "JSXAttribute" && isNode(attr.value)
+						? attr.value.end
+						: attr.end) as number,
+				),
+				start: startAt,
+				line: lineOf(startAt),
+			};
+			return attr.type === "JSXAttribute"
+				? {
+						name: getJsxName(attr.name as AstNode),
+						value: passedValue(attr, ctx),
+						...at,
+					}
+				: { spread: evaluate(attr.argument, env), ...at };
+		});
 	}
 
 	/**
@@ -731,108 +1058,299 @@ export function parseAstroBindings(
 		ctx: Context,
 		states: States,
 	): States {
+		const allAttrs = (node.openingElement as AstNode).attributes as AstNode[];
+		const { component, slots } = componentOf(node, tag, ctx);
+		const after = visitOptional((s) => {
+			const afterProps = visit(allAttrs, { ...optional(ctx), value: true }, s);
+			// Children render only where and if the component renders their slot.
+			return slots.visit({ ...ctx, conditional: true }, () => true, afterProps);
+		}, states);
+		component.slots = slots.passes();
+		return after;
+	}
+
+	/**
+	 * An element a component renders as its own (`Fragment`, or one a string names): what its
+	 * children pass to its slots that it renders, the default slot of a `Fragment`, every slot
+	 * of an element, renders where it does, for certain where that pass is.
+	 */
+	function visitElementLike(
+		node: AstNode,
+		tag: Value,
+		ctx: Context,
+		inside: Context,
+		states: States,
+	): States {
+		const { component, slots } = componentOf(node, tag, ctx);
+		const rendered = slotRenders(slots.passes(), tag === FRAGMENT);
+		// Where the browser parses none of its content, it has no elements.
+		const after =
+			states.length === 0
+				? []
+				: slots.visit(inside, (fill) => rendered.has(fill), states);
+		component.slots = slots.passes();
+		return after;
+	}
+
+	/**
+	 * A component's tag, recorded in its owner where it renders for certain: its props and the
+	 * slots its children pass.
+	 */
+	function componentOf(node: AstNode, tag: Value, ctx: Context) {
 		const opening = node.openingElement as AstNode;
-		const allAttrs = opening.attributes as AstNode[];
-		const names = allAttrs
-			.filter((a) => a.type === "JSXAttribute")
-			.map((a) => getJsxName(a.name as AstNode));
-		const rendersChildren = !names.some((n) => CONTENT_DIRECTIVES.has(n));
-		const env = envOf(ctx);
-		const passes = allAttrs.map(
-			(attr): Pass =>
-				attr.type === "JSXAttribute"
-					? {
-							name: getJsxName(attr.name as AstNode),
-							value: passedValue(attr, ctx),
-						}
-					: { spread: evaluate(attr.argument, env) },
-		);
-		const idAttr = attributeNamed(opening, "id");
-		const idValue =
-			idAttr === undefined ||
-			allAttrs
-				.slice(0, allAttrs.indexOf(idAttr))
-				.some((a) => a.type === "JSXSpreadAttribute")
-				? null
-				: readValue(idAttr, ctx);
 		const component: RenderedComponent = {
 			name: getJsxName(opening.name as AstNode),
 			line: lineOf(node.start as number),
 			tag,
-			id:
-				idValue === null
-					? null
-					: renderedId(idValue, getJsxName(opening.name as AstNode)),
-			passes,
-			fills: [],
+			passes: passesOf(opening, ctx),
+			slots: [],
 		};
 		const recording = ctx.certain && once(ctx.owner, node.start as number);
 		if (recording) ctx.owner.components.push(component);
-		const fills = new Map<string, RenderedFill>();
-		/** What a child renders with: the fill of the slot it goes to. */
-		const fillOf = (child: unknown): Rendered => {
-			// An element that is all of `{…}` goes to the slot it names, as one written bare does.
-			const element =
-				isNode(child) && child.type === "JSXExpressionContainer"
-					? unwrap(child.expression)
-					: child;
-			const attr =
-				isNode(element) && element.type === "JSXElement"
-					? attributeNamed(element.openingElement as AstNode, "slot")
-					: undefined;
-			const expression =
-				attr !== undefined &&
-				isNode(attr.value) &&
-				attr.value.type === "JSXExpressionContainer";
-			const name = slotName(attr, ctx);
-			// Children with a slot written as text go to one fill; one written as an expression
-			// is a fill of its own.
-			const key = expression
-				? `${(child as AstNode).start}`
-				: `"${name as string}`;
-			let fill = fills.get(key);
-			if (fill === undefined) {
-				fill = { name, expression, rendered: renderedNothing() };
-				fills.set(key, fill);
-				component.fills.push(fill);
-			}
-			return fill.rendered;
-		};
-		const inFill = (child: unknown): Context => ({
-			...ctx,
-			conditional: true,
-			certain: recording,
-			owner: recording ? fillOf(child) : ctx.owner,
-		});
-		const children = (node.children as AstNode[]).filter(
-			// White space, a comment and nothing (`{}`) pass no slot.
-			(child) =>
-				!isBlank(child) &&
-				child.type !== "AstroComment" &&
-				!(
-					child.type === "JSXExpressionContainer" &&
-					(child.expression as AstNode).type === "JSXEmptyExpression"
-				),
+		return { component, recording, slots: childSlots(node, ctx, recording) };
+	}
+
+	/**
+	 * The fills a tag's slot passes render for certain where the tag renders, evaluated without
+	 * a frame: of an element, every slot's; of a `Fragment`, the default one's.
+	 */
+	function slotRenders(passes: SlotPass[], fragment: boolean): Set<Rendered> {
+		return new Set(
+			rendersOf(evaluateSlots(passes, null), fragment).map((f) => f.rendered),
 		);
-		return visitOptional((s) => {
-			const afterProps = visit(allAttrs, { ...optional(ctx), value: true }, s);
-			if (!rendersChildren) return afterProps;
-			if (names.includes("is:raw")) {
-				const closing = node.closingElement as AstNode | null;
-				return closing === null
-					? afterProps
-					: visitMarkup(
-							opening.end as number,
-							closing.start as number,
-							inFill(null),
-							afterProps,
-						);
+	}
+
+	/**
+	 * What a tag's children pass to its slots, as Astro's compiler passes them, in its order:
+	 * the default slot's children (those without a `slot`, and each `{…}` with no element with
+	 * one); then each slot named as text (`slot="a"`, and each `{…}` with one element with it);
+	 * then each child with a slot named by an expression; then each `{…}` with one element with
+	 * one; then each `{…}` with more, whose value gives its slots as it renders.
+	 */
+	function childSlots(node: AstNode, ctx: Context, recording: boolean) {
+		const opening = node.openingElement as AstNode;
+		const names = (opening.attributes as AstNode[])
+			.filter((a) => a.type === "JSXAttribute")
+			.map((a) => getJsxName(a.name as AstNode));
+		const env = envOf(ctx);
+		const children = (node.children as AstNode[]).filter(passing);
+		const raw = names.includes("is:raw");
+		// set:html and set:text are the default slot's content, which renders no element bound.
+		const replaced = names.some((n) => CONTENT_DIRECTIVES.has(n));
+		let defaults: Rendered | null =
+			replaced || (raw && node.closingElement !== null)
+				? renderedNothing()
+				: null;
+		const named = new Map<string, Rendered>();
+		const dynamic: SlotPass[] = [];
+		const dynamicExpressions: SlotPass[] = [];
+		const merged: SlotPass[] = [];
+		const collected: SlotPass[] = [];
+		/** The fill each child renders in. */
+		const fills = new Map<AstNode, Rendered>();
+		/** The elements of each child whose value gives its slots, and the fill each renders in. */
+		const leaves = new Map<
+			AstNode,
+			{ element: AstNode; rendered: Rendered }[]
+		>();
+		const toNamed = (child: AstNode, name: string) => {
+			let rendered = named.get(name);
+			if (rendered === undefined) {
+				rendered = renderedNothing();
+				named.set(name, rendered);
 			}
-			return children.reduce(
-				(states: States, child) => visit(child, inFill(child), states),
-				afterProps,
-			);
-		}, states);
+			fills.set(child, rendered);
+		};
+		if (!replaced && !raw)
+			for (const child of children) {
+				const slots =
+					child.type === "JSXElement"
+						? { slot: slotAttribute(child) ?? null }
+						: child.type === "JSXExpressionContainer"
+							? expressionSlots(child.expression)
+							: { slot: null };
+				if (slots === "merged" || slots === "collected") {
+					const own: { element: AstNode; rendered: Rendered }[] = [];
+					leaves.set(child, own);
+					(slots === "merged" ? merged : collected).push(
+						...passesOfValue(child.expression, env, slots === "collected", own),
+					);
+					continue;
+				}
+				const attr = slots.slot;
+				if (attr === null) {
+					defaults ??= renderedNothing();
+					fills.set(child, defaults);
+				} else if ((attr.value as AstNode).type === "Literal")
+					toNamed(child, slotName(attr, ctx) as string);
+				else {
+					const rendered = renderedNothing();
+					fills.set(child, rendered);
+					(child.type === "JSXElement" ? dynamic : dynamicExpressions).push({
+						name: slotName(attr, ctx),
+						rendered,
+					});
+				}
+			}
+		const passes = (): SlotPass[] => [
+			...(defaults === null ? [] : [{ name: "default", rendered: defaults }]),
+			...[...named].map(([name, rendered]) => ({ name, rendered })),
+			...dynamic,
+			...dynamicExpressions,
+			...merged,
+			...collected,
+		];
+		/** Leaves recorded, once each. */
+		const recorded = new Set<AstNode>();
+		return {
+			passes,
+			/**
+			 * Visits the children, each in the fill it renders in: `renders` tells whether the
+			 * tag renders a fill for certain where it renders.
+			 */
+			visit(
+				base: Context,
+				renders: (fill: Rendered) => boolean,
+				states: States,
+			): States {
+				if (replaced) return states;
+				const certain = recording && base.certain;
+				const inFill = (fill: Rendered): Context => ({
+					...base,
+					conditional: !renders(fill) || base.conditional,
+					certain,
+					owner: certain ? fill : base.owner,
+				});
+				if (raw) {
+					const closing = node.closingElement as AstNode | null;
+					return closing === null
+						? states
+						: visitMarkup(
+								opening.end as number,
+								closing.start as number,
+								inFill(defaults as Rendered),
+								states,
+							);
+				}
+				return (node.children as AstNode[]).reduce((s: States, child) => {
+					const fill = fills.get(child);
+					if (fill !== undefined) return visit(child, inFill(fill), s);
+					const own = leaves.get(child);
+					// Each element that passes a slot renders in that slot's fill.
+					if (own !== undefined && certain && !recorded.has(child)) {
+						recorded.add(child);
+						for (const leaf of own) {
+							const mark = occurrences.length;
+							visit(
+								leaf.element,
+								{
+									...base,
+									conditional: true,
+									owner: leaf.rendered,
+									certain: true,
+									value: false,
+								},
+								s,
+							);
+							occurrences.splice(mark);
+						}
+					}
+					return visit(
+						child,
+						{ ...base, conditional: true, certain: false },
+						s,
+					);
+				}, states);
+			},
+		};
+	}
+
+	/**
+	 * The slots an expression's value passes as it renders, as the compiler makes them: an
+	 * element, the slot its `slot` names (`default` without one); a ternary, its branches by its
+	 * test; `&&`, `||` and `??`, their right side by their test, else their left side's value,
+	 * an object of which may pass any slot; an array, collected, each item's; anything else,
+	 * any slot. `leaves` gets each element and the fill it renders in.
+	 */
+	function passesOfValue(
+		node: unknown,
+		env: Env,
+		collect: boolean,
+		leaves: { element: AstNode; rendered: Rendered }[],
+	): SlotPass[] {
+		const any: SlotPass[] = [{ any: true }];
+		const choice = (
+			test: Value,
+			whenTruthy: () => SlotPass[],
+			whenFalsy: () => SlotPass[],
+		): SlotPass[] => {
+			if (isKnown(test)) return truthy(test) ? whenTruthy() : whenFalsy();
+			return [{ test, truthy: whenTruthy(), falsy: whenFalsy() }];
+		};
+		const branch = (e: AstNode): SlotPass[] => {
+			switch (e.type) {
+				case "JSXElement": {
+					const rendered = renderedNothing();
+					leaves.push({ element: e, rendered });
+					const attr = slotAttribute(e);
+					const name =
+						attr === undefined
+							? "default"
+							: (attr.value as AstNode).type === "Literal"
+								? unquote(
+										source.slice(
+											(attr.value as AstNode).start as number,
+											(attr.value as AstNode).end as number,
+										),
+									)
+								: evaluateSlotName((attr.value as AstNode).expression, env);
+					return [{ name, rendered }];
+				}
+				case "ParenthesizedExpression":
+					return branch(e.expression as AstNode);
+				case "ConditionalExpression":
+					return choice(
+						evaluate(e.test, env),
+						() => branch(e.consequent as AstNode),
+						() => branch(e.alternate as AstNode),
+					);
+				case "LogicalExpression": {
+					const left = evaluate(e.left, env);
+					// Its left side's value, when it renders that: `&&`'s is falsy, so no object.
+					const leftPasses =
+						e.operator === "&&" ||
+						(isKnown(left) && !(left instanceof ObjectValue))
+							? []
+							: any;
+					return choice(
+						conditionOf(left, e.operator as string),
+						() => branch(e.right as AstNode),
+						() => leftPasses,
+					);
+				}
+				case "ArrayExpression":
+					return collect
+						? (e.elements as (AstNode | null)[]).flatMap((item) =>
+								item === null
+									? []
+									: item.type === "SpreadElement"
+										? any
+										: branch(item),
+							)
+						: any;
+				default: {
+					const value = evaluate(e, env);
+					return isKnown(value) && !(value instanceof ObjectValue) ? [] : any;
+				}
+			}
+		};
+		return branch(node as AstNode);
+	}
+
+	/** The slot an expression names: its value's text. */
+	function evaluateSlotName(expression: unknown, env: Env): Value {
+		const name = evaluate(expression, env);
+		return isKnown(name) ? stringOf(name) : name;
 	}
 
 	/**
@@ -978,16 +1496,45 @@ export function parseAstroBindings(
 					: ctx,
 				states,
 			);
-		if (ctx.certain) {
-			const value = evaluate(branch, envOf(ctx));
-			if (
-				!isKnown(value) &&
-				value !== UNKNOWN &&
-				once(ctx.owner, branch.start as number)
-			)
+		const value = evaluate(branch, envOf(ctx));
+		// Markup the frontmatter writes renders here, as if written here.
+		if (value instanceof Markup && value.node !== null) {
+			if (ctx.certain && once(ctx.owner, branch.start as number))
 				ctx.owner.values.push(value);
+			return renderFrontmatterMarkup(value.node, ctx, states);
 		}
+		if (
+			ctx.certain &&
+			!isKnown(value) &&
+			value !== UNKNOWN &&
+			once(ctx.owner, branch.start as number)
+		)
+			ctx.owner.values.push(value);
 		return visitOptional((s) => visit(branch, optional(ctx), s), states);
+	}
+
+	/** The frontmatter's markup being rendered: markup that renders itself renders nothing more. */
+	const rendering = new Set<AstNode>();
+
+	/**
+	 * Markup the frontmatter writes, where the template renders it (`ctx`): its elements are the
+	 * template's, rendered there; what it renders for certain is recorded in its own content,
+	 * which renders where its value does.
+	 */
+	function renderFrontmatterMarkup(
+		node: AstNode,
+		ctx: Context,
+		states: States,
+	): States {
+		if (rendering.has(node)) return states;
+		rendering.add(node);
+		const after = visit(
+			node,
+			{ ...ctx, owner: markupOf(node), certain: true, value: false },
+			states,
+		);
+		rendering.delete(node);
+		return after;
 	}
 
 	function visit(node: unknown, ctx: Context, states: States): States {
@@ -1000,6 +1547,34 @@ export function parseAstroBindings(
 			case "JSXExpressionContainer":
 				// `{…}` renders what its expression is, as a side of a condition does.
 				return visitBranch(node.expression, ctx, states);
+			case "Identifier": {
+				// A name bound to markup the frontmatter writes may render it, any number of times.
+				const value = evaluate(node, envOf(ctx));
+				return value instanceof Markup && value.node !== null
+					? visitOptional(
+							(s) =>
+								renderFrontmatterMarkup(
+									value.node as AstNode,
+									optional(ctx),
+									s,
+								),
+							states,
+						)
+					: states;
+			}
+			// A property's name is no name read.
+			case "MemberExpression":
+				return visit(
+					node.computed ? [node.object, node.property] : node.object,
+					ctx,
+					states,
+				);
+			case "Property":
+				return visit(
+					node.computed ? [node.key, node.value] : node.value,
+					ctx,
+					states,
+				);
 			default: {
 				// What a function or class declares hides the frontmatter's names inside it.
 				const inner = FUNCTIONS_AND_CLASSES.has(node.type)

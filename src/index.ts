@@ -6,14 +6,23 @@ import fs from "node:fs/promises";
 import { createRequire } from "node:module";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import type { AstroIntegration, AstroIntegrationLogger } from "astro";
+import type {
+	AstroIntegration,
+	AstroIntegrationLogger,
+	IntegrationResolvedRoute,
+} from "astro";
 import type { Plugin, ResolvedConfig } from "vite";
 import {
 	generateRuntimeModule,
 	generateTypeDeclarationBlock,
 } from "./codegen.ts";
-import { type BuildConstants, type ModuleSource, UNKNOWN } from "./evaluate.ts";
-import { pageDiagnostics, type Template } from "./page.ts";
+import {
+	type BuildConstants,
+	type ModuleSource,
+	ObjectValue,
+	UNKNOWN,
+} from "./evaluate.ts";
+import { type PageRoute, pageDiagnostics, type Template } from "./page.ts";
 import {
 	type BindingDiagnostic,
 	type ParsedAstroBindings,
@@ -187,23 +196,51 @@ async function buildConstants(
 	))
 		if (IDENTIFIER.test(key) && !prefixes.some((p) => key.startsWith(p)))
 			env[key] = value;
-	return { env, site: astro.site, generator: `Astro v${version}` };
+	return {
+		env,
+		site: astro.site,
+		generator: `Astro v${version}`,
+		// Vite gives a JSON module's top-level keys as named exports unless told not to.
+		jsonNamedExports: config.json?.namedExports !== false,
+	};
+}
+
+/**
+ * What a route decides of `Astro` for the page it renders: `Astro.routePattern`,
+ * `Astro.isPrerendered`, and `Astro.params`, empty for a route with no parameter.
+ */
+function routeOf(route: IntegrationResolvedRoute): PageRoute {
+	return {
+		routePattern: route.pattern,
+		isPrerendered: route.isPrerendered,
+		...(route.params.length === 0
+			? { params: new ObjectValue({ frozen: false }) }
+			: {}),
+	};
 }
 
 export default function starbind(): AstroIntegration {
 	// Set by astro:config:setup, which Astro runs first.
 	let srcDir: string;
 	let rootDir: string;
-	let astro: AstroSettings;
 	/** Set by configResolved, which Vite runs before any module or check. */
 	let constants: BuildConstants;
-	/** Set by astro:config:done, which Astro runs before it starts Vite. */
+	/**
+	 * Set by astro:config:done, which Astro runs before it starts Vite, with the config every
+	 * integration's setup has updated.
+	 */
 	let typesPath: string;
+	let astro: AstroSettings;
 	let timestamp = -1;
 	/** `astro dev`: an error in the types fails no start; loading the module shows it. */
 	let dev: boolean;
-	/** The pages' templates, from astro:routes:resolved: the project's and those integrations add. */
-	let pages: string[] = [];
+	/**
+	 * The pages' templates, from astro:routes:resolved: the project's and those integrations
+	 * add, each with what its route decides of `Astro`.
+	 */
+	let pages = new Map<string, PageRoute>();
+	/** What the pages were resolved from, to tell a change of them. */
+	let pagesKey = "";
 	/**
 	 * Resolves a specifier as the SSR environment of the server Vite started does: astro dev's,
 	 * or the one astro build starts to sync content. Set by configureServer.
@@ -301,7 +338,7 @@ export default function starbind(): AstroIntegration {
 			// node:fs throws only Errors.
 			logger.error((err as Error).message);
 		}
-		for (const page of pages) {
+		for (const [page, route] of pages) {
 			const source = await fs.readFile(page, "utf8").catch(() => null);
 			if (source === null) continue;
 			const diagnostics = await modules.settle((read) => {
@@ -324,13 +361,17 @@ export default function starbind(): AstroIntegration {
 					templateOf({ id: page, source }),
 					templateOf,
 					isSourceFile,
+					route,
 				);
 			});
 			report(page, diagnostics, logger, next, `page ${page}`);
 		}
 		reported = next;
 		// A page outside srcDir is no template: an edit to it is a change all the same.
-		dependencies = new Set([...modules.files, ...pages.map(viteFile)]);
+		dependencies = new Set([
+			...modules.files,
+			...[...pages.keys()].map(viteFile),
+		]);
 	}
 
 	/**
@@ -466,14 +507,6 @@ export default function starbind(): AstroIntegration {
 				dev = command === "dev";
 				srcDir = fileURLToPath(config.srcDir);
 				rootDir = fileURLToPath(config.root);
-				astro = {
-					site: config.site,
-					root: rootDir,
-					vite: {
-						envDir: config.vite?.envDir,
-						envPrefix: config.vite?.envPrefix,
-					},
-				};
 				updateConfig({
 					vite: { plugins: [vitePlugin(logger)] },
 				});
@@ -482,7 +515,16 @@ export default function starbind(): AstroIntegration {
 			// file Astro does not write; the injected file, which Astro writes after Vite has
 			// started in `astro sync` (and so in `astro check` and `astro build`), references it.
 			// Until Vite starts it declares nothing, so the reference always finds a file.
-			"astro:config:done": async ({ injectTypes }) => {
+			"astro:config:done": async ({ config, injectTypes }) => {
+				// The config as every integration's setup left it.
+				astro = {
+					site: config.site,
+					root: rootDir,
+					vite: {
+						envDir: config.vite?.envDir,
+						envPrefix: config.vite?.envPrefix,
+					},
+				};
 				typesPath = path.join(
 					path.dirname(
 						fileURLToPath(
@@ -498,13 +540,33 @@ export default function starbind(): AstroIntegration {
 			},
 			// Before Vite starts, and again in dev when pages are added or removed.
 			"astro:routes:resolved": async ({ routes, logger }) => {
-				const resolved = routes
-					.filter((r) => r.type === "page" && r.entrypoint.endsWith(".astro"))
-					.map((r) => path.resolve(rootDir, r.entrypoint));
+				const resolved = routes.filter(
+					(r) => r.type === "page" && r.entrypoint.endsWith(".astro"),
+				);
+				const key = JSON.stringify(
+					resolved.map((r) => [
+						r.entrypoint,
+						r.pattern,
+						r.params,
+						r.isPrerendered,
+					]),
+				);
 				// Astro resolves the routes again on every edit under srcDir, which hotUpdate
-				// checks: only other pages are a change of their own.
-				if (resolved.join("\0") === pages.join("\0")) return;
-				pages = resolved;
+				// checks: only other pages, or other routes, are a change of their own.
+				if (key === pagesKey) return;
+				pagesKey = key;
+				const byPage = Map.groupBy(resolved, (r) =>
+					path.resolve(rootDir, r.entrypoint),
+				);
+				pages = new Map(
+					[...byPage].map(([page, [route, ...others]]): [string, PageRoute] => [
+						page,
+						// A template two routes render is rendered for either.
+						others.length > 0
+							? {}
+							: routeOf(route as (typeof resolved)[number]),
+					]),
+				);
 				await queued(() => checkInDev(logger));
 			},
 		},

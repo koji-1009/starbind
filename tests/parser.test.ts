@@ -627,8 +627,8 @@ const IDS = { a: "a" } as const;
 				["fa", "fa"],
 				["fs", "fs"],
 				["a", "a"],
-				// An iterator is no plain value.
-				["matchAll", "{matchAll}"],
+				// An iterator renders its text, as JavaScript gives it.
+				["objectRegExpStringIterator", "[object RegExp String Iterator]"],
 				["objectMath", "[object Math]"],
 				// A class's text is its code.
 				["IDS", "{IDS}"],
@@ -800,12 +800,13 @@ const ARR = [, "hole"] as const;
 				["fToString", "{fToString}"],
 				// An object's methods but `toString` and `valueOf` are not called.
 				["SPREADHasOwnProperty", "{SPREADHasOwnProperty}"],
-				// `Empty.none` is `undefined`, which renders no id.
-				["rBCd", "r-b-cd"],
-				// The rest of an object other than the props is a new object, which may change.
+				// `Empty.none` is `undefined`, which renders no id. The rest of an array, or of an
+				// object other than the props, is a new one, which may change.
+				["rB", "r-b-{othersJoin}"],
 				["restOfR", "{restOfR}"],
 				["NOINIT", "{NOINIT}"],
-				// Markup in the frontmatter renders nothing this template binds.
+				// Markup in the frontmatter renders where the template renders it.
+				["fromFrontmatter", "from-frontmatter"],
 				["s", "s"],
 				["hUndefinedHole", "h-undefined-hole"],
 			]);
@@ -972,7 +973,256 @@ import * as TWO from "./class";
 					["sameTrue", "same-true"],
 				]);
 			});
+
+			test("JSON modules give the whole as `default` and each top-level key that is a name, but a reserved word, by its name; an `.astro` module exports what its frontmatter exports", () => {
+				const modules: Record<string, string> = {
+					"./ids.json": `{ "card": "card", "let": "reserved", "a-b": "dashed", "café": "named", "nested": { "a": "n" } }`,
+					"./list.json": `["l"]`,
+					"./bad.json": `{`,
+					"./C.astro": `---\nexport const FROM_ASTRO = "from-astro";\nexport const MARKUP = <i></i>;\nconst local = "x";\n---\n<p></p>`,
+				};
+				const read: ModuleReader = (specifier) => {
+					const source = modules[specifier];
+					return source === undefined ? null : { id: specifier, source };
+				};
+				const parsed = parseAstroBindings(
+					`---
+import { card, "let" as reserved, "a-b" as dashed, café, nested } from "./ids.json";
+import list, { length } from "./list.json";
+import bad from "./bad.json";
+import C, { FROM_ASTRO, local, MARKUP } from "./C.astro";
+---
+<p id={MARKUP}></p>
+<p id={card}></p>
+<p id={reserved}></p>
+<p id={dashed}></p>
+<p id={café}></p>
+<p id={nested.a}></p>
+<p id={list}></p>
+<p id={length}></p>
+<p id={bad}></p>
+<p id={FROM_ASTRO}></p>
+<p id={local}></p>
+<p id={typeof C}></p>`,
+					read,
+				);
+				expect(ids(parsed)).toEqual([
+					// Markup another module writes renders nothing this template binds.
+					["MARKUP", "{MARKUP}"],
+					["card", "card"],
+					["reserved", "{reserved}"],
+					["dashed", "{dashed}"],
+					["named", "named"],
+					// An object or an array a module gives may be changed by any module importing it.
+					["nestedA", "{nestedA}"],
+					["list", "{list}"],
+					["length", "{length}"],
+					["bad", "{bad}"],
+					["fromAstro", "from-astro"],
+					["local", "{local}"],
+					["function", "function"],
+				]);
+				const off = parseAstroBindings(
+					`---\nimport { card } from "./ids.json";\n---\n<p id={card}></p>`,
+					read,
+					{
+						env: {},
+						site: undefined,
+						generator: "Astro",
+						jsonNamedExports: false,
+					},
+				);
+				expect(ids(off)).toEqual([["card", "{card}"]]);
+			});
 		});
+
+		test("TypeScript namespaces: their exports, merged with a namespace declared again, through a dotted name; a `declare`d one is defined elsewhere", () => {
+			const parsed = parseAstroBindings(`---
+namespace Ids { export const card = "card"; const hidden = "h"; }
+namespace Ids { export const list = \`\${card}-list\`; }
+namespace A.B { export const deep = "deep"; }
+declare namespace D { export const d = "d"; }
+module M { export const m = "m"; }
+declare module "elsewhere" { export const e: string; }
+const NOT_NS = 1;
+namespace NOT_NS { export const x = "x"; }
+---
+<p id={NOT_NS.x}></p>
+<p id={Ids.card}></p>
+<p id={Ids.list}></p>
+<p id={Ids.hidden}></p>
+<p id={A.B.deep}></p>
+<p id={D.d}></p>
+<p id={M.m}></p>`);
+			expect(ids(parsed)).toEqual([
+				// A namespace merged with what is not an object is not known.
+				["NOTNSX", "{NOTNSX}"],
+				["card", "card"],
+				// What it exports before is in scope; what it does not export is no property, so
+				// `undefined`, which renders no id.
+				["cardList", "card-list"],
+				["deep", "deep"],
+				["DD", "{DD}"],
+				["m", "m"],
+			]);
+		});
+
+		test("the standard library computes as JavaScript computes: an object keeps its identity, a match its index and groups, constructors make their values, and destructuring reads what is never bound", () => {
+			const parsed = parseAstroBindings(`---
+const A = { a: 1 } as const;
+const L = [A] as const;
+const { plan } = { plan: "plan" };
+const [first] = ["first", "b"];
+const [, second] = "one-two".split("-");
+const NP = { __proto__: null } as const;
+const IDS = { a: "a" } as const;
+function f() {}
+const { ...fromNull } = null;
+---
+{L.includes(A) && <p id="includes"></p>}
+<p id={\`index-\${L.indexOf(A)}\`}></p>
+<p id={\`i\${"abc".match(/b/).index}\`}></p>
+<p id={"a1".match(/(?<n>\\d)/).groups.n}></p>
+<p id={"abc".match(/c/).input}></p>
+<p id={new Map([["k", "map"]]).get("k")}></p>
+<p id={new URL("https://example.com/path").pathname.slice(1)}></p>
+<p id={encodeURIComponent("a b")}></p>
+<p id={Number.parseInt("12px").toString()}></p>
+<p id={new Date()}></p>
+<p id={plan}></p>
+<p id={first}></p>
+<p id={second}></p>
+<p id={Object.create(Object.create(null))}></p>
+<p id={NP + ""}></p>
+<p id={Array.from(f).length}></p>
+<p id={[1].map(Math.random).join()}></p>
+<p id={String(Reflect.ownKeys(Array.prototype).at(-1))}></p>
+<p id={typeof Reflect.get(Math, "max")}></p>
+<p id={\`re-\${RegExp("r.").source}-\${/x/gi.flags}-\${/x/y.sticky}-\${/x/.lastIndex}-\${/x/.nothing}-\${/x/.constructor}\`}></p>
+<p id={Math.hasOwnProperty}></p>
+<p id={"abc".match(/b/).input()}></p>
+<p id={IDS.a()}></p>
+<p id={\`own-\${IDS.hasOwnProperty("a")}\`}></p>
+<p id={\`t-\${/a/.test("a")}-\${/a/g.test("a")}-\${/a/g.toString()}\`}></p>
+<p id={new f()}></p>
+<p id={[...new Set(["s", "s"])].join()}></p>
+<p id={[...new Set(...[["n"]])].join()}></p>
+<p id={String(new URL("https://example.com/u"))}></p>
+<p id={fromNull}></p>`);
+			expect(ids(parsed)).toEqual([
+				["includes", "includes"],
+				["index0", "index-0"],
+				["i1", "i1"],
+				["_1", "1"],
+				["abc", "abc"],
+				["map", "map"],
+				["path", "path"],
+				["a20b", "a%20b"],
+				["_12", "12"],
+				// Not a standard library's that returns the same for the same arguments.
+				["value", "{value}"],
+				["plan", "plan"],
+				["first", "first"],
+				["two", "two"],
+				// An object with no `toString` renders no text, nor turns into a primitive.
+				["ObjectCreate", "{ObjectCreate}"],
+				["NP", "{NP}"],
+				// A function of the template's is no iterable the standard library may read, nor
+				// one that returns another number each time a function it may call.
+				["ArrayFromLength", "{ArrayFromLength}"],
+				["mapJoin", "{mapJoin}"],
+				// A symbol is no text an id renders.
+				["String", "{String}"],
+				["function", "function"],
+				// Where it last matched changes as it matches; what it inherits from `Object` may
+				// be anything.
+				[
+					"reRGiTrueUndefined",
+					"re-r.-gi-true-{lastIndex}-undefined-{constructor}",
+				],
+				// What an object of the standard library inherits may be anything.
+				["MathHasOwnProperty", "{MathHasOwnProperty}"],
+				// An object's own property, called, is not known.
+				["matchInput", "{matchInput}"],
+				["IDSA", "{IDSA}"],
+				["ownTrue", "own-true"],
+				// A global or sticky expression reads where it last matched. Only the standard
+				// library's constructors are run (`new f()` is `{value}`, as `new Date()` is).
+				["tTrueAG", "t-true-{test}-/a/g"],
+				["s", "s"],
+				["n", "n"],
+				["httpsExampleComU", "https://example.com/u"],
+				// The rest of `null` throws.
+				["fromNull", "{fromNull}"],
+			]);
+		});
+	});
+
+	test("an element a string names renders its props as attributes, the last of a name winning, and the browser keeps the first `id`: a spread whose properties are not known may set it", () => {
+		const parsed = parseAstroBindings(`---
+const Tag = "div";
+const KNOWN = { id: "from-spread" } as const;
+const NONE = { title: "t" } as const;
+const T = "template";
+---
+<Tag {...rest} id="after"></Tag>
+<Tag id="before" {...rest}></Tag>
+<Tag id="first" id="last"></Tag>
+<Tag id="written" {...KNOWN}></Tag>
+<Tag {...NONE} id="known"></Tag>
+<Tag id={null} {...rest}></Tag>
+<Tag {...rest}></Tag>
+<Tag id></Tag>
+<Tag {...{ id: make() }}></Tag>
+<Tag {...{ id: null, ID: "upper" }}></Tag>
+<Tag {..."ab"} {...["c"]} {...null} id="spreads"></Tag>
+<T><p id="in-template"></p></T>`);
+		expect(parsed.diagnostics).toEqual([]);
+		expect(
+			parsed.bindings.map((b) => [b.propName, idOf(b), b.isNullable]),
+		).toEqual([
+			["after", "after", true],
+			["before", "before", true],
+			["last", "last", false],
+			["fromSpread", "from-spread", false],
+			["known", "known", false],
+			// `null` renders no attribute: the next `id`, in any case, is the one kept.
+			["upper", "upper", false],
+			["spreads", "spreads", false],
+		]);
+	});
+
+	test("markup the frontmatter writes renders where the template renders it, as written there; a name bound to it, any number of times", () => {
+		const parsed = parseAstroBindings(`---
+const ON = true;
+const card = <section id="card"><i id="inner"></i></section>;
+const maybe = ON ? <b id="maybe"></b> : null;
+const later = <p id="later"></p>;
+const W = Fragment;
+const a = <i id="ra">{b}</i>;
+const b = <b id="rb">{a}</b>;
+---
+<div>{card}</div>
+{maybe}
+{[1, 2].map(() => later)}
+<W><em id="w"></em></W>
+{Astro.props.on && <div>{card}</div>}
+{[1].map(() => <div>{maybe}</div>)}
+{a}
+{Astro.props.render?.(Astro.props.list[later], { [Astro.props.k]: later, key: later })}`);
+		expect(parsed.diagnostics).toEqual([]);
+		expect(
+			parsed.bindings.map((b) => [b.propName, idOf(b), b.isNullable]),
+		).toEqual([
+			["card", "card", false],
+			["inner", "inner", false],
+			["maybe", "maybe", false],
+			["later", "later", true],
+			["w", "w", false],
+			// Markup that renders itself renders nothing more.
+			["ra", "ra", false],
+			["rb", "rb", false],
+		]);
 	});
 
 	test("an id with no value, or not on an element of this template, is not bound", () => {

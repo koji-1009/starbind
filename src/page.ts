@@ -4,6 +4,7 @@
 import {
 	ArrayValue,
 	Component,
+	FRAGMENT,
 	type Frame,
 	force,
 	idText,
@@ -21,9 +22,11 @@ import {
 import { asRead, DROPPABLE } from "./html.ts";
 import type {
 	BindingDiagnostic,
+	Pass,
 	Rendered,
 	RenderedComponent,
 	RenderedId,
+	SlotPass,
 } from "./parser.ts";
 
 /** What the page check reads of a template. */
@@ -36,29 +39,144 @@ export interface Template {
 }
 
 /**
+ * What the page decides of `Astro`, for the route its template is: `routePattern`, `params` and
+ * `isPrerendered`; a key not known is left out.
+ */
+export type PageRoute = Readonly<Record<string, Known>>;
+
+/**
  * A page checked: its template; how the template of a component's module is read; whether a
- * template, by its id, has a check of its own.
+ * template, by its id, has a check of its own; what its route decides of `Astro`.
  */
 interface Page {
 	template: Template;
 	templateOf: (module: ModuleSource) => Template;
 	checked: (id: string) => boolean;
+	route: PageRoute;
 }
 
 /** Children passed to a slot where a template renders, and the frame they are written in. */
 interface Fill {
 	rendered: Rendered;
-	frame: PageFrame;
+	frame: PageFrame | null;
 }
 
 /**
- * The slots a component's tag passes children to: those that fill each, where known; the
- * names filled; and whether a slot whose name is not known is filled too, which may be any.
+ * The slots a tag passes where it renders: by name, whether it passes the slot for certain or
+ * may, and what fills it for certain; what fills slots whose names are not known, for certain,
+ * which no later pass may replace; and whether such a slot is passed, which may be any.
  */
-interface Slots {
-	fills: Map<string, Fill>;
-	filled: Set<string>;
+export interface Slots {
+	entries: Map<string, { passed: boolean; fill: Fill | null }>;
+	unnamed: Fill[];
 	any: boolean;
+}
+
+/**
+ * The slots a tag's passes pass, evaluated where the tag renders (`frame`; null for a template's
+ * own check): each pass replaces any of its name before it; a pass of a name not known may
+ * replace any; one by a test not known may be made, or not.
+ */
+export function evaluateSlots(
+	passes: SlotPass[],
+	frame: PageFrame | null,
+): Slots {
+	const slots: Slots = { entries: new Map(), unnamed: [], any: false };
+	const apply = (pass: SlotPass, certain: boolean): void => {
+		if ("any" in pass) {
+			slots.any = true;
+			for (const entry of slots.entries.values()) entry.fill = null;
+			slots.unnamed = [];
+			return;
+		}
+		if ("test" in pass) {
+			const test = force(pass.test, frame);
+			if (test === UNKNOWN)
+				for (const p of [...pass.truthy, ...pass.falsy]) apply(p, false);
+			else
+				for (const p of truthy(test) ? pass.truthy : pass.falsy)
+					apply(p, certain);
+			return;
+		}
+		const value = force(pass.name, frame);
+		const name = value === UNKNOWN ? UNKNOWN : stringOf(value);
+		const fill = { rendered: pass.rendered, frame };
+		if (name === UNKNOWN) {
+			slots.any = true;
+			for (const entry of slots.entries.values()) entry.fill = null;
+			slots.unnamed = certain ? [fill] : [];
+			return;
+		}
+		// A slot whose name is not known may be this one, which replaces it.
+		slots.unnamed = [];
+		const entry = slots.entries.get(name);
+		if (certain) slots.entries.set(name, { passed: true, fill });
+		else if (entry !== undefined) entry.fill = null;
+		else slots.entries.set(name, { passed: false, fill: null });
+	};
+	for (const pass of passes) apply(pass, true);
+	return slots;
+}
+
+/**
+ * The id an element a string names renders (`<Tag id="x" {...rest}>`), where it renders
+ * (`frame`; null without one): its props, as Astro merges them, the last of a name winning,
+ * render as its attributes, in the order of their keys, and the browser keeps the first that is
+ * an `id` (in any case), `null` and `undefined` rendering none. `pass` is the pass that gives
+ * it; `open`, whether a spread whose properties are not known comes first, which may give it.
+ */
+export function elementId(
+	passes: Pass[],
+	frame: Frame | null,
+): { id: string | null | Unknown; pass: Pass | null; open: boolean } {
+	/** The props in the order their keys render; `key` null for those a spread may add. */
+	const entries: {
+		key: string | null;
+		value: Known | Unknown;
+		pass: Pass | null;
+	}[] = [];
+	const set = (key: string, value: Known | Unknown, pass: Pass) => {
+		const entry = entries.find((e) => e.key === key);
+		if (entry === undefined) entries.push({ key, value, pass });
+		else {
+			entry.value = value;
+			entry.pass = pass;
+		}
+	};
+	/** A spread whose properties are not known may set any, and add others. */
+	const any = () => {
+		for (const entry of entries) {
+			entry.value = UNKNOWN;
+			entry.pass = null;
+		}
+		entries.push({ key: null, value: UNKNOWN, pass: null });
+	};
+	for (const pass of passes) {
+		if ("name" in pass) {
+			set(pass.name, force(pass.value, frame), pass);
+			continue;
+		}
+		const value = force(pass.spread, frame);
+		if (typeof value === "string")
+			for (const [i, char] of [...value].entries()) set(String(i), char, pass);
+		else if (value instanceof ArrayValue)
+			for (const [i, item] of value.items.entries()) set(String(i), item, pass);
+		else if (value instanceof ObjectValue) {
+			if (value.open) any();
+			for (const [key, item] of value) set(key, item, pass);
+			if (value instanceof PropsValue && value.open)
+				for (const key of value.omitted) set(key, undefined, pass);
+		} else if (value === UNKNOWN) any();
+	}
+	for (const entry of entries) {
+		if (entry.key === null) return { id: UNKNOWN, pass: null, open: true };
+		if (entry.key.toLowerCase() !== "id") continue;
+		if (entry.value === UNKNOWN)
+			return { id: UNKNOWN, pass: entry.pass, open: entry.pass === null };
+		if (entry.value == null) continue;
+		return { id: idText(entry.value), pass: entry.pass, open: false };
+	}
+	return { id: null, pass: null, open: false };
 }
 
 /**
@@ -93,7 +211,15 @@ class PageFrame implements Frame {
 	}
 
 	slot(name: string): boolean | Unknown {
-		return this.slots.filled.has(name) || (this.slots.any ? UNKNOWN : false);
+		const entry = this.slots.entries.get(name);
+		if (entry?.passed) return true;
+		return entry !== undefined || this.slots.any ? UNKNOWN : false;
+	}
+
+	astro(key: string): Known | Unknown {
+		return Object.hasOwn(this.page.route, key)
+			? (this.page.route[key] as Known)
+			: UNKNOWN;
 	}
 }
 
@@ -115,29 +241,17 @@ interface Placed {
 	through: { name: string; line: number } | null;
 }
 
-/**
- * The children a component's tag passes to each slot where it renders, as Astro passes them:
- * those with a slot written as text, then each with one written as an expression, which
- * replaces any of its name before it. One whose name is not known may replace any.
- */
-function slotsOf(component: RenderedComponent, frame: PageFrame): Slots {
-	const slots: Slots = { fills: new Map(), filled: new Set(), any: false };
-	const ordered = [
-		...component.fills.filter((f) => !f.expression),
-		...component.fills.filter((f) => f.expression),
-	];
-	for (const fill of ordered) {
-		const value = force(fill.name, frame);
-		const name = value === UNKNOWN ? UNKNOWN : stringOf(value);
-		if (name === UNKNOWN) {
-			slots.any = true;
-			slots.fills.clear();
-			continue;
-		}
-		slots.fills.set(name, { rendered: fill.rendered, frame });
-		slots.filled.add(name);
-	}
-	return slots;
+/** The fills a tag renders: of an element, every slot's passed for certain; of a `Fragment`, the default one's. */
+export function rendersOf(slots: Slots, fragment: boolean): Fill[] {
+	const fills: Fill[] = [];
+	for (const [name, entry] of slots.entries)
+		if (
+			entry.passed &&
+			entry.fill !== null &&
+			(!fragment || name === "default")
+		)
+			fills.push(entry.fill);
+	return fragment ? fills : [...fills, ...slots.unnamed];
 }
 
 /**
@@ -177,6 +291,9 @@ function propsOf(
 	return { passed, spread };
 }
 
+/** The markup `certain` is placing, within which it renders nothing again. */
+const expanding = new Set<unknown>();
+
 /**
  * The elements with an id that a template, or markup, renders for certain where it renders
  * (`frame`; null for its own check, which knows no frame), each time it renders: its own
@@ -193,7 +310,7 @@ function certain(
 	const placed: Placed[] = [];
 	const inPage = frame?.template === frame?.page.template;
 	const place = (
-		id: RenderedId,
+		id: Pick<RenderedId, "text" | "start" | "line">,
 		text: string,
 		tagName: string,
 		isOwn: boolean,
@@ -236,51 +353,78 @@ function certain(
 		for (const p of taken)
 			placed.push(inOther.has(p.id) ? p : { ...p, own: false });
 	}
-	if (frame === null) return placed;
+	// Markup the frontmatter writes renders here, as the template's own; markup passed as a
+	// prop, in the frame of the template that wrote it.
 	for (const value of rendered.values) {
 		const markup = force(value, frame);
-		if (markup instanceof Markup)
-			placed.push(
-				...certain(
-					markup.content as Rendered,
-					markup.frame as PageFrame,
-					through,
-					false,
-				),
-			);
+		// Markup that renders itself (`a` in `b`, `b` in `a`) renders nothing more.
+		if (!(markup instanceof Markup) || expanding.has(markup.content)) continue;
+		expanding.add(markup.content);
+		placed.push(
+			...certain(
+				markup.content as Rendered,
+				markup.frame === null ? frame : (markup.frame as PageFrame),
+				through,
+				markup.frame === null && own,
+			),
+		);
+		expanding.delete(markup.content);
 	}
-	for (const slot of rendered.slots) {
-		const value = force(slot.name, frame);
-		const name = value === UNKNOWN ? UNKNOWN : stringOf(value);
-		if (name === UNKNOWN) continue;
-		const fill = frame.slots.fills.get(name);
-		if (fill !== undefined)
-			placed.push(...certain(fill.rendered, fill.frame, through, false));
-		else if (!frame.slots.any)
-			placed.push(...certain(slot.fallback, frame, through, false));
-	}
+	if (frame !== null)
+		for (const slot of rendered.slots) {
+			const value = force(slot.name, frame);
+			const name = value === UNKNOWN ? UNKNOWN : stringOf(value);
+			if (name === UNKNOWN) continue;
+			const entry = frame.slots.entries.get(name);
+			if (entry?.passed && entry.fill !== null)
+				placed.push(
+					...certain(entry.fill.rendered, entry.fill.frame, through, false),
+				);
+			else if (entry === undefined && !frame.slots.any)
+				placed.push(...certain(slot.fallback, frame, through, false));
+		}
 	for (const component of rendered.components) {
 		const tag = force(component.tag, frame);
-		// A string renders an element of that name, with the children of every slot in it,
-		// whatever its name.
-		if (typeof tag === "string") {
-			const id = component.id;
-			const text = id === null ? null : idText(force(id.id, frame));
-			if (
-				id !== null &&
-				typeof text === "string" &&
-				text !== "" &&
-				!DROPPABLE.has(tag.toLowerCase())
-			)
-				place(id, text, tag, false);
-			for (const fill of component.fills)
-				placed.push(...certain(fill.rendered, frame, through, false));
+		// A string renders an element of that name, with its props as its attributes and the
+		// children of every slot in it; `Fragment`, those of its default slot. What its owner's
+		// own check counts too is its own.
+		if (typeof tag === "string" || tag === FRAGMENT) {
+			const fragment = tag === FRAGMENT;
+			const ownTag = own && isKnown(component.tag);
+			if (typeof tag === "string" && !DROPPABLE.has(tag.toLowerCase())) {
+				const { id, pass } = elementId(component.passes, frame);
+				if (typeof id === "string" && id !== "" && pass !== null)
+					place(
+						pass,
+						id,
+						tag,
+						ownTag && elementId(component.passes, null).id === id,
+					);
+			}
+			const alone = ownTag
+				? new Set(
+						rendersOf(evaluateSlots(component.slots, null), fragment).map(
+							(f) => f.rendered,
+						),
+					)
+				: new Set<Rendered>();
+			for (const fill of rendersOf(
+				evaluateSlots(component.slots, frame),
+				fragment,
+			))
+				placed.push(
+					...certain(fill.rendered, frame, through, alone.has(fill.rendered)),
+				);
 			continue;
 		}
-		const slots = slotsOf(component, frame);
 		// A component that renders itself renders nothing certain, past the first time.
-		if (!(tag instanceof Component) || frame.open.includes(tag.module.id))
+		if (
+			frame === null ||
+			!(tag instanceof Component) ||
+			frame.open.includes(tag.module.id)
+		)
 			continue;
+		const slots = evaluateSlots(component.slots, frame);
 		const template = frame.page.templateOf(tag.module);
 		const { passed, spread } = propsOf(component, frame);
 		placed.push(
@@ -324,21 +468,23 @@ export function templateDiagnostics(rendered: Rendered): BindingDiagnostic[] {
  * the page, of the components it always renders, and of the markup passed to them, each time
  * it renders. Of a template's own elements rendered once, which its own check reports, only
  * the first counts. `templateOf` reads the template of a component's module; `checked` tells
- * whether a template, by its id, has a check of its own.
+ * whether a template, by its id, has a check of its own; `route` is what the page's route
+ * decides of `Astro`.
  */
 export function pageDiagnostics(
 	template: Template,
 	templateOf: (module: ModuleSource) => Template,
 	checked: (id: string) => boolean,
+	route: PageRoute = {},
 ): BindingDiagnostic[] {
-	const page: Page = { template, templateOf, checked };
+	const page: Page = { template, templateOf, checked, route };
 	// A page is passed props not known, and no slot.
 	const placed = certain(
 		template.rendered,
 		new PageFrame(
 			page,
 			template,
-			{ fills: new Map(), filled: new Set(), any: false },
+			{ entries: new Map(), unnamed: [], any: false },
 			new Map(),
 			true,
 			[template.id],

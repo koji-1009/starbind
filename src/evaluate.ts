@@ -37,6 +37,8 @@ export interface BuildConstants {
 	env: Readonly<Record<string, unknown>>;
 	site: string | undefined;
 	generator: string;
+	/** Whether a JSON module exports its top-level keys by name (Vite's `json.namedExports`). */
+	jsonNamedExports?: boolean;
 }
 
 /** A value not known until run time. */
@@ -54,15 +56,19 @@ export class ObjectValue extends Map<string, Known | Unknown> {
 	readonly kind: "object" | "function";
 	readonly frozen: boolean;
 	readonly open: boolean;
+	/** Whether it is an array, whose items may not be known (one bound to a name). */
+	readonly array: boolean;
 	constructor(
 		options: {
 			text?: string | null;
 			kind?: "object" | "function";
 			frozen?: boolean;
 			open?: boolean;
+			array?: boolean;
 		} = {},
 	) {
 		super();
+		this.array = options.array ?? false;
 		this.kind = options.kind ?? "object";
 		this.text =
 			options.text !== undefined
@@ -92,14 +98,17 @@ export class ArrayValue extends ObjectValue {
 		super({
 			text: texts.includes(UNKNOWN) ? null : texts.join(","),
 			frozen,
+			array: true,
 		});
 		this.items = items;
 	}
 
+	/** Its items, its length, and the properties it has besides (`index` of what `match` gives). */
 	override property(key: string): Known | Unknown {
 		if (key === "length") return this.items.length;
 		if (/^(0|[1-9]\d*)$/.test(key) && Number(key) < this.items.length)
 			return this.items[Number(key)];
+		if (this.has(key)) return this.get(key) as Known | Unknown;
 		return key in [] ? UNKNOWN : undefined;
 	}
 }
@@ -124,7 +133,7 @@ class RegExpValue extends ObjectValue {
 	}
 }
 
-/** A function or namespace of the standard library that returns the same for the same arguments. */
+/** A function or namespace of the standard library: its own properties are read as they are. */
 class Builtin extends ObjectValue {
 	readonly target: object;
 	constructor(target: object) {
@@ -138,13 +147,42 @@ class Builtin extends ObjectValue {
 }
 
 /**
- * Where a template renders: the props it is passed, as `Astro.props` reads them, and whether a
- * slot is passed markup.
+ * An object the standard library makes, neither an array nor a plain object (`new URL(…)`):
+ * its properties, its own or its prototype's (`hostname`), are read as they are. It is new, so
+ * bound to a name it may change.
+ */
+class NativeValue extends ObjectValue {
+	readonly target: object;
+	constructor(target: object) {
+		let text: string | null;
+		try {
+			text = String(target);
+		} catch {
+			text = null;
+		}
+		// A function it returns is a `Builtin`.
+		super({ text, open: true, frozen: false });
+		this.target = target;
+	}
+}
+
+/**
+ * Where a template renders: the props it is passed, as `Astro.props` reads them; whether a slot
+ * is passed markup; and what the page decides of `Astro` (`routePattern`, `params`,
+ * `isPrerendered`).
  */
 export interface Frame {
 	props: PropsValue;
 	slot(name: string): boolean | Unknown;
+	astro(key: string): Known | Unknown;
 }
+
+/** What `Astro` has that the page it renders in decides. */
+export const PAGE_KEYS: ReadonlySet<string> = new Set([
+	"routePattern",
+	"params",
+	"isPrerendered",
+]);
 
 /**
  * `Astro.props` where a template renders, or the rest of it a pattern leaves
@@ -187,16 +225,30 @@ export class PropsValue extends ObjectValue {
 	}
 }
 
-/** Markup as a value (`<Layout sidebar={<nav />} />`): what it renders, in the frame it is written in. */
+/**
+ * Markup as a value: what it renders, in the frame it is written in. Written in the markup
+ * (`<Layout sidebar={<nav />} />`), that is where the template renders; written in the
+ * frontmatter (`const nav = <nav />`), `frame` is null, as it renders where the template
+ * renders it (`{nav}`), and `node` is the markup, which renders there.
+ */
 export class Markup extends ObjectValue {
 	readonly content: unknown;
-	readonly frame: Frame;
-	constructor(content: unknown, frame: Frame) {
+	readonly frame: Frame | null;
+	readonly node: AstNode | null;
+	constructor(
+		content: unknown,
+		frame: Frame | null,
+		node: AstNode | null = null,
+	) {
 		super({ text: null, open: true });
 		this.content = content;
 		this.frame = frame;
+		this.node = node;
 	}
 }
+
+/** `Fragment`, which renders its children, as a component Astro gives every template. */
+export const FRAGMENT = new ObjectValue({ kind: "function" });
 
 /** `Astro.slots`, whose `has` tells whether a slot is passed markup where the template renders. */
 class SlotsValue extends ObjectValue {
@@ -218,9 +270,20 @@ class AstroValue extends ObjectValue {
  */
 const SHORT = new ObjectValue();
 
-/** A part of an object or array not known, which leaves the rest known. */
+/**
+ * A part of an object or array not known, which leaves the rest known: one not known at build
+ * time, or not where the template renders.
+ */
 const HOLE = new ObjectValue();
-const hole = (value: Value): Value => (value === UNKNOWN ? HOLE : value);
+const hole = (value: Value): Value =>
+	value === UNKNOWN
+		? HOLE
+		: value instanceof Deferred
+			? new Deferred((frame) => {
+					const known = value.force(frame);
+					return known === UNKNOWN ? HOLE : known;
+				})
+			: value;
 const unhole = (value: Known): Known | Unknown =>
 	value === HOLE ? UNKNOWN : value;
 
@@ -253,6 +316,8 @@ export interface Env {
 	scope: Scope;
 	shadowed: ReadonlySet<string>;
 	markup?: (node: AstNode) => unknown;
+	/** Whether it is the template's frontmatter, whose markup renders where the template renders it. */
+	frontmatter?: boolean;
 }
 
 /** A value where a template renders; one made of its props is not known without a frame. */
@@ -294,25 +359,53 @@ export function truthy(value: Known): boolean {
 	return value instanceof ObjectValue || Boolean(value);
 }
 
-/** The JavaScript value an operator reads: an object converts to its text, if known. */
-const natives = new WeakMap<ObjectValue, object>();
+/**
+ * A JavaScript stand-in for an object: its identity, its type (`typeof`, `Array.isArray`), and
+ * its text, when known. Anything else read of it, or calling it, throws: it is not known.
+ */
+const standIns = new WeakMap<ObjectValue, object>();
+/** The object each stand-in, or copy, is of. */
+const originals = new WeakMap<object, ObjectValue>();
+function notKnown(): never {
+	throw new TypeError("not known");
+}
+/** What a function's stand-in is made over: callable, as a function is; its traps call nothing. */
+const CALLABLE = Math.max.bind(null);
+function standIn(value: ObjectValue): object {
+	let proxy = standIns.get(value);
+	if (proxy === undefined) {
+		const toPrimitive = () => (value.text === null ? notKnown() : value.text);
+		const target = value.kind === "function" ? CALLABLE : value.array ? [] : {};
+		proxy = new Proxy(target, {
+			// A symbol it does not have (`Symbol.iterator`, `Symbol.toStringTag`) is a protocol
+			// it does not follow; a key it may have is not known.
+			get: (_, key) =>
+				key === Symbol.toPrimitive
+					? toPrimitive
+					: typeof key === "symbol"
+						? undefined
+						: notKnown(),
+			has: notKnown,
+			ownKeys: notKnown,
+			getOwnPropertyDescriptor: notKnown,
+			set: notKnown,
+			defineProperty: notKnown,
+			deleteProperty: notKnown,
+			apply: notKnown,
+			construct: notKnown,
+		});
+		standIns.set(value, proxy);
+		originals.set(proxy, value);
+	}
+	return proxy;
+}
+
+/** The JavaScript value an operator reads: an object by its stand-in. */
 function toJS(value: Known): unknown {
 	if (!(value instanceof ObjectValue)) return value;
-	if (value instanceof Builtin) return value.target;
-	let native = natives.get(value);
-	if (native === undefined) {
-		const toPrimitive = () => {
-			if (value.text === null) throw new TypeError("not known");
-			return value.text;
-		};
-		// A function is an object `typeof` names "function": a bound one has no code of its own.
-		native = Object.assign(
-			value.kind === "function" ? Boolean.bind(null) : {},
-			{ [Symbol.toPrimitive]: toPrimitive },
-		);
-		natives.set(value, native);
-	}
-	return native;
+	if (value instanceof Builtin || value instanceof NativeValue)
+		return value.target;
+	return standIn(value);
 }
 
 /** The text a value renders, as `String` gives it. */
@@ -338,32 +431,92 @@ export function keyOf(value: Known): string {
 }
 
 /**
- * A plain JavaScript copy of a value, for a function of the standard library; it throws for
- * one with any property not known, or a function.
+ * The JavaScript values one call of the standard library is passed: each object by one copy,
+ * so that the call sees the same object where it is passed twice (`L.includes(A)`), and what
+ * it returns of them is the object it was passed.
  */
-function toPlain(value: Known | Unknown): unknown {
-	if (value === UNKNOWN) throw new TypeError("not known");
-	if (!(value instanceof ObjectValue)) return value;
-	if (value instanceof RegExpValue)
-		return new RegExp(value.pattern, value.flags);
-	if (value instanceof ArrayValue) return value.items.map(toPlain);
-	if (value.open || value.text !== "[object Object]")
-		throw new TypeError("not plain");
-	return Object.fromEntries([...value].map(([k, v]) => [k, toPlain(v)]));
-}
+class Natives {
+	readonly copies = new Map<ObjectValue, unknown>();
 
-/**
- * A value a function of the standard library returns, given plain values: a primitive, or a
- * new object, whose properties may change.
- */
-function fromPlain(value: unknown): Known | Unknown {
-	if (value === null || typeof value !== "object") return value as Known;
-	if (Array.isArray(value)) return new ArrayValue(value.map(fromPlain), false);
-	if (Object.getPrototypeOf(value) !== Object.prototype) return UNKNOWN;
-	const object = new ObjectValue({ frozen: false });
-	for (const [key, item] of Object.entries(value))
-		object.set(key, fromPlain(item));
-	return object;
+	/**
+	 * A value as JavaScript has it: an array and a plain object whose properties are all known
+	 * by a copy, a regular expression by a new one, and any other object by its stand-in. A
+	 * function of the standard library that returns a different value each time, or changes
+	 * what it is passed, is a stand-in too, so that it is not called.
+	 */
+	of(value: Known): unknown {
+		if (!(value instanceof ObjectValue)) return value;
+		if (value instanceof NativeValue) return value.target;
+		if (value instanceof Builtin)
+			return EXCLUDED.has(value.target) ? standIn(value) : value.target;
+		if (this.copies.has(value)) return this.copies.get(value);
+		let copy: unknown;
+		if (value instanceof RegExpValue)
+			copy = new RegExp(value.pattern, value.flags);
+		else if (value instanceof ArrayValue && !value.items.includes(UNKNOWN)) {
+			const items: unknown[] = [];
+			copy = items;
+			this.copies.set(value, copy);
+			for (const item of value.items) items.push(this.of(item as Known));
+		} else if (
+			!value.array &&
+			!value.open &&
+			value.kind === "object" &&
+			value.text === "[object Object]" &&
+			![...value.values()].includes(UNKNOWN)
+		) {
+			const object: Record<string, unknown> = {};
+			copy = object;
+			this.copies.set(value, copy);
+			for (const [key, item] of value) object[key] = this.of(item as Known);
+		} else copy = standIn(value);
+		this.copies.set(value, copy);
+		if (typeof copy === "object" && copy !== null) originals.set(copy, value);
+		return copy;
+	}
+
+	/**
+	 * What the standard library returns, as a value: a primitive; an object it was passed; else
+	 * a new object, whose properties may change: an array (with the properties it has besides,
+	 * as `match` gives `index`), a plain object, a regular expression, or one of its own kind.
+	 */
+	from(value: unknown): Known | Unknown {
+		if (typeof value === "symbol") return UNKNOWN;
+		if (
+			value === null ||
+			(typeof value !== "object" && typeof value !== "function")
+		)
+			return value as Known;
+		const original = originals.get(value);
+		if (original !== undefined) return original;
+		if (typeof value === "function") return new Builtin(value);
+		if (Array.isArray(value)) {
+			const array = new ArrayValue(
+				Array.from(value, (item) => this.from(item)),
+				false,
+			);
+			for (const key of Object.keys(value))
+				if (!/^(0|[1-9]\d*)$/.test(key))
+					array.set(
+						key,
+						this.from((value as unknown as Record<string, unknown>)[key]),
+					);
+			return array;
+		}
+		if (value instanceof RegExp)
+			return new RegExpValue(value.source, value.flags);
+		const prototype = Object.getPrototypeOf(value);
+		if (prototype !== Object.prototype && prototype !== null)
+			return new NativeValue(value);
+		// One without a prototype has no `toString`: it renders no text.
+		const object = new ObjectValue({
+			frozen: false,
+			text: prototype === null ? null : "[object Object]",
+		});
+		for (const [key, item] of Object.entries(value))
+			object.set(key, this.from(item));
+		return object;
+	}
 }
 
 /**
@@ -371,17 +524,37 @@ function fromPlain(value: unknown): Known | Unknown {
  * not read; a function of the standard library is one.
  */
 function member(object: Known, key: string): Value {
-	if (object instanceof AstroValue && key === "props") return PROPS;
+	if (object instanceof AstroValue) {
+		if (key === "props") return PROPS;
+		if (PAGE_KEYS.has(key)) return new Deferred((frame) => frame.astro(key));
+	}
 	if (object instanceof Builtin) {
-		// One left out of a namespace (`Math.random`), or inherited, is not known; one the
-		// standard library has not is `undefined`.
+		// One inherited is not known; one the standard library has not is `undefined`.
 		if (!Object.hasOwn(object.target, key))
-			return key in (WHOLE.get(object.target) ?? object.target)
-				? UNKNOWN
-				: undefined;
+			return key in object.target ? UNKNOWN : undefined;
 		const property = (object.target as Record<string, unknown>)[key];
 		return typeof property === "object" || typeof property === "function"
 			? new Builtin(property as object)
+			: (property as Known);
+	}
+	if (object instanceof NativeValue) {
+		// Its own, or its prototype's (`hostname` of a URL), as JavaScript reads it.
+		const property = (object.target as Record<string, unknown>)[key];
+		return typeof property === "function"
+			? new Builtin(property)
+			: new Natives().from(property);
+	}
+	if (object instanceof RegExpValue && key !== "lastIndex") {
+		// What its pattern and flags decide (`source`, `global`), as JavaScript reads it; where
+		// it last matched changes as it matches.
+		const property = (
+			new RegExp(object.pattern, object.flags) as unknown as Record<
+				string,
+				unknown
+			>
+		)[key];
+		return typeof property === "object" || typeof property === "function"
+			? UNKNOWN
 			: (property as Known);
 	}
 	if (object instanceof ObjectValue) return object.property(key);
@@ -390,55 +563,88 @@ function member(object: Known, key: string): Value {
 	return typeof property === "function" ? UNKNOWN : (property as Known);
 }
 
-/** The methods of a primitive or an array that return the same for the same arguments. */
-const LOCALE = /^(localeCompare|toLocale)/;
-const METHODS: Record<string, ReadonlySet<string>> = {
-	string: new Set(
-		Object.getOwnPropertyNames(String.prototype).filter(
-			(name) => name !== "constructor" && !LOCALE.test(name),
-		),
+/**
+ * The functions of the standard library that do not return the same for the same arguments:
+ * one that returns a different value each time (`Math.random`), and one that changes what it is
+ * passed, an object a template may read again (`Object.assign`, `push`). Every other function
+ * of the standard library is called as JavaScript would call it; one given a function a template
+ * declares (`map`) calls it, and so is not known.
+ */
+const MUTATORS = [
+	"copyWithin",
+	"fill",
+	"pop",
+	"push",
+	"reverse",
+	"shift",
+	"sort",
+	"splice",
+	"unshift",
+];
+const EXCLUDED: ReadonlySet<unknown> = new Set([
+	Math.random,
+	Object.assign,
+	Object.defineProperty,
+	Object.defineProperties,
+	Object.setPrototypeOf,
+	Object.preventExtensions,
+	Object.seal,
+	Reflect.set,
+	Reflect.defineProperty,
+	Reflect.deleteProperty,
+	Reflect.setPrototypeOf,
+	Reflect.preventExtensions,
+	...MUTATORS.map(
+		(name) => (Array.prototype as unknown as Record<string, unknown>)[name],
 	),
-	number: new Set([
-		"toExponential",
-		"toFixed",
-		"toPrecision",
-		"toString",
-		"valueOf",
-	]),
-	bigint: new Set(["toString", "valueOf"]),
-	boolean: new Set(["toString", "valueOf"]),
-	array: new Set([
-		"at",
-		"concat",
-		"flat",
-		"includes",
-		"indexOf",
-		"join",
-		"lastIndexOf",
-		"slice",
-		"toReversed",
-		"toSorted",
-		"toSpliced",
-		"toString",
-		"with",
-	]),
-};
+]);
 
-/** The functions of the standard library that return the same for the same arguments, by name. */
-const { random: _random, ...math } = Object.getOwnPropertyDescriptors(Math);
-const MATH = Object.defineProperties({}, math);
-const JSON_ = { stringify: JSON.stringify };
-const OBJECT = {
-	keys: Object.keys,
-	values: Object.values,
-	entries: Object.entries,
-	freeze: Object.freeze,
+/** The methods of a primitive or a regular expression, or of an array, by their type. */
+const PROTOTYPES: Record<string, object> = {
+	string: String.prototype,
+	number: Number.prototype,
+	bigint: BigInt.prototype,
+	boolean: Boolean.prototype,
+	array: Array.prototype,
+	regexp: RegExp.prototype,
+	object: Object.prototype,
 };
+/** Methods whose value depends on the locale the server runs in. */
+const LOCALE = /^(localeCompare|toLocale)/;
+
+/**
+ * The standard library a template can name: ECMAScript's, and the web's that every server
+ * has, but those that read the time (`Date`), the locale (`Intl`), randomness, the environment
+ * or that run code (`eval`, `Function`), or whose values a template cannot hold (`Symbol`).
+ */
 const GLOBALS: Record<string, object> = {
 	String,
 	Number,
 	Boolean,
 	BigInt,
+	Array,
+	Object,
+	Math,
+	JSON,
+	Reflect,
+	RegExp,
+	Map,
+	Set,
+	WeakMap,
+	WeakSet,
+	ArrayBuffer,
+	DataView,
+	Int8Array,
+	Uint8Array,
+	Uint8ClampedArray,
+	Int16Array,
+	Uint16Array,
+	Int32Array,
+	Uint32Array,
+	Float32Array,
+	Float64Array,
+	BigInt64Array,
+	BigUint64Array,
 	parseInt,
 	parseFloat,
 	isNaN,
@@ -447,16 +653,14 @@ const GLOBALS: Record<string, object> = {
 	encodeURIComponent,
 	decodeURI,
 	decodeURIComponent,
-	Math: MATH,
-	JSON: JSON_,
-	Object: OBJECT,
+	escape,
+	unescape,
+	URL,
+	URLSearchParams,
+	atob,
+	btoa,
+	structuredClone,
 };
-/** The namespace each of those that leave some of it out is part of. */
-const WHOLE = new Map<object, object>([
-	[MATH, Math],
-	[JSON_, JSON],
-	[OBJECT, Object],
-]);
 
 /**
  * A value bound to a name, or in an object frozen: an object whose properties may change
@@ -464,7 +668,12 @@ const WHOLE = new Map<object, object>([
  */
 function seal(value: Known | Unknown): Known | Unknown {
 	if (!(value instanceof ObjectValue) || value.frozen) return value;
-	return new ObjectValue({ kind: value.kind, text: null, open: true });
+	return new ObjectValue({
+		kind: value.kind,
+		text: null,
+		open: true,
+		array: value.array,
+	});
 }
 
 /** `Object.freeze`: a copy whose own properties are fixed. */
@@ -477,43 +686,92 @@ function freeze(value: Known): Known {
 	return copy;
 }
 
-/** A call: of a method of a primitive or an array, or of a function of the standard library. */
+/**
+ * The method a value inherits by a key, as JavaScript finds it: of a primitive's, an array's,
+ * a regular expression's or a plain object's prototype; null for one it has as its own, which
+ * may be anything, or one not known.
+ */
+function inherited(receiver: Known, key: string): unknown {
+	let type: string;
+	if (receiver instanceof RegExpValue) type = "regexp";
+	else if (receiver instanceof ArrayValue) {
+		if (receiver.has(key)) return null;
+		type = "array";
+	} else if (receiver instanceof ObjectValue) {
+		if (receiver.open || receiver.has(key)) return null;
+		type = "object";
+	} else type = typeof receiver;
+	const prototype = PROTOTYPES[type] as Record<string, unknown>;
+	if (LOCALE.test(key) || !(key in prototype)) return null;
+	return prototype[key];
+}
+
+/**
+ * A call, as JavaScript makes it: of a method a primitive, an array, a regular expression or a
+ * plain object inherits, or of a function of the standard library; an object's `toString` and
+ * `valueOf` give its text and itself.
+ */
 function call(
 	callee: Known,
 	receiver: Known | null,
 	key: string,
 	args: Known[],
 ): Known | Unknown {
-	if (receiver !== null && !(receiver instanceof Builtin)) {
-		// An object's own `toString` and `valueOf` leave its text not known.
-		if (
-			receiver instanceof ObjectValue &&
-			!(receiver instanceof ArrayValue) &&
-			(key === "toString" || key === "valueOf")
-		) {
-			if (receiver.text === null) return UNKNOWN;
-			return key === "toString" ? receiver.text : receiver;
-		}
-		const type =
-			receiver instanceof ArrayValue
-				? "array"
-				: receiver instanceof ObjectValue
-					? ""
-					: typeof receiver;
-		if (!METHODS[type]?.has(key)) return UNKNOWN;
-		const target = toPlain(receiver) as Record<
-			string,
-			(...a: unknown[]) => unknown
-		>;
-		return fromPlain(target[key]?.apply(target, args.map(toPlain)));
+	if (
+		receiver instanceof ObjectValue &&
+		!receiver.array &&
+		!(receiver instanceof Builtin) &&
+		!(receiver instanceof NativeValue) &&
+		!(receiver instanceof RegExpValue) &&
+		(key === "toString" || key === "valueOf")
+	) {
+		// One of its own, or one it may have, leaves its text not known.
+		if (receiver.text === null) return UNKNOWN;
+		return key === "toString" ? receiver.text : receiver;
 	}
+	const method =
+		receiver === null ||
+		receiver instanceof Builtin ||
+		receiver instanceof NativeValue
+			? callee instanceof Builtin
+				? callee.target
+				: null
+			: inherited(receiver, key);
+	if (typeof method !== "function" || EXCLUDED.has(method)) return UNKNOWN;
+	// A regular expression that is global or sticky reads and sets where it was last.
+	if (
+		receiver instanceof RegExpValue &&
+		/[gy]/.test(receiver.flags) &&
+		(key === "exec" || key === "test")
+	)
+		return UNKNOWN;
+	if (method === Object.freeze) return freeze(args[0]);
+	const natives = new Natives();
+	const self =
+		receiver instanceof Builtin || receiver instanceof NativeValue
+			? receiver.target
+			: receiver === null
+				? undefined
+				: natives.of(receiver);
+	return natives.from(
+		(method as (...a: unknown[]) => unknown).apply(
+			self,
+			args.map((a) => natives.of(a)),
+		),
+	);
+}
+
+/** `new`, of a constructor of the standard library. */
+function construct(callee: Known, args: Known[]): Known | Unknown {
 	if (!(callee instanceof Builtin) || typeof callee.target !== "function")
 		return UNKNOWN;
-	if (callee.target === Object.freeze) return freeze(args[0]);
-	return fromPlain(
-		(callee.target as (...a: unknown[]) => unknown).apply(
-			receiver?.target,
-			args.map(toPlain),
+	const natives = new Natives();
+	return natives.from(
+		Reflect.construct(
+			callee.target as new (
+				...a: unknown[]
+			) => unknown,
+			args.map((a) => natives.of(a)),
 		),
 	);
 }
@@ -590,6 +848,13 @@ function isConstType(node: unknown): boolean {
 function itemsOf(value: Known): (Known | Unknown)[] {
 	if (value instanceof ArrayValue) return value.items;
 	if (typeof value === "string") return [...value];
+	// One the standard library made iterates as JavaScript iterates it (a `Set`).
+	if (value instanceof NativeValue) {
+		const natives = new Natives();
+		return Array.from(value.target as Iterable<unknown>, (item) =>
+			natives.from(item),
+		);
+	}
 	throw new TypeError("not iterable");
 }
 
@@ -752,6 +1017,26 @@ export function evaluate(node: unknown, env: Env, readonly = false): Value {
 		}
 		case "CallExpression":
 			return callOf(node, env, readonly);
+		case "NewExpression": {
+			const nodes = node.arguments as AstNode[];
+			return lift(
+				[
+					inner(node.callee),
+					...nodes.map((a) =>
+						inner(a.type === "SpreadElement" ? a.argument : a),
+					),
+				],
+				(callee, ...values) =>
+					construct(
+						callee,
+						values.flatMap((v, i) =>
+							(nodes[i] as AstNode).type === "SpreadElement"
+								? (itemsOf(v) as Known[])
+								: [v],
+						),
+					),
+			);
+		}
 		case "ObjectExpression":
 			return objectOf(node, env, readonly);
 		case "ArrayExpression": {
@@ -785,6 +1070,7 @@ export function evaluate(node: unknown, env: Env, readonly = false): Value {
 		case "JSXFragment": {
 			const content = env.markup?.(node);
 			if (content === undefined) return UNKNOWN;
+			if (env.frontmatter) return new Markup(content, null, node);
 			return new Deferred((frame) => new Markup(content, frame));
 		}
 		default:
@@ -1108,6 +1394,19 @@ export function tagValue(tag: string, env: Env): Value {
 	);
 }
 
+/** Names bound in a scope of their own, within a parent's, whose names they may hide. */
+class ChildScope extends Map<string, () => Value> {
+	readonly parent: Scope | null;
+	constructor(parent: Scope | null) {
+		super();
+		this.parent = parent;
+	}
+
+	override get(name: string): (() => Value) | undefined {
+		return super.get(name) ?? this.parent?.get(name);
+	}
+}
+
 /** A value evaluated on first use; a use while it is being evaluated, as in a cycle, is not known. */
 function once(evaluate: () => Value): () => Value {
 	let started = false;
@@ -1127,15 +1426,20 @@ interface Exports {
 	open: boolean;
 }
 
+/** A JSON module's top-level key Vite exports by name: an identifier, but a reserved word. */
+const EXPORTED_KEY = /^[$_\p{ID_Start}](?:[$\p{ID_Continue}]|\u200c|\u200d)*$/u;
+
 /**
  * The names of a frontmatter, and of each module it imports from modules `read` reads: its
- * `const`s, classes, enums, functions and imports, each bound to its value, and its other
- * declarations to none known, as they hide the standard library's names.
+ * `const`s, classes, enums, namespaces, functions and imports, each bound to its value, and its
+ * other declarations to none known, as they hide the standard library's names. `markup` gives
+ * what markup the frontmatter writes renders.
  */
 export function frontmatterScope(
 	frontmatter: unknown,
 	read: ModuleReader,
 	constants: BuildConstants | null = null,
+	markup?: (node: AstNode) => unknown,
 ): Scope {
 	/** The exports of each module read, by id. */
 	const modules = new Map<string, Exports>();
@@ -1183,14 +1487,47 @@ export function frontmatterScope(
 		const exports: Exports = { names: new Map(), open: false };
 		// Known before it is linked, so that a cycle of imports ends.
 		modules.set(module.id, exports);
-		if (module.id.endsWith(".astro")) {
-			const component = new Component(module);
-			exports.names.set("default", () => component);
+		if (module.id.endsWith(".json")) {
+			// Vite's: the whole as `default`, and each top-level key of an object that is an
+			// identifier, but a reserved word, by its name. Each is a new object, which may change.
+			let data: unknown;
+			try {
+				data = JSON.parse(module.source);
+			} catch {
+				return exports;
+			}
+			const natives = new Natives();
+			const whole = seal(natives.from(data));
+			exports.names.set("default", () => whole);
+			if (
+				constants?.jsonNamedExports !== false &&
+				typeof data === "object" &&
+				data !== null &&
+				!Array.isArray(data)
+			)
+				for (const [key, item] of Object.entries(data))
+					if (
+						EXPORTED_KEY.test(key) &&
+						!RESERVED.has(key) &&
+						!["undefined", "NaN", "Infinity"].includes(key)
+					) {
+						const value = seal(natives.from(item));
+						exports.names.set(key, () => value);
+					}
 			return exports;
 		}
 		// The compiler parses a module as a frontmatter; one it cannot parse has no statements.
-		const { ast } = parse(`---\n${module.source}\n---\n`);
-		link((ast as AstNode).frontmatter as AstNode, module.id, exports);
+		// Of an `.astro` module, Astro exports what its frontmatter exports, and its component.
+		const astroModule = module.id.endsWith(".astro");
+		const { ast } = parse(
+			astroModule ? module.source : `---\n${module.source}\n---\n`,
+		);
+		const frontmatter = (ast as AstNode).frontmatter as AstNode | null;
+		if (frontmatter) link(frontmatter, module.id, exports);
+		if (astroModule) {
+			const component = new Component(module);
+			exports.names.set("default", () => component);
+		}
 		return exports;
 	}
 
@@ -1214,9 +1551,33 @@ export function frontmatterScope(
 		id: string | null,
 		exports: Exports,
 	): Scope {
-		const body = (frontmatter.program as AstNode).body as AstNode[];
-		const scope = new Map<string, () => Value>();
-		const env: Env = { scope, shadowed: new Set() };
+		return linkStatements(
+			(frontmatter.program as AstNode).body as AstNode[],
+			id,
+			exports,
+			null,
+		);
+	}
+
+	/**
+	 * The names statements declare and import, in a scope of their own within `parent` (a
+	 * namespace's, in its module's); their exports go into `exports`.
+	 */
+	function linkStatements(
+		body: AstNode[],
+		id: string | null,
+		exports: Exports,
+		parent: Scope | null,
+	): Scope {
+		const scope = new ChildScope(parent);
+		const env: Env = {
+			scope,
+			shadowed: new Set(),
+			// The template's markup, written in its frontmatter, renders where the template renders it.
+			...(id === null && markup !== undefined
+				? { markup, frontmatter: true }
+				: {}),
+		};
 		const from = (statement: AstNode) =>
 			read((statement.source as AstNode).value as string, id);
 		const local = (name: string) => () => scope.get(name)?.() ?? UNKNOWN;
@@ -1231,7 +1592,11 @@ export function frontmatterScope(
 		): void => {
 			switch (pattern.type) {
 				case "Identifier":
-					scope.set(pattern.name as string, value);
+					// An object bound to a name may change; one only destructured is not bound.
+					scope.set(
+						pattern.name as string,
+						once(() => lift([value()], seal)),
+					);
 					names.push(pattern.name as string);
 					return;
 				case "AssignmentPattern": {
@@ -1253,15 +1618,21 @@ export function frontmatterScope(
 					for (const property of pattern.properties as AstNode[]) {
 						if (property.type === "RestElement") {
 							// The rest of the template's props is its props but those read before it;
-							// of anything else, a new object, whose properties may change.
+							// of anything else, a new object, which may change.
 							const read = [...keys];
 							bind(
 								property.argument as AstNode,
 								once(() =>
 									lift([value(), ...read], (object, ...known) =>
-										object instanceof PropsValue
-											? object.without(known.map(keyOf))
-											: UNKNOWN,
+										object == null
+											? notKnown()
+											: object instanceof PropsValue
+												? object.without(known.map(keyOf))
+												: new ObjectValue({
+														frozen: false,
+														text: null,
+														open: true,
+													}),
 									),
 								),
 								names,
@@ -1338,20 +1709,93 @@ export function frontmatterScope(
 							declarator.id as AstNode,
 							// A `let` or `var` may change, and one `declare`d is defined elsewhere.
 							declaration.kind === "const" && !declaration.declare
-								? once(() => lift([evaluate(declarator.init, env)], seal))
+								? once(() => evaluate(declarator.init, env))
 								: () => UNKNOWN,
 							names,
 						);
 					break;
+				case "TSModuleDeclaration": {
+					// `namespace A.B {}` is `namespace A { export namespace B {} }`.
+					const id = declaration.id as AstNode;
+					if (id.type === "TSQualifiedName") {
+						const inner: AstNode = {
+							...declaration,
+							id: id.right,
+						};
+						return declare({
+							...declaration,
+							id: id.left,
+							body: {
+								type: "TSModuleBlock",
+								body: [
+									{
+										type: "ExportNamedDeclaration",
+										declaration: inner,
+										specifiers: [],
+										source: null,
+									},
+								],
+							},
+						});
+					}
+					// `declare module "m"` declares a module elsewhere, and a `declare`d namespace
+					// is defined elsewhere.
+					if (id.type !== "Identifier") break;
+					const before = scope.get(name) ?? (() => undefined);
+					scope.set(
+						name,
+						declaration.declare
+							? () => UNKNOWN
+							: once(() =>
+									namespaceDeclared(
+										(declaration.body as AstNode).body as AstNode[],
+										before(),
+									),
+								),
+					);
+					names.push(name);
+					break;
+				}
 			}
 			return names;
 		};
 
+		/**
+		 * A namespace: an object of what its statements export, which may use the names around
+		 * it. One declared again adds to it.
+		 */
+		const namespaceDeclared = (statements: AstNode[], before: Value): Value => {
+			if (before !== undefined && !(before instanceof ObjectValue))
+				return UNKNOWN;
+			const own: Exports = { names: new Map(), open: false };
+			// What the namespace declared before exports is in scope in it.
+			const around = new ChildScope(scope);
+			for (const [key, value] of before ?? []) around.set(key, () => value);
+			linkStatements(statements, id, own, around);
+			const names = [...own.names.keys()];
+			return lift(
+				names.map((name) => hole((own.names.get(name) as () => Value)())),
+				(...values) => {
+					const object = new ObjectValue({ text: "[object Object]" });
+					for (const [key, value] of before ?? []) object.set(key, value);
+					for (const [i, name] of names.entries())
+						object.set(name, unhole(values[i] as Known));
+					return object;
+				},
+			);
+		};
+
 		/** `export * from`, after the rest: a module's own exports come first. */
 		const stars: AstNode[] = [];
-		// The template, not a module it imports, has `Astro`, unless it declares its own.
-		if (id === null) scope.set("Astro", () => astro);
-		scope.set("import.meta", () => meta);
+		if (parent === null) {
+			// The template, not a module it imports, has `Astro` and `Fragment`, unless it
+			// declares its own.
+			if (id === null) {
+				scope.set("Astro", () => astro);
+				scope.set("Fragment", () => FRAGMENT);
+			}
+			scope.set("import.meta", () => meta);
+		}
 
 		for (const statement of body) {
 			if (statement.importKind === "type" || statement.exportKind === "type")

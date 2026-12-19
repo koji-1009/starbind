@@ -118,13 +118,24 @@ function viteConfig(
 	} as never;
 }
 
-/** The integration set up as Astro sets it up: the plugin, and the types file it injects. */
+/**
+ * The integration set up as Astro sets it up: the plugin, and the types file it injects.
+ * `updated` is the config as other integrations' setup left it, which astro:config:done passes.
+ */
 async function setup(
 	command: "dev" | "build" = "build",
 	{
 		site,
 		vite: userVite,
-	}: { site?: string; vite?: Record<string, unknown> } = {},
+		updated = { site, vite: userVite },
+	}: {
+		site?: string;
+		vite?: Record<string, unknown>;
+		updated?: {
+			site?: string | undefined;
+			vite?: Record<string, unknown> | undefined;
+		};
+	} = {},
 ) {
 	const logger = fakeLogger();
 	const integration = starbind();
@@ -158,6 +169,11 @@ async function setup(
 	const filenames: string[] = [];
 	const done = () =>
 		hook(integration.hooks["astro:config:done"])({
+			config: {
+				root: pathToFileURL(`${root}/`),
+				srcDir: pathToFileURL(`${srcDir}/`),
+				...updated,
+			},
 			injectTypes: ({
 				filename,
 				content,
@@ -454,6 +470,51 @@ import { UNWRITTEN } from "optimized:dep";
 			await without.start();
 			expect(await kinds(without.types)).toEqual([["proc", "eager required"]]);
 		});
+
+		test("the config is read as every integration's setup left it, at astro:config:done", async () => {
+			await writeFile(path.join(root, ".env"), "SECRET=s\nMINE_X=m\n");
+			await writeFile(
+				path.join(srcDir, "Env.astro"),
+				`<p id={Astro.site.hostname}></p><p id={import.meta.env.MINE_X}></p><p id={import.meta.env.SECRET}></p>`,
+			);
+			const { start, types } = await setup("build", {
+				site: "https://set.example/",
+				updated: {
+					site: "https://updated.example/",
+					vite: { envPrefix: "SECRET" },
+				},
+			});
+			await start();
+			expect(await kinds(types)).toEqual([
+				["updatedExample", "eager required"],
+				// Not of the prefix any more: Astro gives it the server.
+				["m", "eager required"],
+			]);
+		});
+	});
+
+	test("a JSON module's top-level keys are named exports, unless Vite's `json.namedExports` is false", async () => {
+		await writeFile(
+			path.join(srcDir, "ids.json"),
+			`{ "card": "card", "a-b": "dashed" }`,
+		);
+		await writeFile(
+			path.join(srcDir, "Env.astro"),
+			`---\nimport { card } from "./ids.json";\nimport ids from "./ids.json";\n---\n<p id={card}></p><p id={ids["a-b"]}></p>`,
+		);
+		const named = await setup();
+		await named.start();
+		// The whole is an object every module that imports it may change.
+		expect(await kinds(named.types)).toEqual([
+			["card", "eager required"],
+			["idsAB", "found on each call"],
+		]);
+		const off = await setup();
+		await off.start({ config: { json: { namedExports: false } } });
+		expect(await kinds(off.types)).toEqual([
+			["card", "found on each call"],
+			["idsAB", "found on each call"],
+		]);
 	});
 });
 
@@ -844,12 +905,19 @@ export function bind(root) {
 
 describe("pages", () => {
 	/** Astro's routes: the project's pages, an endpoint, a page since removed, an injected page. */
+	const route = (type: string, entrypoint: string, pattern: string) => ({
+		type,
+		entrypoint,
+		pattern,
+		params: [],
+		isPrerendered: true,
+	});
 	const ROUTES = [
-		{ type: "page", entrypoint: "src/pages/index.astro" },
-		{ type: "endpoint", entrypoint: "src/pages/api.ts" },
-		{ type: "redirect", entrypoint: "src/pages/old.astro" },
-		{ type: "page", entrypoint: "src/pages/removed.astro" },
-		{ type: "page", entrypoint: "node_modules/pkg/Injected.astro" },
+		route("page", "src/pages/index.astro", "/"),
+		route("endpoint", "src/pages/api.ts", "/api"),
+		route("redirect", "src/pages/old.astro", "/old"),
+		route("page", "src/pages/removed.astro", "/removed"),
+		route("page", "node_modules/pkg/Injected.astro", "/injected"),
 	];
 
 	const INDEX = `src/pages/index.astro`;
@@ -945,9 +1013,10 @@ import Missing from "../components/ui/missing.ts"; import Tree from "../componen
 	const routesResolved = (
 		integration: ReturnType<typeof starbind>,
 		logger: unknown,
+		routes: unknown[] = ROUTES,
 	) =>
 		hook(integration.hooks["astro:routes:resolved"])({
-			routes: ROUTES,
+			routes,
 			logger,
 		} as never);
 
@@ -1014,15 +1083,43 @@ import Missing from "../components/ui/missing.ts"; import Tree from "../componen
 	});
 
 	/** The dev server started on the routes, and the messages it logs. */
-	async function startDev() {
+	async function startDev(routes: unknown[] = ROUTES) {
 		const { integration, plugin, done, logger } = await setup("dev");
 		await done();
 		configureServer(plugin);
-		await routesResolved(integration, logger);
+		await routesResolved(integration, logger, routes);
 		const messages = () => logger.error.mock.calls.map(([message]) => message);
-		return { plugin, logger, messages };
+		return { integration, plugin, logger, messages };
 	}
 
+	test("what a page's route decides of `Astro` is a build-time constant in the page and the components it renders: its pattern, whether it is prerendered, and, with no parameter, its params; a template two routes render is rendered for either", async () => {
+		await writeFile(
+			path.join(srcDir, "components/Route.astro"),
+			`<p id={\`r\${Astro.routePattern}\`}></p>{Astro.isPrerendered && <i id="pre"></i>}{Astro.params.slug ?? <b id="no-slug"></b>}`,
+		);
+		const page = `---\nimport Route from "../components/Route.astro";\n---\n<Route />\n<p id="r/"></p><p id="r/[slug]"></p><p id="pre"></p><p id="no-slug"></p>`;
+		await writeFile(path.join(srcDir, "pages/index.astro"), page);
+		await writeFile(path.join(srcDir, "pages/[slug].astro"), page);
+		await writeFile(path.join(srcDir, "pages/shared.astro"), page);
+		const { messages } = await startDev([
+			route("page", "src/pages/index.astro", "/"),
+			{
+				...route("page", "src/pages/[slug].astro", "/[slug]"),
+				params: ["slug"],
+				isPrerendered: false,
+			},
+			route("page", "src/pages/shared.astro", "/a"),
+			route("page", "src/pages/shared.astro", "/b"),
+		]);
+		const twice = (file: string, id: string, tag: string) =>
+			`src/pages/${file}.astro:5: id "${id}" renders twice on this page: <${tag}> at src/components/Route.astro:1 through <Route> on line 4, and <p> on line 5.`;
+		expect(messages()).toEqual([
+			twice("index", "r/", "p"),
+			twice("index", "pre", "i"),
+			twice("index", "no-slug", "b"),
+			twice("[slug]", "r/[slug]", "p"),
+		]);
+	});
 	test("an edited page outside srcDir is checked again", async () => {
 		const { plugin, logger, messages } = await startDev();
 		logger.error.mockClear();
