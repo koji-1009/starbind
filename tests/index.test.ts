@@ -364,7 +364,10 @@ export function bind(root) {
 	};
 }
 `);
-		expect(watched).toEqual([path.join(srcDir, "components/Card.astro")]);
+		// As Vite writes a file, which it resolves a watched file as.
+		expect(watched).toEqual([
+			vitePath(path.join(srcDir, "components/Card.astro")),
+		]);
 	});
 
 	test("watches the modules a component imports, so that an edit to one reloads the module: Vite resolves a watched file as an import, so only files that exist", async () => {
@@ -378,8 +381,8 @@ export function bind(root) {
 		const { code, watched } = await load(plugin, "starbind:Uses");
 		expect(code).toContain('"plan": _e0');
 		expect(watched).toEqual([
-			path.join(srcDir, "Uses.astro"),
-			path.join(srcDir, "ids.ts"),
+			vitePath(path.join(srcDir, "Uses.astro")),
+			vitePath(path.join(srcDir, "ids.ts")),
 		]);
 	});
 
@@ -577,7 +580,7 @@ export function bind(root) {
 
 			// Loaded again, the module watches the file, which Vite then reloads it for.
 			const { watched } = await load(plugin, "starbind:Uses");
-			expect(watched).toContain(later);
+			expect(watched).toContain(vitePath(later));
 			expect(
 				await hotUpdate(plugin, later, 3, ["\0starbind:Uses"]),
 			).toBeUndefined();
