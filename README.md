@@ -185,7 +185,7 @@ Only the generated modules: each is its `bind`, which imports nothing. Reading t
 ## Requirements
 
 - Astro 7 (`peerDependencies: { "astro": "^7.0.0" }`).
-- The Node version Astro 7 requires. ES modules only.
+- Node 24 or later (`engines: { "node": ">=24" }`). ES modules only.
 
 ## License
 
