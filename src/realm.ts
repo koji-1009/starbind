@@ -302,7 +302,10 @@ function declaredNames(statement: Node): string[] {
 	return id ? [id.name as string] : [];
 }
 
-/** A value written `as const`, in `( )`, or before `satisfies` or `!`, which leave it so. */
+/**
+ * A value written `as const` or `<const>`, in `( )`, or before `satisfies` or `!`, which leave
+ * it so.
+ */
 function isAsConst(node: unknown): boolean {
 	let n = node as Node | null | undefined;
 	while (
@@ -313,7 +316,7 @@ function isAsConst(node: unknown): boolean {
 		n = n.expression as Node;
 	const type = n?.typeAnnotation as Node | undefined;
 	return (
-		n?.type === "TSAsExpression" &&
+		(n?.type === "TSAsExpression" || n?.type === "TSTypeAssertion") &&
 		type?.type === "TSTypeReference" &&
 		(type.typeName as Node).name === "const"
 	);

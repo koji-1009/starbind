@@ -902,6 +902,28 @@ import O from "./o.ts";
 			]);
 		});
 
+		test("in a module, an object or array written `<const>`, which TypeScript reads as `as const`, is known as written", async () => {
+			const parsed = await parse(
+				`---
+import D, { O, L } from "./angle.ts";
+---
+<p id={O.id}></p>
+<p id={L[0]}></p>
+<p id={D.id}></p>`,
+				{
+					"angle.ts": `export const O = <const>{ id: "angle-object" };
+export const L = <const>["angle-array"];
+export default <const>{ id: "angle-default" };
+`,
+				},
+			);
+			expect(ids(parsed)).toEqual([
+				["angleObject", "angle-object"],
+				["angleArray", "angle-array"],
+				["angleDefault", "angle-default"],
+			]);
+		});
+
 		test("a module a Vite plugin gives by an id with no extension is run by Vite: what it exports is a value, what it imports is the module's, and one not readonly not known", async () => {
 			const modules: Record<string, string> = {
 				"\0virtual:ids": `import { B } from "virtual:base"; export const V = "virtual"; export const W = B; export const O = { id: "o" };`,
