@@ -16,6 +16,7 @@ import { type AstroConfig, type AstroInlineConfig, dev } from "astro";
 import { normalizePath, type ViteDevServer } from "vite";
 import {
 	type BindingDiagnostic,
+	NOTHING_BOUND,
 	type ParsedAstroBindings,
 	pageDiagnostics,
 	parseAstroBindings,
@@ -134,7 +135,7 @@ export async function project(
 	): Promise<ParsedAstroBindings> => {
 		const rendered = await templates.render(file, false, null);
 		return rendered.html === null
-			? { bindings: [], diagnostics: [], counted: [] }
+			? NOTHING_BOUND
 			: parseAstroBindings(rendered);
 	};
 	return {

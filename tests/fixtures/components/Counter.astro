@@ -1,0 +1,9 @@
+---
+const { id, open = false, items = [] } = Astro.props;
+---
+<div class="counter">
+	{open && <h2 id={`title-${id}`}>title</h2>}
+	<output id={`value-${id}`}>0</output>
+	<button type="button" id={`increment-${id}`}>+</button>
+	<ul>{items.map((item) => <li id={`row-${id}-${item}`}>{item}</li>)}</ul>
+</div>

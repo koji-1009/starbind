@@ -15,8 +15,16 @@ const here = path.dirname(fileURLToPath(import.meta.url));
 
 const astro = await project();
 afterAll(() => astro.close());
-const bindingsOf = async (source: string) =>
-	(await astro.parse(source)).bindings;
+/** The declaration of `starbind:<moduleKey>` for a template at `src/<moduleKey>.astro`. */
+const declarationOf = async (moduleKey: string, source: string) => {
+	const { bindings, copies } = await astro.parse(source);
+	return generateTypeDeclarationBlock(
+		moduleKey,
+		`src/${moduleKey}.astro`,
+		bindings,
+		copies,
+	);
+};
 const fixture = (name: string) =>
 	readFile(path.join(here, `fixtures/components/${name}.astro`), "utf8");
 
@@ -44,35 +52,23 @@ describe("the generated declaration", () => {
 	test("types a controller and rejects what the template does not say", async () => {
 		await writeFile(
 			path.join(dir, "types.d.ts"),
-			generateTypeDeclarationBlock(
-				"components/OrderForm",
-				"src/components/OrderForm.astro",
-				await bindingsOf(await fixture("OrderForm")),
-			) +
-				"\n" +
-				generateTypeDeclarationBlock(
-					"components/Tags",
-					"src/components/Tags.astro",
-					await bindingsOf(TAGS),
-				) +
-				"\n" +
-				generateTypeDeclarationBlock(
+			[
+				await declarationOf("components/OrderForm", await fixture("OrderForm")),
+				await declarationOf("components/Tags", TAGS),
+				await declarationOf(
 					"pages/[slug]",
-					"src/pages/[slug].astro",
-					await bindingsOf(`<article><h1 id="title"></h1></article>`),
-				) +
-				"\n" +
-				generateTypeDeclarationBlock(
-					"components/Rows",
-					"src/components/Rows.astro",
-					await bindingsOf(await fixture("Rows")),
+					`<article><h1 id="title"></h1></article>`,
 				),
+				await declarationOf("components/Rows", await fixture("Rows")),
+				await declarationOf("components/Counter", await fixture("Counter")),
+			].join("\n"),
 		);
 		await writeFile(
 			path.join(dir, "tags.ts"),
 			`import type { Refs } from "starbind:components/Tags";
 import type { Refs as SlugRefs } from "starbind:pages/[slug]";
-import type { Refs as RowRefs } from "starbind:components/Rows";
+import type { Refs as RowRefs, bindAll as bindAllRows } from "starbind:components/Rows";
+import type { CopyRefs as CounterCopy } from "starbind:components/Counter";
 
 declare global {
 	interface MyEl extends HTMLElement {
@@ -102,12 +98,21 @@ export const checks: true[] = [
 	true satisfies Is<Parameters<RowRefs["row"]>, [itemId: string | number]>,
 	true satisfies Is<ReturnType<RowRefs["row"]>, HTMLLIElement | HTMLParagraphElement | null>,
 	true satisfies Is<ReturnType<RowRefs["slug"]>, HTMLParagraphElement | HTMLLIElement | null>,
+	// In a copy, an id made of its values is an element; one with other values a function of those.
+	true satisfies Is<CounterCopy["value"], HTMLOutputElement>,
+	true satisfies Is<CounterCopy["title"], HTMLHeadingElement | null>,
+	true satisfies Is<Parameters<CounterCopy["row"]>, [item: string | number]>,
+	true satisfies Is<ReturnType<CounterCopy["row"]>, HTMLLIElement | null>,
+	// With no required element, no copy is found.
+	true satisfies Is<ReturnType<typeof bindAllRows>, []>,
 ];
 `,
 		);
 		await writeFile(
 			path.join(dir, "use.ts"),
 			`import { bind, type Refs } from "starbind:components/OrderForm";
+import { bindAll } from "starbind:components/Counter";
+import { bindAll as bindAllRows } from "starbind:components/Rows";
 
 export class Controller {
 	constructor(readonly ui: Refs) {
@@ -135,6 +140,21 @@ export class Controller {
 }
 
 new Controller(bind(document));
+
+for (const ui of bindAll(document)) {
+	ui.increment.addEventListener("click", () => {
+		ui.value.value = String(Number(ui.value.value) + 1);
+	});
+	ui.row("x")?.remove();
+	// @ts-expect-error A conditional element may be absent.
+	ui.title.hidden = true;
+	// @ts-expect-error The copy gives its own values: the function is passed the item's only.
+	ui.row("a", "x");
+}
+
+for (const ui of bindAllRows(document))
+	// @ts-expect-error With no required element, no copy is found.
+	ui.row(1);
 `,
 		);
 		await writeFile(

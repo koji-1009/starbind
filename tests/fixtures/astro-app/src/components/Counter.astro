@@ -1,0 +1,24 @@
+---
+interface Props {
+	id: string;
+	label: string;
+}
+const { id, label } = Astro.props;
+---
+
+<div class="counter">
+	<output id={`${id}-value`}>not bound</output>
+	<button type="button" id={`${id}-increment`}>{label}</button>
+</div>
+
+<script>
+	import { bindAll } from "starbind:components/Counter";
+
+	// Rendered more than once: each copy, found by its ids, made of its props.
+	for (const ui of bindAll(document)) {
+		ui.value.value = "0"; // HTMLOutputElement
+		ui.increment.addEventListener("click", () => {
+			ui.value.value = String(Number(ui.value.value) + 1);
+		});
+	}
+</script>

@@ -94,6 +94,12 @@ async function boundPage(url: string) {
 		await expect
 			.poll(() => page.locator("#photo-b").getAttribute("title"))
 			.toBe("found");
+		// Each copy of a component rendered twice, bound on its own.
+		await text("counter-a-value").toBe("0");
+		await text("counter-b-value").toBe("0");
+		await page.click("#counter-b-increment");
+		await text("counter-b-value").toBe("1");
+		await text("counter-a-value").toBe("0");
 		return { errors, loads };
 	} finally {
 		await browser.close();

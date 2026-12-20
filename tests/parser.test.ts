@@ -64,6 +64,7 @@ const { show, items } = Astro.props;
 				tagNames: ["div"],
 				domTypes: [dom("div")],
 				isNullable: true,
+				copy: { values: [], isNullable: true },
 			},
 			{
 				propName: "planType",
@@ -72,6 +73,7 @@ const { show, items } = Astro.props;
 				tagNames: ["select"],
 				domTypes: [dom("select")],
 				isNullable: false,
+				copy: { values: [], isNullable: false },
 			},
 			{
 				propName: "photoCards",
@@ -80,6 +82,7 @@ const { show, items } = Astro.props;
 				tagNames: ["ul"],
 				domTypes: [dom("ul")],
 				isNullable: false,
+				copy: { values: [], isNullable: false },
 			},
 			// After the value of `items.map(…)`, not known, which may be HTML that leaves markup
 			// unfinished: the browser may make an element in HTML, SVG or MathML, or none.
@@ -90,6 +93,7 @@ const { show, items } = Astro.props;
 				tagNames: ["my-el"],
 				domTypes: [dom("my-el"), dom("my-el", "svg"), dom("my-el", "mathml")],
 				isNullable: true,
+				copy: { values: [], isNullable: true },
 			},
 			{
 				propName: "literalInBraces",
@@ -98,6 +102,7 @@ const { show, items } = Astro.props;
 				tagNames: ["input"],
 				domTypes: [dom("input"), dom("input", "svg"), dom("input", "mathml")],
 				isNullable: true,
+				copy: { values: [], isNullable: true },
 			},
 		]);
 	});
@@ -287,6 +292,148 @@ const IDS = { a: "a" } as const;
 			);
 			expect(ids(parsed)).toEqual([["row", "row-{a}"]]);
 			expect(parsed.bindings[0]?.tagNames).toEqual(["li", "tr"]);
+		});
+	});
+
+	describe("copies", () => {
+		/** What each binding is in a copy: the copy's value each of its values is, and whether it may be absent. */
+		const inCopy = (parsed: ParsedAstroBindings) =>
+			parsed.bindings.map((b) => [b.propName, b.copy]);
+
+		test("a copy is found by the first required element with values in its id, and the other required elements with its values or none: an id made of them is an element of the copy", async () => {
+			const parsed = await parse(`---
+const { id, label, items } = Astro.props;
+---
+<div class="counter">
+	{label && <h2 id={\`\${id}-title\`}></h2>}
+	<output id={\`\${id}-value\`}>0</output>
+	<p id="static"></p>
+	<button type="button" id={\`\${id}-increment\`}>{label}</button>
+	<ul id={\`\${id}-rows\`}>{items.map((item) => <li id={\`\${id}-row-\${item.id}\`}></li>)}</ul>
+</div>`);
+			expect(parsed.diagnostics).toEqual([]);
+			expect(parsed.copies).toEqual({
+				anchor: { parts: ["", "-value"], values: [0], tagNames: ["output"] },
+				checks: [
+					{ parts: ["static"], values: [], tagNames: ["p"] },
+					{ parts: ["", "-increment"], values: [0], tagNames: ["button"] },
+				],
+			});
+			expect(inCopy(parsed)).toEqual([
+				["title", { values: [0], isNullable: true }],
+				["value", { values: [0], isNullable: false }],
+				["static", { values: [], isNullable: false }],
+				["increment", { values: [0], isNullable: false }],
+				// After `{label}`, HTML the build does not decide.
+				["rows", { values: [0], isNullable: true }],
+				// `item.id` is a value of each item, not of the copy.
+				["row", { values: [0, null], isNullable: true }],
+			]);
+		});
+
+		test("a value is the copy's in another id where it is the same expression: a name the frontmatter declares with `const` or imports, or `Astro`, and properties of it", async () => {
+			const parsed = await parse(
+				`---
+import { config } from "./config";
+export const STAMP = Math.random();
+const { id } = Astro.props;
+const props = Astro.props;
+let mutable = Astro.props.m;
+---
+<p id={\`p-\${id}-\${Astro.props.key}-\${props?.other}-\${props["k"]}-\${config.id}-\${STAMP}-\${mutable}-\${make()}\`}></p>
+<a id={\`a-\${(id as string)}\`}></a>
+<b id={\`b-\${Astro.props.key}\`}></b>
+<s id={\`s-\${props?.other}\`}></s>
+<i id={\`i-\${props["k"]}\`}></i>
+<q id={\`q-\${config.id}\`}></q>
+<del id={\`del-\${STAMP}\`}></del>
+<u id={\`u-\${mutable}\`}></u>
+<em id={\`em-\${make()}\`}></em>
+<dfn id={\`dfn-\${props[key]}\`}></dfn>
+{items.map((id) => <li id={\`li-\${id}\`}></li>)}`,
+				{ "config.ts": `export const config = { id: "x" };` },
+			);
+			expect(parsed.diagnostics).toEqual([]);
+			expect(parsed.copies).toEqual({
+				anchor: {
+					parts: ["p-", "-", "-", "-", "-", "-", "-", "-", ""],
+					values: [0, 1, 2, 3, 4, 5, 6, 7],
+					tagNames: ["p"],
+				},
+				checks: [
+					{ parts: ["a-", ""], values: [0], tagNames: ["a"] },
+					{ parts: ["b-", ""], values: [1], tagNames: ["b"] },
+					{ parts: ["s-", ""], values: [2], tagNames: ["s"] },
+					{ parts: ["i-", ""], values: [3], tagNames: ["i"] },
+					{ parts: ["q-", ""], values: [4], tagNames: ["q"] },
+					{ parts: ["del-", ""], values: [5], tagNames: ["del"] },
+				],
+			});
+			expect(inCopy(parsed)).toEqual([
+				// The first element's own values are the copy's, whatever they are.
+				["p", { values: [0, 1, 2, 3, 4, 5, 6, 7], isNullable: false }],
+				["a", { values: [0], isNullable: false }],
+				["b", { values: [1], isNullable: false }],
+				["s", { values: [2], isNullable: false }],
+				["i", { values: [3], isNullable: false }],
+				["q", { values: [4], isNullable: false }],
+				["del", { values: [5], isNullable: false }],
+				// A `let` may change, a call may return another value, a computed key is read at run
+				// time, and a name a function around it declares is another.
+				["u", { values: [null], isNullable: true }],
+				["em", { values: [null], isNullable: true }],
+				["dfn", { values: [null], isNullable: true }],
+				["li", { values: [null], isNullable: true }],
+			]);
+		});
+
+		test("an id each branch of a ternary renders with the same values is found by the tags of each; one each renders with other values is not; a value twice in one id is one", async () => {
+			const parsed = await parse(`---
+const { id, a, b } = Astro.props;
+const Tag = "section";
+---
+{x ? <input id={\`\${id}-field\`} /> : <textarea id={\`\${id}-field\`}></textarea>}
+{x ? <i id={\`r-\${a}\`} /> : <b id={\`r-\${b}\`} />}
+<p id={\`\${id}-\${id}\`}></p>
+<Tag id={\`\${id}-tag\`} />`);
+			expect(parsed.diagnostics).toEqual([]);
+			expect(parsed.copies).toEqual({
+				anchor: {
+					parts: ["", "-field"],
+					values: [0],
+					tagNames: ["input", "textarea"],
+				},
+				checks: [
+					{ parts: ["", "-", ""], values: [0, 0], tagNames: ["p"] },
+					{ parts: ["", "-tag"], values: [0], tagNames: ["section"] },
+				],
+			});
+			expect(inCopy(parsed)).toEqual([
+				["field", { values: [0], isNullable: false }],
+				["r", { values: [null], isNullable: true }],
+				["idId2", { values: [0, 0], isNullable: false }],
+				["tag", { values: [0], isNullable: false }],
+			]);
+		});
+
+		test("with no required element with values, a copy is found by those without; with none, no copy is found", async () => {
+			expect(
+				(
+					await parse(
+						`<select id="plan-type"></select>{a ? <p id="note" /> : <span id="note" />}{a && <i id={\`\${a}-maybe\`} />}`,
+					)
+				).copies,
+			).toEqual({
+				anchor: null,
+				checks: [
+					{ parts: ["plan-type"], values: [], tagNames: ["select"] },
+					{ parts: ["note"], values: [], tagNames: ["p", "span"] },
+				],
+			});
+			expect(
+				(await parse(`{a && <p id="a" />}{b ? <i id={\`\${b}-x\`} /> : null}`))
+					.copies,
+			).toEqual({ anchor: null, checks: [] });
 		});
 	});
 
@@ -1019,7 +1166,12 @@ const R = Astro.extra;
 			])
 				expect(
 					await parse(`---\n${frontmatter}\n---\n<p id="ok"></p>`),
-				).toEqual({ bindings: [], diagnostics: [], counted: [] });
+				).toEqual({
+					bindings: [],
+					diagnostics: [],
+					counted: [],
+					copies: { anchor: null, checks: [] },
+				});
 		});
 
 		describe("imported from modules", () => {
@@ -1249,7 +1401,12 @@ export namespace Ids { export const again = card; }
 							`---\nimport { ${name} } from "${from}";\n---\n<p id="a"></p><p id={${name}}></p>`,
 							modules,
 						),
-					).toEqual({ bindings: [], diagnostics: [], counted: [] });
+					).toEqual({
+						bindings: [],
+						diagnostics: [],
+						counted: [],
+						copies: { anchor: null, checks: [] },
+					});
 			});
 
 			test("a module's default export may be a named class or function; a namespace imported twice is one object; an export of a name not declared is not known", async () => {
@@ -1664,6 +1821,7 @@ const { show, kind } = Astro.props;
 				bindings: [],
 				diagnostics: [],
 				counted: [],
+				copies: { anchor: null, checks: [] },
 			});
 		// Maybe: by a test not known, or with a value a `catch` may catch.
 		for (const frontmatter of [
@@ -1839,6 +1997,7 @@ const { items } = Astro.props;
 			bindings: [],
 			diagnostics: [],
 			counted: [],
+			copies: { anchor: null, checks: [] },
 		});
 	});
 

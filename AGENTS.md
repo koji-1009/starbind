@@ -6,7 +6,7 @@ How to change starbind without breaking `README.md`, which is the user-facing co
 
 starbind makes two things from each `.astro` file under `srcDir`, and only these:
 
-- the Vite virtual module `starbind:<path>`: `bind`, which imports nothing;
+- the Vite virtual module `starbind:<path>`: `bind` and `bindAll`, which import nothing;
 - its declaration, written to `.astro/integrations/starbind/bindings.d.ts`, which the injected `.astro/integrations/starbind/types.d.ts` references.
 
 What they are for is README's "The template is the binding": a component's client script reaches the elements its own template gives an `id` through typed references, without selectors: View Binding for Astro. A change serves that or is not made. Do not add what README lists under "Not supported"; point to it when asked.

@@ -1,4 +1,5 @@
 ---
+import Counter from "../components/Counter.astro";
 import DynamicOrderForm from "../components/DynamicOrderForm.astro";
 import ServerClock from "../components/ServerClock.astro";
 import Layout from "../layouts/Layout.astro";
@@ -7,4 +8,6 @@ import Layout from "../layouts/Layout.astro";
 <Layout title="starbind fixture">
 	<DynamicOrderForm showPromo photos={["a", "b"]} />
 	<ServerClock />
+	<Counter id="counter-a" label="A" />
+	<Counter id="counter-b" label="B" />
 </Layout>

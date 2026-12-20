@@ -38,8 +38,10 @@ function fixtures() {
 		async load(id) {
 			if (!id.startsWith(prefix)) return null;
 			const key = id.slice(prefix.length);
-			const { bindings } = await inTurn(key, (p, source) => p.parse(source));
-			return generateRuntimeModule(key, bindings);
+			const { bindings, copies } = await inTurn(key, (p, source) =>
+				p.parse(source),
+			);
+			return generateRuntimeModule(key, bindings, copies);
 		},
 		async buildEnd() {
 			await (await astro)?.close();

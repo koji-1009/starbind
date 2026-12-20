@@ -1,0 +1,7 @@
+---
+const { id, code } = Astro.props;
+---
+<div class="copy-block">
+	<pre id={id}>{code}</pre>
+	<button type="button" commandfor={id} command="--copy">Copy</button>
+</div>

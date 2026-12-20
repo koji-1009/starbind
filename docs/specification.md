@@ -1,6 +1,6 @@
 # Template specification
 
-Exact rules for how starbind reads a `.astro` template and types its `Refs`. For an overview and usage, see [README.md](../README.md).
+Exact rules for how starbind reads a `.astro` template and types its `Refs` and `CopyRefs`. For an overview and usage, see [README.md](../README.md).
 
 Terms used throughout:
 
@@ -138,6 +138,37 @@ Each tag is typed by your project's `lib.dom`, in the namespace the browser pars
 - Ids set at run time whose text and values fall in the same places (`row-${a}` and `row-${b}`) are one id: one function, named for the values of the first.
 - A function is typed by every element whose id its values may make, since `bind` finds the first: `row-${id}` also by the element of `id="row-head"`, and `${slug}` by every element of the template. An id that is a build-time constant is typed by its own elements only.
 - Otherwise an `id` is one reference however many times it renders (in elements that may be absent, or inside `.map`): it is typed by all its elements, and `bind` finds the first. To reach elements that render many times, give the element that holds them an `id` and reach them through it (`ui.photoCards.children`), or give each its own id from its item, set at run time (``id={`photo-${photo.id}`}`` → `ui.photo(photoId)`).
+
+## Copies
+
+`bindAll(root)` binds each copy of the component in `root`, `root` included: the elements one render of its template makes.
+
+### The copy's values
+
+A value not known in an id ([Ids set at run time](#ids-set-at-run-time)) is the same in every id of one render when its expression is a name and properties of it:
+
+- the name is one the frontmatter declares with `const`, exported or not, or imports, or `Astro`, and no function or class around the id declares it;
+- each property is read by its name or by a literal: `id`, `Astro.props.id`, `props?.id`, `props["id"]`, `(id as string)`.
+
+Two ids have the same value where they write the same such expression, as written (`props.id` and `props["id"]` are two). Any other value is its own: a `let`, a call, a computed key, and a name a function around the id declares, such as a `.map` item.
+
+### How a copy is found
+
+A required element ([Required and nullable references](#required-and-nullable-references)) renders once in each copy, as the template writes it. Of the ids of the required elements, by their text and values:
+
+- The **first** that has values finds the copies. Each element of `root`, `root` included, in the order of the document, that has one of the tags it is rendered with and an id its text and values may make is a copy, the values that make the id the copy's.
+- Each **other** made of the first one's values, or of none, is a check: an element is a copy only if `root` has an element with the id the copy's values make, of one of the tags it is rendered with.
+- An id may be made of the values in more than one way (`${a}-${b}` of `x-y-z`, a value used twice in it the same each time): the first way that passes every check gives the copy's values, earlier values shortest first. An element that passes in no way is no copy.
+- With no first, one copy is in `root` if every check passes, else none. With no check either, `bindAll` finds none, and is typed `[]`.
+
+Elements of another template whose tags and ids pass are taken for a copy as well.
+
+### References of a copy
+
+`CopyRefs` has a reference for each one of `Refs`, typed by the same elements:
+
+- An id made of the copy's values, or of none, is an element: required (looked up when the copy is found) where an element of it with those values is required, else nullable (a live getter).
+- An id with other values is a function of those, the copy's given: ``id={`${id}-row-${item.id}`}`` → `ui.row(itemId)`.
 
 ## Ids rendered twice
 

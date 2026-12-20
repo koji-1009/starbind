@@ -23,6 +23,7 @@ import {
 	type Instance,
 	MARK,
 	PARAM,
+	type Piece,
 	type Rendered,
 	type RenderedId,
 	type Renderer,
@@ -43,6 +44,31 @@ export interface ElementBinding {
 	tagNames: string[];
 	domTypes: string[];
 	isNullable: boolean;
+	/**
+	 * What it is in a copy `bindAll` finds: the number of the copy's value each of its values is,
+	 * null for one its function is passed; and whether, made of the copy's values only, it may be
+	 * absent.
+	 */
+	copy: { values: (number | null)[]; isNullable: boolean };
+}
+
+/** An id of required elements: its text around its values, by the numbers of the copy's. */
+export interface CopyId {
+	parts: string[];
+	values: number[];
+	tagNames: string[];
+}
+
+/**
+ * How `bindAll` finds each copy of a component: by each element with a tag of `anchor` and an id
+ * its parts and values may make, the copy's values, with which every one of `checks` is there.
+ * With no anchor, by `checks` alone; with neither, not at all.
+ */
+export interface Copies {
+	/** The first id with values of required elements. */
+	anchor: CopyId | null;
+	/** The other ids of required elements, made of the anchor's values or of none. */
+	checks: CopyId[];
 }
 
 export interface BindingDiagnostic {
@@ -56,7 +82,16 @@ export interface ParsedAstroBindings {
 	diagnostics: BindingDiagnostic[];
 	/** Where in the template the elements it renders for certain start, which a page counts once. */
 	counted: number[];
+	copies: Copies;
 }
+
+/** What a template binds when Astro cannot render it, which Astro reports: nothing. */
+export const NOTHING_BOUND: ParsedAstroBindings = {
+	bindings: [],
+	diagnostics: [],
+	counted: [],
+	copies: { anchor: null, checks: [] },
+};
 
 /**
  * Where the browser's parser is at a point of the template: the elements open, the element
@@ -167,7 +202,9 @@ interface Walking {
 interface Occurrence {
 	parts: string[];
 	params: string[];
-	/** What makes two ids the same: their text, and where values go in it. */
+	/** What makes each of its values the same as another (`Piece`). */
+	values: string[];
+	/** What makes two ids the same in every render: their text, and the values in it. */
 	key: string;
 	/** The id's text in the template, which a diagnostic quotes. */
 	text: string;
@@ -359,14 +396,17 @@ function read(rendered: Rendered) {
 		// The id's text, and the numbers of the values not known in it, one after another.
 		const split = asRead(value?.value ?? written).split(PARAM);
 		const parts = split.filter((_, i) => i % 2 === 0);
+		const params = split.filter((_, i) => i % 2 === 1);
+		const values = params.map((p) => (renderer.pieces[Number(p)] as Piece).key);
 		const expression =
 			value?.hole === null || value === null
 				? null
 				: (renderer.holes[value.hole] as Hole).expression;
 		return {
 			parts,
-			params: split.filter((_, i) => i % 2 === 1),
-			key: JSON.stringify(parts),
+			params,
+			values,
+			key: JSON.stringify([parts, values]),
 			text:
 				expression === null
 					? `"${value?.value ?? written}"`
@@ -669,7 +709,7 @@ export function parseAstroBindings(rendered: Rendered): ParsedAstroBindings {
 			// Each value is named for its expression's words, else `value`; each once.
 			const names: string[] = [];
 			for (const p of o.params) {
-				const source = renderer.pieces[Number(p)] as Node;
+				const source = (renderer.pieces[Number(p)] as Piece).node;
 				let name = toCamelCaseIdentifier(words(source).join("-")) || "value";
 				if (!isBindable(name, renderer)) name += "Value";
 				let unique = name;
@@ -695,6 +735,8 @@ export function parseAstroBindings(rendered: Rendered): ParsedAstroBindings {
 		string,
 		{ binding: ElementBinding; first: Occurrence }
 	>();
+	/** The occurrences bound, in the order of the template. */
+	const bound: Occurrence[] = [];
 	for (const o of occurrences) {
 		const { propName } = o;
 		const merged = bindings.get(propName);
@@ -708,13 +750,16 @@ export function parseAstroBindings(rendered: Rendered): ParsedAstroBindings {
 					domTypes: [...o.domTypes],
 					// A function may be passed values no element's id is made of.
 					isNullable: o.conditional || o.params.length > 0,
+					copy: { values: [], isNullable: true },
 				},
 				first: o,
 			});
+			bound.push(o);
 			continue;
 		}
 		const { binding: existing, first } = merged;
-		if (first.key !== o.key) {
+		// Ids whose text and values fall in the same places are one, whatever the values.
+		if (JSON.stringify(first.parts) !== JSON.stringify(o.parts)) {
 			error(
 				`ids ${first.text} and ${o.text} collide on "${propName}".`,
 				line(o),
@@ -724,6 +769,47 @@ export function parseAstroBindings(rendered: Rendered): ParsedAstroBindings {
 		// Required when any of its elements is always rendered.
 		existing.isNullable &&= o.conditional;
 		add(existing, o);
+		bound.push(o);
+	}
+
+	// The ids of the required elements, with the tags of their elements, by their keys.
+	const required = new Map<
+		string,
+		Omit<CopyId, "values"> & Pick<Occurrence, "values">
+	>();
+	for (const o of bound) {
+		if (o.conditional) continue;
+		const id = required.get(o.key) ?? {
+			parts: o.parts,
+			values: o.values,
+			tagNames: [],
+		};
+		required.set(o.key, id);
+		if (!id.tagNames.includes(o.tagName)) id.tagNames.push(o.tagName);
+	}
+	// A copy is found by the first with values: its values are the copy's.
+	const ids = [...required.values()];
+	const anchor = ids.find((id) => id.values.length > 0);
+	const own = [...new Set(anchor?.values)];
+	const copyId = (id: (typeof ids)[number]): CopyId => ({
+		...id,
+		values: id.values.map((v) => own.indexOf(v)),
+	});
+	const copies: Copies = {
+		anchor: anchor === undefined ? null : copyId(anchor),
+		checks: ids
+			.filter((id) => id !== anchor && id.values.every((v) => own.includes(v)))
+			.map(copyId),
+	};
+	for (const { binding, first } of bindings.values()) {
+		const values = first.values.map((v) =>
+			own.includes(v) ? own.indexOf(v) : null,
+		);
+		binding.copy = {
+			values,
+			// Made of the copy's values, it is required where an element of its own values is.
+			isNullable: values.includes(null) || !required.has(first.key),
+		};
 	}
 
 	// A function finds the first element with the id its values make: one of any element
@@ -744,6 +830,7 @@ export function parseAstroBindings(rendered: Rendered): ParsedAstroBindings {
 		bindings: [...bindings.values()].map((m) => m.binding),
 		diagnostics: [...errors.values()],
 		counted: list.map((o) => o.at),
+		copies,
 	};
 }
 

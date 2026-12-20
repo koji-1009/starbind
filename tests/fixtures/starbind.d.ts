@@ -3,4 +3,5 @@
 
 declare module "starbind:*" {
 	export function bind(root: ParentNode): Record<string, unknown>;
+	export function bindAll(root: ParentNode): Record<string, unknown>[];
 }

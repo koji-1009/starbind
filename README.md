@@ -6,7 +6,7 @@ In a component's `<script>`, `document.querySelector<HTMLSelectElement>("#plan-t
 
 starbind is an Astro integration that derives those lookups from the template instead. For each `.astro` file under `srcDir`, it reads the elements with an `id` and generates:
 
-- a module, `starbind:<path>`, whose `bind(root)` hands the script those elements, looked up in `root`, `root` included;
+- a module, `starbind:<path>`, whose `bind(root)` hands the script those elements, looked up in `root`, `root` included, and whose `bindAll(root)` hands it those of each copy of the component in `root`;
 - its TypeScript declaration, which types each reference by the element's tag and by whether the template always renders it or may leave it out.
 
 ## Quick start
@@ -131,7 +131,7 @@ For the full rules — build-time constants and what is left to run time, static
 bind(root: ParentNode): Refs;
 ```
 
-`bind` looks up the template's elements in `root`, an element or `document`, `root` included: the required ones when it runs, the others on each access or call. So a component rendered more than once binds each of its copies through its outermost element, `id` or not.
+`bind` looks up the template's elements in `root`, an element or `document`, `root` included: the required ones when it runs, the others on each access or call. A component rendered more than once on a page binds each of its copies with [`bindAll`](#bindall).
 
 With `<ClientRouter />`, a component's script runs only once, and each navigation swaps in new elements. Call `bind` in an `astro:page-load` listener, which fires on the first load and after each navigation, so that the references are the current page's:
 
@@ -146,7 +146,42 @@ With `<ClientRouter />`, a component's script runs only once, and each navigatio
 </script>
 ```
 
-The listener stays after a navigation to a page without the component, where `bind` throws for a missing required element. starbind gives no way to tell whether the current page renders a component: with `<ClientRouter />`, guard the call yourself.
+The listener stays after a navigation to a page without the component, where `bind` throws for a missing required element: guard the call yourself, or call `bindAll`, which finds no copy there.
+
+## `bindAll`
+
+```ts
+bindAll(root: ParentNode): CopyRefs[];
+```
+
+A component rendered more than once on a page cannot write its ids as text: an id must be unique, and the page check reports one rendered twice ([Diagnostics](#diagnostics)). It makes them of its props instead, and `bind` makes each reference a function of them, which the script, run once for every copy, does not have. `bindAll` finds each copy of the component in `root`, `root` included, and binds its elements:
+
+```astro
+---
+// src/components/Counter.astro
+const { id, label } = Astro.props;
+---
+<div class="counter">
+	<output id={`${id}-value`}>0</output>
+	<button type="button" id={`${id}-increment`}>{label}</button>
+</div>
+
+<script>
+	import { bindAll } from "starbind:components/Counter";
+
+	for (const ui of bindAll(document)) {
+		ui.increment.addEventListener("click", () => { // HTMLButtonElement
+			ui.value.value = String(Number(ui.value.value) + 1); // HTMLOutputElement
+		});
+	}
+</script>
+```
+
+- **Found by its ids.** A copy is found by the template's first [required](#references) element whose id has values (`<output id={`${id}-value`}>`): each element in `root` of its tag whose id its text and values may make is a copy, its values the copy's, if every other required element with an id made of those values, or of none, is there with its tag. Values next to each other in one id (`` `${a}-${b}` ``) are split the first way, earlier values shortest, that the other elements accept. With no required element with values, there is one copy where those without are; with no required element at all, `bindAll` finds none and is typed `[]`.
+- **The copy's values.** Another id has a value of the copy where it writes the same expression: a name the frontmatter declares with `const` or imports, or `Astro`, and properties of it (`id`, `Astro.props.id`, `props.id`). A `let`, a call, and a name a function around the id declares (a `.map` item) may be other values.
+- **References.** In `CopyRefs`, a reference whose id is made of the copy's values, or of none, is an element: required where an element of it is required, else a live getter. One with other values stays a function of those: ``id={`${id}-row-${item.id}`}`` is `ui.row(itemId)`.
+- **Ids of its own.** Elements of another component with those tags and ids are taken for a copy as well: give the ids text of the component's own (``id={`counter-${id}-value`}``).
+- `bindAll` throws for no missing element: where the component is not rendered, it finds no copy.
 
 ## Using the types elsewhere
 
@@ -158,6 +193,8 @@ export class OrderFormController {
 }
 ```
 
+`CopyRefs` types each copy `bindAll` finds, as `Refs` types what `bind` gives.
+
 ## Diagnostics
 
 Each diagnostic names its file and line (`src/components/OrderForm.astro:3: …`). They fail the build. In `astro dev` they never stop the server from starting: they are logged, and a script's import of the module of a component with one fails, which shows it in the browser. Code the server runs (a frontmatter, a module it imports), which starbind runs to read the templates, imports the module as last read, and never fails on one. Each one is a template whose types would not match what it renders, or a template or page that renders an id twice for certain:
@@ -166,7 +203,7 @@ Each diagnostic names its file and line (`src/components/OrderForm.astro:3: …`
 - an `id` written in HTML with `&` (`id="a&amp;b"`): write it as `id={"…"}`;
 - two ids that become the same identifier (`plan-type` and `plan_type`, or `row` and `` `row-${id}` ``);
 - an id that is a build-time constant and that every render of the template renders twice for certain (`<p id="x"></p><b id="x"></b>`): HTML requires an id to be unique. Content whose condition is a build-time constant counts on the side it renders, and an id both branches of a ternary render counts once. An id that may repeat depending on run time (in one branch of a ternary or in `{a && …}` whose test is not a build-time constant, in `.map`, after HTML the build does not decide, set from a value, or in elements that scripts or other components add) is not checked, nor are elements the browser may drop or merge depending on where the component is placed (`<form>`, `<select>`, `<tr>`, `<body>`, …), unless what the template opens around them keeps them (`<tr>` in its own `<table>`);
-- an id that a page renders twice for certain through the components it renders: a layout's own element and one in the markup the page passes to its slot, or a component placed twice (`<Card /><Card />`). Every page is checked, those integrations add included. Each component is checked in its frame, the props and slots its tag passes, which are build-time constants there: what it makes of them counts (`id={Astro.props.id}` with `<Toast id={Ids.toast} />`, a prop's default with `<Notice />`, `{Astro.props.open && <dialog id="dlg" />}` with `<Cond open />`, `{Astro.slots.has("aside") && …}`), through each component that passes them on (`<Toast id={Astro.props.target} />`, `<Toast {...Astro.props} />`, the `...rest` of `Astro.props`, `{...DEFAULTS}`). A component counts when it renders for certain, found as Vite finds it (relative path, alias, package, modules that re-export it: `<UI.Card />`), or chosen by a constant (`const Comp = WIDE ? Wide : Narrow;`); a tag whose value is a string renders that element, its props as its attributes (`const { as: Tag = "div" } = Astro.props;`), and `Fragment`, by any name, its default slot. The markup passed to a slot counts each time the component renders that `<slot>` for certain, its own repeated ids included (`<Layout><h1 id="x" /><h2 id="x" /></Layout>`), and a slot's fallback when nothing is passed to it; markup passed as a prop counts where the component renders that prop. Children pass slots as Astro's compiler passes them: `{SHOW && <p slot="aside" />}` passes `aside`, not the default slot, and `{OPEN ? <p slot="a" /> : <p slot="b" />}` the slot of the side its test takes. A slot named at run time (`slot={name}`) may be any, so neither it nor any fallback counts. A template outside srcDir, which has no check of its own, has its own repeated ids counted here. In `astro dev` the pages are checked again as files change.
+- an id that a page renders twice for certain through the components it renders: a layout's own element and one in the markup the page passes to its slot, or a component placed twice (`<Card /><Card />`: make its ids of its props, and bind each copy with [`bindAll`](#bindall)). Every page is checked, those integrations add included. Each component is checked in its frame, the props and slots its tag passes, which are build-time constants there: what it makes of them counts (`id={Astro.props.id}` with `<Toast id={Ids.toast} />`, a prop's default with `<Notice />`, `{Astro.props.open && <dialog id="dlg" />}` with `<Cond open />`, `{Astro.slots.has("aside") && …}`), through each component that passes them on (`<Toast id={Astro.props.target} />`, `<Toast {...Astro.props} />`, the `...rest` of `Astro.props`, `{...DEFAULTS}`). A component counts when it renders for certain, found as Vite finds it (relative path, alias, package, modules that re-export it: `<UI.Card />`), or chosen by a constant (`const Comp = WIDE ? Wide : Narrow;`); a tag whose value is a string renders that element, its props as its attributes (`const { as: Tag = "div" } = Astro.props;`), and `Fragment`, by any name, its default slot. The markup passed to a slot counts each time the component renders that `<slot>` for certain, its own repeated ids included (`<Layout><h1 id="x" /><h2 id="x" /></Layout>`), and a slot's fallback when nothing is passed to it; markup passed as a prop counts where the component renders that prop. Children pass slots as Astro's compiler passes them: `{SHOW && <p slot="aside" />}` passes `aside`, not the default slot, and `{OPEN ? <p slot="a" /> : <p slot="b" />}` the slot of the side its test takes. A slot named at run time (`slot={name}`) may be any, so neither it nor any fallback counts. A template outside srcDir, which has no check of its own, has its own repeated ids counted here. In `astro dev` the pages are checked again as files change.
 
 A template Astro cannot build (one its compiler cannot parse, or whose module Vite cannot transform) is Astro's to report.
 
@@ -175,12 +212,12 @@ A template Astro cannot build (one its compiler cannot parse, or whose module Vi
 - Reaching another component's elements: a parent's, or those a child renders. Share an element by passing its reference in code.
 - Checking how pages combine components beyond ids rendered twice for certain: components chosen by values that are not build-time constants or rendered by a framework, and ids that only some renders repeat.
 - Files other than `.astro` under `srcDir`: framework components (`.jsx`, `.vue`, `.svelte`, …), Markdown and MDX.
-- Following `<ClientRouter />` navigations: `bind` has to be called again for each page, and only on pages that render the component (see [`bind`](#bind)).
+- Following `<ClientRouter />` navigations: `bind` and `bindAll` have to be called again for each page, `bind` only on pages that render the component (see [`bind`](#bind)).
 - Events, state and rendering: starbind changes neither the template nor the HTML it renders.
 
 ## What ships to the browser
 
-Only the generated modules: each is its `bind`, which imports nothing. Reading templates happens at build time and is not bundled: starbind runs and renders them with the app's own Astro, its Vite and its compiler, and has no dependency of its own.
+Only the generated modules: each is its `bind` and `bindAll`, which import nothing. Reading templates happens at build time and is not bundled: starbind runs and renders them with the app's own Astro, its Vite and its compiler, and has no dependency of its own.
 
 ## Requirements
 

@@ -17,6 +17,7 @@ import {
 } from "./codegen.ts";
 import {
 	type BindingDiagnostic,
+	NOTHING_BOUND,
 	type ParsedAstroBindings,
 	pageDiagnostics,
 	parseAstroBindings,
@@ -159,7 +160,7 @@ export default function starbind(): AstroIntegration {
 				const rendered = await templates.render(viteFile(absFile), false, null);
 				const result: Checked = {
 					...(rendered.html === null
-						? { bindings: [], diagnostics: [], counted: [] }
+						? NOTHING_BOUND
 						: parseAstroBindings(rendered)),
 					files: [...rendered.files],
 				};
@@ -170,6 +171,7 @@ export default function starbind(): AstroIntegration {
 						moduleKeyOf(absFile),
 						relFromRoot(absFile),
 						result.bindings,
+						result.copies,
 					),
 					"",
 				);
@@ -274,8 +276,10 @@ export default function starbind(): AstroIntegration {
 							awaitedBy.set(file, (awaitedBy.get(file) ?? new Set()).add(id));
 					}
 				}
-				if (onServer)
-					return generateRuntimeModule(moduleKey, result?.bindings ?? []);
+				if (onServer) {
+					const { bindings, copies } = result ?? NOTHING_BOUND;
+					return generateRuntimeModule(moduleKey, bindings, copies);
+				}
 				if (result === undefined)
 					this.error(
 						`[starbind] Cannot find Astro component for "${VIRTUAL_PREFIX}${moduleKey}".`,
@@ -284,7 +288,7 @@ export default function starbind(): AstroIntegration {
 				// A diagnostic fails the import.
 				if (diag !== undefined)
 					this.error(`[starbind] ${formatDiagnostic(absFile, diag)}`);
-				return generateRuntimeModule(moduleKey, result.bindings);
+				return generateRuntimeModule(moduleKey, result.bindings, result.copies);
 			},
 			// Vite calls it for an edited, added or removed file.
 			async hotUpdate({ file, timestamp: at, modules }) {

@@ -109,6 +109,17 @@ export interface RenderedId {
 	hole: number | null;
 }
 
+/**
+ * A value not known that an id may be made of: its expression in the source, and what makes it
+ * the same value as another wherever a render reads it (README, "`bindAll`"): its expression, for
+ * a name the frontmatter declares with `const` or imports, or `Astro`, and properties of it;
+ * else its own number.
+ */
+export interface Piece {
+	node: Node;
+	key: string;
+}
+
 /** A component's function: the statements of its body, run in a scope of its own. */
 interface Body {
 	module: Module;
@@ -179,6 +190,59 @@ function namesDeclaredBy(fn: Node): string[] {
 	};
 	visit(fn.body);
 	return names;
+}
+
+/**
+ * The names that hold one value through a render of a template: those its frontmatter declares
+ * with `const` (exported or not) or imports, and `Astro`.
+ */
+function constantNames(template: Node): Set<string> {
+	const names = new Set(["Astro"]);
+	const program = (template.frontmatter as Node).program as Node;
+	for (const statement of program.body as Node[]) {
+		const declaration = (statement.declaration as Node | null) ?? statement;
+		if (
+			declaration.type === "VariableDeclaration" &&
+			declaration.kind === "const"
+		)
+			for (const d of declaration.declarations as Node[])
+				for (const name of patternNames(d.id as Node)) names.add(name);
+		if (statement.type === "ImportDeclaration")
+			for (const s of statement.specifiers as Node[])
+				names.add((s.local as Node).name as string);
+	}
+	return names;
+}
+
+/**
+ * The expression of a value that is the same wherever a render reads it: one of `constants` that
+ * no function around it declares, and properties of it, read by name or by a literal. Null for
+ * any other.
+ */
+function sameValue(
+	source: Node,
+	shadowed: string[],
+	constants: Set<string>,
+	text: string,
+): string | null {
+	const expression = strip(source) as Node;
+	let node = expression;
+	for (;;) {
+		if (node.type === "ChainExpression")
+			node = strip(node.expression as Node) as Node;
+		else if (
+			node.type === "MemberExpression" &&
+			(!node.computed || (node.property as Node).type === "Literal")
+		)
+			node = strip(node.object as Node) as Node;
+		else break;
+	}
+	const name = node.name as string;
+	return node.type === "Identifier" &&
+		constants.has(name) &&
+		!shadowed.includes(name)
+		? text.slice(expression.start, expression.end)
+		: null;
 }
 
 /** The nodes of a tree, by type, in the order they start. */
@@ -295,8 +359,8 @@ export class Renderer {
 	readonly sites: Site[] = [];
 	readonly holes: Hole[] = [];
 	readonly ids: RenderedId[] = [];
-	/** The source expressions the values of ids are named for, which may be parameters. */
-	readonly pieces: Node[] = [];
+	/** The values ids may be made of, which may be parameters: each is named for its expression. */
+	readonly pieces: Piece[] = [];
 	readonly instances: Instance[] = [];
 	readonly #bodies: Body[] = [];
 	readonly #scopes = new Map<Module, object>();
@@ -853,28 +917,44 @@ export class Renderer {
 		/** Where a quasi or `{…}` of a template that runs is in the code Astro's compile wrote. */
 		const twin = (node: Node) => twins.get(node) as Node;
 		const site = (at: number) => this.sites.push({ module, at }) - 1;
-		const piece = (source: Node) => this.pieces.push(source) - 1;
+		const constants = constantNames(module.template);
+		const piece = (source: Node, shadowed: string[]) =>
+			this.pieces.push({
+				node: source,
+				key:
+					sameValue(
+						source,
+						shadowed,
+						constants,
+						compiledOf(module).positions.source,
+					) ?? `#${this.pieces.length}`,
+			}) - 1;
 
 		/**
 		 * Wraps the values of an id's expression, each of which may be a parameter: the source
-		 * writes the same expression.
+		 * writes the same expression, in a place where the functions around it declare `shadowed`.
 		 */
-		const pieces = (code: Node, source: Node): void => {
+		const pieces = (code: Node, source: Node, shadowed: string[]): void => {
 			const node = strip(code) as Node;
 			const src = strip(source) as Node;
 			if (node.type === "TemplateLiteral")
 				for (const [i, e] of (node.expressions as Node[]).entries())
-					pieces(e, (src.expressions as Node[])[i] as Node);
+					pieces(e, (src.expressions as Node[])[i] as Node, shadowed);
 			else if (node.type === "BinaryExpression" && node.operator === "+") {
 				const left = node.left as Node;
 				const right = node.right as Node;
-				const p = piece(src);
+				const p = piece(src, shadowed);
 				edits.wrap(node.start, node.end, `$sb.plus(${p},()=>(`, "))");
 				edits.replace(left.end, right.start, "),()=>(");
-				pieces(left, src.left as Node);
-				pieces(right, src.right as Node);
+				pieces(left, src.left as Node, shadowed);
+				pieces(right, src.right as Node, shadowed);
 			} else
-				edits.wrap(node.start, node.end, `$sb.piece(${piece(src)},()=>(`, "))");
+				edits.wrap(
+					node.start,
+					node.end,
+					`$sb.piece(${piece(src, shadowed)},()=>(`,
+					"))",
+				);
 		};
 
 		/** Whether code writes markup: a `render` template in it. */
@@ -891,9 +971,9 @@ export class Renderer {
 
 		/**
 		 * The props of a component's tag: props and spreads not known marked, ids made of their
-		 * values.
+		 * values, where the functions around it declare `shadowed`.
 		 */
-		const componentProps = (call: Node, props: Node) => {
+		const componentProps = (call: Node, props: Node, shadowed: string[]) => {
 			const element = sourceNode(module, twin(call).start, "JSXOpeningElement");
 			const sources = ((element?.attributes ?? []) as Node[]).filter(
 				(a) =>
@@ -915,7 +995,7 @@ export class Renderer {
 				const source = (sources[i++]?.value as Node | null | undefined)
 					?.expression as Node | undefined;
 				// A value written in HTML, a string or none, is known.
-				if (source !== undefined) pieces(value, source);
+				if (source !== undefined) pieces(value, source, shadowed);
 			}
 		};
 
@@ -983,7 +1063,7 @@ export class Renderer {
 					return visit(body.body, null, []);
 				}
 				if (name === "renderComponent" && props?.type === "ObjectExpression")
-					componentProps(node, props);
+					componentProps(node, props, shadowed);
 			}
 			if (
 				inHole &&
@@ -1036,10 +1116,10 @@ export class Renderer {
 				const source = sourceNode(module, twin(e).start, "JSXAttribute");
 				const expression = ((source as Node).value as Node).expression as Node;
 				const k = hole("id", expression);
-				const whole = piece(expression);
+				const whole = piece(expression, shadowed);
 				edits.replace(e.start, v.start, `$sb.id(${k},${whole},()=>(`);
 				edits.replace(v.end, e.end, "))");
-				pieces(v, expression);
+				pieces(v, expression, shadowed);
 				return visit(v, null, shadowed);
 			}
 			if (named !== undefined || name === "spreadAttributes") {

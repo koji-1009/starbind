@@ -91,6 +91,16 @@ async function write(files: Record<string, string>) {
 
 const types = () => readFile(typesFile, "utf8");
 
+/** The `Refs` of the types written, one after another: the `CopyRefs` beside each bind the same elements. */
+const refs = async () =>
+	[
+		...(await types()).matchAll(
+			/export interface Refs \{\n([\s\S]*?)\n?\t\}\n/g,
+		),
+	]
+		.map((m) => m[1])
+		.join("\n");
+
 /** A path as Vite writes it, in ids and in the files it passes: with `/`, on Windows too. */
 const vitePath = (p: string) => p.split(path.sep).join("/");
 
@@ -224,7 +234,11 @@ declare module "starbind:Plain" {
 	export interface Refs {
 	}
 
+	export interface CopyRefs {
+	}
+
 	export function bind(root: ParentNode): Refs;
+	export function bindAll(root: ParentNode): [];
 }
 
 declare module "starbind:components/Card" {
@@ -233,14 +247,24 @@ declare module "starbind:components/Card" {
 		readonly "title": (HTMLElementTagNameMap extends { "h2": infer E } ? E : HTMLElementDeprecatedTagNameMap extends { "h2": infer E } ? E : HTMLElement);
 	}
 
+	export interface CopyRefs {
+		/** Bound to <h2> \`id="title"\` (eager required) in \`src/components/Card.astro\` */
+		readonly "title": (HTMLElementTagNameMap extends { "h2": infer E } ? E : HTMLElementDeprecatedTagNameMap extends { "h2": infer E } ? E : HTMLElement);
+	}
+
 	export function bind(root: ParentNode): Refs;
+	export function bindAll(root: ParentNode): CopyRefs[];
 }
 
 declare module "starbind:x.astro.d/Card" {
 	export interface Refs {
 	}
 
+	export interface CopyRefs {
+	}
+
 	export function bind(root: ParentNode): Refs;
+	export function bindAll(root: ParentNode): [];
 }
 `,
 		);
@@ -309,7 +333,7 @@ import { VIRTUAL } from "virtual:ids";
 				],
 			},
 		});
-		const props = [...(await types()).matchAll(/readonly "(\w+)"/g)].map(
+		const props = [...(await refs()).matchAll(/readonly "(\w+)"/g)].map(
 			(m) => m[1],
 		);
 		expect(props).toEqual([
@@ -335,7 +359,7 @@ import { VIRTUAL } from "virtual:ids";
 	/** Each binding of the types written: its name, and whether it is required. */
 	const kinds = async () =>
 		[
-			...(await types()).matchAll(
+			...(await refs()).matchAll(
 				/\(([^)]+)\) in `src\/Env\.astro` \*\/\n\t\treadonly "(\w+)"/g,
 			),
 		].map((m) => [m[2], m[1]]);
@@ -477,11 +501,22 @@ function required(root, id) {
 	return element;
 }
 
+function has(root, id, tags) {
+	return tags.includes(find(root, id)?.localName);
+}
+
 export function bind(root) {
 	const _e0 = required(root, "title");
 	return {
 		"title": _e0,
 	};
+}
+
+export function bindAll(root) {
+	if (!has(root, "title", ["h2"])) return [];
+	return [{
+		"title": required(root, "title"),
+	}];
 }
 `);
 		await write({
@@ -600,7 +635,7 @@ export function bind(root) {
 		await write({ "src/Layout.astro": `<div id="x">{</div>` });
 		const { module } = await astroDev();
 		expect(await module("starbind:Layout")).toBe(
-			"export function bind(root) {\n\treturn {\n\t};\n}\n",
+			"export function bind(root) {\n\treturn {\n\t};\n}\n\nexport function bindAll(root) {\n\treturn [];\n}\n",
 		);
 	});
 
@@ -681,7 +716,7 @@ export function bind(root) {
 			const { module, reloaded } = await astroDev();
 			// Astro reports the template: it binds nothing.
 			expect(await module("starbind:Uses")).toBe(
-				"export function bind(root) {\n\treturn {\n\t};\n}\n",
+				"export function bind(root) {\n\treturn {\n\t};\n}\n\nexport function bindAll(root) {\n\treturn [];\n}\n",
 			);
 			expect(await reloaded("starbind:Uses")).toBe(0);
 			// Vite keeps the component as it transformed it, the import not resolved: Astro
