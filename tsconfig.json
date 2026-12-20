@@ -12,6 +12,7 @@
 
 		"noUncheckedIndexedAccess": true,
 		"exactOptionalPropertyTypes": true,
+		"noImplicitReturns": true,
 
 		"verbatimModuleSyntax": true,
 		"skipLibCheck": true
