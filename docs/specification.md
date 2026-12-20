@@ -293,17 +293,17 @@ These are evaluated, called with `new` or without:
 Left out, as what may not return the same for the same arguments:
 
 - what returns another value each time: `Math.random`;
-- what changes what it is passed, which a template may read again: `Object.assign`, `Object.defineProperty`, `Object.defineProperties`, `Object.setPrototypeOf`, `Object.preventExtensions`, `Object.seal`, `Reflect.set`, `Reflect.defineProperty`, `Reflect.deleteProperty`, `Reflect.setPrototypeOf`, `Reflect.preventExtensions`, and the array methods `copyWithin`, `fill`, `pop`, `push`, `reverse`, `shift`, `sort`, `splice` and `unshift`;
 - what reads the locale: `localeCompare` and the `toLocale…` methods;
-- `exec` and `test` of a global or sticky regular expression, which read where it last matched;
 - `Date` and `Intl`, whose values depend on the clock, the time zone and the locale of the machine that renders, which the build does not decide.
+
+What changes what it is passed (`Object.assign`, `Reflect.set`, `push`, `sort`, …), and `exec`, `test` and `lastIndex` of a global or sticky regular expression, which read and write where it last matched, are evaluated on a value made where they are called, which nothing else reads: `[1, 2].push(3)` is `3`, `Object.assign({ a: 1 }, { b: 2 })` is `{ a: 1, b: 2 }`, `/a/g.test("a")` is `true`, `/a/g.lastIndex` is `0`. On an object or regular expression bound to a name, they are not known ([Left to run time](#left-to-run-time)); on one written `as const`, which is frozen, a change throws, and is not known either.
 
 What they return:
 
 - `Object.freeze` fixes what it returns.
 - An object passed twice is one object (`L.includes(A)`), and an object returned from those passed is that object.
 - What else they return is read as JavaScript reads it: an array with the other properties it has (`"abc".match(/b/).index`, `.groups`, `.input`), a plain object, a regular expression, or an object of its own kind, with its properties and those it inherits (`new URL(…).pathname`, `new Map(…).get(k)`, `[...new Set(…)]`). It is a new object, which may change once bound to a name ([Left to run time](#left-to-run-time)).
-- A regular expression's properties, but `lastIndex`, are what its pattern and flags decide (`/re/g.source`, `.flags`, `.global`).
+- A regular expression's properties are what its pattern and flags decide (`/re/g.source`, `.flags`, `.global`), and `lastIndex` what it last matched where it is made.
 - A function the template declares, passed to one of them (`map`), is called, so what it returns is not known.
 
 ### Left to run time

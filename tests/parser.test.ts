@@ -1415,6 +1415,41 @@ const { ...fromNull } = null;
 				["fromNull", "{fromNull}"],
 			]);
 		});
+
+		test("what changes what it is passed, or reads where a regular expression last matched, computes on a value made where it is called, and not on one bound to a name", async () => {
+			const parsed = await parse(`---
+const ARR = [1];
+const FROZEN = [1] as const;
+const OBJ = { a: 1 };
+const RE = /a/g;
+---
+<p id={\`push-\${[1, 2].push(3)}\`}></p>
+<p id={\`sort-\${[2, 1].sort().join()}\`}></p>
+<p id={\`assign-\${JSON.stringify(Object.assign({ a: 1 }, { b: 2 }))}\`}></p>
+<p id={\`set-\${Reflect.set({}, "a", 1)}\`}></p>
+<p id={\`exec-\${/a/y.exec("a").index}\`}></p>
+<p id={\`last-\${/a/g.lastIndex}\`}></p>
+<p id={\`arr-\${ARR.push(2)}\`}></p>
+<p id={\`frozen-\${FROZEN.push(2)}\`}></p>
+<p id={\`obj-\${Object.assign(OBJ, { b: 2 }).b}\`}></p>
+<p id={\`re-\${RE.test("a")}\`}></p>
+<p id={\`re-last-\${RE.lastIndex}\`}></p>`);
+			expect(ids(parsed)).toEqual([
+				["push3", "push-3"],
+				["sort12", "sort-1,2"],
+				["assignA1B2", 'assign-{"a":1,"b":2}'],
+				["setTrue", "set-true"],
+				["exec0", "exec-0"],
+				["last0", "last-0"],
+				// An object bound to a name is known only as an object; one written `as const` is
+				// frozen, and changing it throws.
+				["arr", "arr-{ARRPush}"],
+				["frozen", "frozen-{FROZENPush}"],
+				["obj", "obj-{ObjectAssignB}"],
+				["re", "re-{RETest}"],
+				["reLast", "re-last-{RELastIndex}"],
+			]);
+		});
 	});
 
 	test("an element a string names renders its props as attributes, the last of a name winning, and the browser keeps the first `id`: a spread whose properties are not known may set it", async () => {
