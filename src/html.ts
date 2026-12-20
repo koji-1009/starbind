@@ -4,15 +4,34 @@
 import type { Namespace } from "./dom-types.ts";
 
 /**
- * HTML elements the browser drops, or merges into one it has, depending on the elements open
- * around them (`<tr>` outside a table, `<form>` in a form, a second `<body>`), which include
- * those of the page the component is placed in.
+ * HTML elements whose start tag the browser's parser may make no element of, by the elements
+ * open around it (the HTML standard's "in body" and "in select" insertion modes), which include
+ * those of the page a component is placed in: an id on one renders twice for certain nowhere.
  */
-export const DROPPABLE: ReadonlySet<string> = new Set(
-	"html head body form select caption col colgroup tbody thead tfoot tr td th frame frameset".split(
-		" ",
-	),
-);
+export const DROPPABLE: ReadonlySet<string> = new Set([
+	// Ignored outside a table.
+	"caption",
+	"col",
+	"colgroup",
+	"tbody",
+	"thead",
+	"tfoot",
+	"tr",
+	"td",
+	"th",
+	// Ignored in the body.
+	"head",
+	"frame",
+	// Ignored once the body has content.
+	"frameset",
+	// A second one makes no element: it gives the first the attributes it lacks.
+	"html",
+	"body",
+	// Ignored while a form is open.
+	"form",
+	// Closes the select it is in, and makes no element.
+	"select",
+]);
 
 /** The browser's input stream reads CR and CRLF as LF, and NUL in an attribute as U+FFFD. */
 export function asRead(text: string): string {
