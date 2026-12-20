@@ -8,6 +8,7 @@ Terms used throughout:
 - A value that is not a build-time constant is **not known**: starbind leaves it to run time.
 - **Unknown HTML** is HTML the build does not decide, such as what `{content}` renders ([Unknown HTML](#unknown-html)).
 - An object or array **written `as const`** is one asserted `as const` or `<const>`, which TypeScript reads the same.
+
 ## Which elements are bound
 
 An `id` is bound when it is on an element this template renders, written in HTML (`id="x"`, `id=x`) or as an expression ([Ids from expressions](#ids-from-expressions)).
