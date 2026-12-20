@@ -8,7 +8,7 @@ import type { Namespace } from "./dom-types.ts";
  * open around it (the HTML standard's "in body" and "in select" insertion modes), which include
  * those of the page a component is placed in: an id on one renders twice for certain nowhere.
  */
-export const DROPPABLE: ReadonlySet<string> = new Set([
+const DROPPABLE: ReadonlySet<string> = new Set([
 	// Ignored outside a table.
 	"caption",
 	"col",
@@ -39,7 +39,7 @@ export function asRead(text: string): string {
 }
 
 /** An element the parser has open. */
-export interface OpenElement {
+interface OpenElement {
 	/** The tag name the element has: `div`, `foreignObject`. */
 	tag: string;
 	ns: Namespace;
@@ -100,6 +100,11 @@ const TEXT_CONTENT = new Set([
 /** Whether the element's content is text. */
 export function holdsText(element: Placed): boolean {
 	return element.ns === "html" && TEXT_CONTENT.has(element.tag);
+}
+
+/** Whether the browser's parser may make no element of the tag, by where it is (`DROPPABLE`). */
+export function isDroppable(element: Placed): boolean {
+	return element.ns === "html" && DROPPABLE.has(element.tag);
 }
 
 /** Whether the element is a `<template>`, whose content is not in the document. */
@@ -190,7 +195,7 @@ export function end(open: OpenElements, tag: string): OpenElements {
 }
 
 /** An attribute of a tag. */
-export interface TagAttribute {
+interface TagAttribute {
 	/** In lower case. */
 	name: string;
 	/** The value as written, quotes included; null when there is none. */
@@ -239,11 +244,12 @@ function skipDeclaration(
 		const close = text.indexOf("]]>", at + 9);
 		return close < 0 ? null : close + 3;
 	}
-	return skipPast(text, ">", at);
+	return skipPast(text, at);
 }
 
-function skipPast(text: string, char: string, at: number): number | null {
-	const i = text.indexOf(char, at);
+/** Where the text after the next `>` starts; null when there is none. */
+function skipPast(text: string, at: number): number | null {
+	const i = text.indexOf(">", at);
 	return i < 0 ? null : i + 1;
 }
 
@@ -321,14 +327,14 @@ export function markupAt(
 	const next = text[at + 1];
 	if (next === undefined) return null;
 	if (next === "!") return skipDeclaration(text, at, cdata);
-	if (next === "?") return skipPast(text, ">", at);
+	if (next === "?") return skipPast(text, at);
 	const isEnd = next === "/";
 	const nameAt = isEnd ? at + 2 : at + 1;
 	if (/[A-Za-z]/.test(text.slice(nameAt, nameAt + 1)))
 		return readTag(text, nameAt, isEnd);
 	// `</>` is dropped, and `</` before anything but a letter starts a comment up to `>`;
 	// `<` before anything but a letter is text.
-	return isEnd ? skipPast(text, ">", nameAt) : nameAt;
+	return isEnd ? skipPast(text, nameAt) : nameAt;
 }
 
 /**

@@ -4,14 +4,15 @@
 import { resolveDomType, toCamelCaseIdentifier } from "./dom-types.ts";
 import {
 	asRead,
-	DROPPABLE,
 	end,
 	endTagStart,
 	holdsText,
+	isDroppable,
 	isTemplate,
 	markupAt,
 	nextTag,
 	type OpenElements,
+	type Placed,
 	start,
 	type Tag,
 	textEnd,
@@ -22,6 +23,7 @@ import {
 	type Hole,
 	type Instance,
 	MARK,
+	PARAM,
 	type Rendered,
 	type RenderedId,
 	type Renderer,
@@ -288,18 +290,32 @@ function read(rendered: Rendered) {
 		lines: number;
 		message: string;
 	}[] = [];
+	/** The index of the first mark after `at`: they are in the order of where they are. */
+	const firstAfter = (at: number) => {
+		let low = 0;
+		let high = inline.length;
+		while (low < high) {
+			const mid = (low + high) >> 1;
+			if ((inline[mid] as Mark).at > at) high = mid;
+			else low = mid + 1;
+		}
+		return low;
+	};
 	const marksIn = (from: number, to: number) =>
-		inline.filter((m) => m.at > from && m.at < to);
+		inline.slice(firstAfter(from), firstAfter(to - 1));
 
 	/** The occurrence of an element with an id, if it is bound. */
 	const occurrence = (
 		tag: Tag,
+		placed: Placed,
 		marks: Mark[],
 		ctx: Walking,
 	): Occurrence | null => {
 		const id = tag.attrs.find((a) => a.name === "id");
 		if (id === undefined || id.text === null) return null;
-		const site = inline.find((m) => m.kind === "e" && m.at === tag.start);
+		const site = marksIn(tag.start - 1, tag.start + 1).find(
+			(m) => m.kind === "e",
+		);
 		// An element written in the template: a spread before its id may set the id the
 		// browser keeps.
 		const spread = (m: Mark) =>
@@ -340,24 +356,23 @@ function read(rendered: Rendered) {
 			});
 			return null;
 		}
-		const text = asRead(value?.value ?? written);
-		const parts = text.split(/\uE000p\d+\uE001/);
+		// The id's text, and the numbers of the values not known in it, one after another.
+		const split = asRead(value?.value ?? written).split(PARAM);
+		const parts = split.filter((_, i) => i % 2 === 0);
 		const expression =
 			value?.hole === null || value === null
 				? null
 				: (renderer.holes[value.hole] as Hole).expression;
 		return {
 			parts,
-			params: [...text.matchAll(/\uE000p(\d+)\uE001/g)].map(
-				(m) => m[1] as string,
-			),
+			params: split.filter((_, i) => i % 2 === 1),
 			key: JSON.stringify(parts),
 			text:
 				expression === null
 					? `"${value?.value ?? written}"`
 					: `{${positions.source.slice(expression.start, expression.end)}}`,
 			propName: "",
-			tagName: "",
+			tagName: placed.tag,
 			domTypes: [],
 			spread: site === undefined && marks.some((m) => m.kind === "s"),
 			maybe: ctx.maybe,
@@ -368,7 +383,7 @@ function read(rendered: Rendered) {
 			at,
 			lines,
 			instances: ctx.instances,
-			droppable: false,
+			droppable: isDroppable(placed),
 		};
 	};
 
@@ -409,6 +424,22 @@ function read(rendered: Rendered) {
 		const part = clean.slice(0, item.to);
 		const cdataIn = (elements: OpenElements) =>
 			(elements.at(-1)?.ns ?? "html") !== "html";
+		/** Reads a tag: the elements open after it, and the element whose content is text it opens. */
+		const place = (tag: Tag, marks: Mark[]): Placed | null => {
+			if (tag.isEnd) {
+				open = end(open, tag.name);
+				return null;
+			}
+			const placed = start(
+				open,
+				tag.name,
+				attributesOf(tag, marks),
+				tag.selfClosing,
+			);
+			open = placed.open;
+			if (holdsText(placed)) text = placed.tag;
+			return placed;
+		};
 		if (state.tail.length > 0) {
 			const spans: [number, number][] = [...state.tail, [item.from, item.to]];
 			const source = spans.map(([from, to]) => clean.slice(from, to)).join("");
@@ -426,19 +457,12 @@ function read(rendered: Rendered) {
 					source.length +
 					(typeof markup === "number" ? markup : markup.next);
 				// A tag a part before starts binds nothing.
-				if (typeof markup !== "number" && markup.isEnd)
-					open = end(open, markup.name);
-				else if (typeof markup !== "number") {
+				if (typeof markup !== "number") {
 					const covered: [number, number][] = [...state.tail, [item.from, at]];
-					const marks = covered.flatMap(([from, to]) => marksIn(from, to));
-					const placed = start(
-						open,
-						markup.name,
-						attributesOf(markup, marks),
-						markup.selfClosing,
+					place(
+						markup,
+						covered.flatMap(([from, to]) => marksIn(from, to)),
 					);
-					open = placed.open;
-					if (holdsText(placed)) text = placed.tag;
 				}
 			}
 		}
@@ -462,29 +486,16 @@ function read(rendered: Rendered) {
 			if (typeof tag === "number")
 				return { open, text, tail: [[tag, item.to]], lost };
 			at = tag.next;
-			if (tag.isEnd) {
-				open = end(open, tag.name);
-				continue;
-			}
 			const marks = marksIn(tag.start, tag.next);
 			const inTemplate = open.some(isTemplate);
-			const placed = start(
-				open,
-				tag.name,
-				attributesOf(tag, marks),
-				tag.selfClosing,
-			);
-			open = placed.open;
-			if (holdsText(placed)) text = placed.tag;
-			if (inTemplate || ctx.raw) continue;
+			const placed = place(tag, marks);
+			if (placed === null || inTemplate || ctx.raw) continue;
 			let o = occurrences.get(tag.start);
 			const domType = resolveDomType(placed.tag, placed.ns);
 			if (o === undefined) {
-				const made = occurrence(tag, marks, ctx);
+				const made = occurrence(tag, placed, marks, ctx);
 				if (made === null) continue;
 				o = made;
-				o.tagName = placed.tag;
-				o.droppable = placed.ns === "html" && DROPPABLE.has(placed.tag);
 				occurrences.set(tag.start, o);
 			}
 			read.add(o);
@@ -617,6 +628,17 @@ function fewest(lists: Occurrence[][]): Occurrence[] {
 	});
 }
 
+/** Each element with the id of one before it, after the first with that id. */
+function repeats(list: Occurrence[]): [Occurrence, Occurrence][] {
+	const firsts = new Map<string, Occurrence>();
+	return list.flatMap((o): [Occurrence, Occurrence][] => {
+		const first = firsts.get(o.key);
+		if (first !== undefined) return [[first, o]];
+		firsts.set(o.key, o);
+		return [];
+	});
+}
+
 /** The line of what a module's source writes `lines` lines into its tag. */
 function line(o: { module: Module; at: number; lines: number }): number {
 	return compiledOf(o.module).positions.lineOf(o.at) + o.lines;
@@ -711,16 +733,11 @@ export function parseAstroBindings(rendered: Rendered): ParsedAstroBindings {
 				if (mayBeSame(binding.parts, o.parts)) add(binding, o);
 
 	// An id known at build time that renders twice for certain.
-	const firsts = new Map<string, Occurrence>();
-	for (const o of list) {
-		const first = firsts.get(o.key);
-		if (first === undefined) firsts.set(o.key, o);
-		else
-			error(
-				`\`id=${o.text}\` on <${o.tagName}> repeats the id of <${first.tagName}> on line ${line(first)}: both always render, and an id must be unique.`,
-				line(o),
-			);
-	}
+	for (const [first, o] of repeats(list))
+		error(
+			`\`id=${o.text}\` on <${o.tagName}> repeats the id of <${first.tagName}> on line ${line(first)}: both always render, and an id must be unique.`,
+			line(o),
+		);
 
 	return {
 		bindings: [...bindings.values()].map((m) => m.binding),
@@ -773,16 +790,8 @@ export function pageDiagnostics(
 		owned.add(key);
 		return true;
 	});
-	const diagnostics: BindingDiagnostic[] = [];
-	const firsts = new Map<string, Occurrence>();
-	for (const o of counts) {
-		const first = firsts.get(o.key);
-		if (first === undefined) firsts.set(o.key, o);
-		else
-			diagnostics.push({
-				message: `id "${o.parts[0]}" renders twice on this page: ${describe(first)}, and ${describe(o)}.`,
-				line: pageLine(o),
-			});
-	}
-	return diagnostics;
+	return repeats(counts).map(([first, o]) => ({
+		message: `id "${o.parts[0]}" renders twice on this page: ${describe(first)}, and ${describe(o)}.`,
+		line: pageLine(o),
+	}));
 }

@@ -19,6 +19,10 @@ export interface Node {
 	[key: string]: unknown;
 }
 
+export function isNode(value: unknown): value is Node {
+	return typeof (value as Node | null)?.type === "string";
+}
+
 /**
  * What the evaluation running did: read what the build does not decide; reach, before that, a
  * `return` of a component's function; reach the end of the code run.
@@ -47,7 +51,7 @@ export function tracked<T>(run: () => T): [T, Evaluation] {
 }
 
 /** What code run gives: its value, if known, and whether it returned for certain. */
-export interface Ran {
+interface Ran {
 	value: unknown;
 	known: boolean;
 	returned: boolean;
@@ -73,7 +77,7 @@ export function opaque(value: object): object {
 }
 
 /** Text put into a module's code, read back by range: edits inside the range only. */
-export class Edits {
+class Edits {
 	readonly #edits: {
 		from: number;
 		to: number;
@@ -89,15 +93,17 @@ export class Edits {
 		this.code = code;
 	}
 
-	/** Puts `before` and `after` around the code from `from` to `to`, in place of it with `text`. */
-	wrap(from: number, to: number, before: string, after: string, text?: string) {
+	/** Puts `before` and `after` around the code from `from` to `to`. */
+	wrap(from: number, to: number, before: string, after: string) {
 		const rank = ++this.#count;
 		const span: [number, number] = [from, to];
-		if (text === undefined) {
-			this.#edits.push({ from, to: from, rank, text: before, span });
-			this.#edits.push({ from: to, to, rank: -rank, text: after, span });
-		} else
-			this.#edits.push({ from, to, rank, text: before + text + after, span });
+		this.#edits.push({ from, to: from, rank, text: before, span });
+		this.#edits.push({ from: to, to, rank: -rank, text: after, span });
+	}
+
+	/** Puts `text` in place of the code from `from` to `to`. */
+	replace(from: number, to: number, text: string) {
+		this.#edits.push({ from, to, rank: ++this.#count, text, span: [from, to] });
 	}
 
 	/**
@@ -142,7 +148,7 @@ function lineOf(starts: number[], at: number): number {
 }
 
 /** Where offsets of a module's code are in its source, by its source map. */
-export class Positions {
+class Positions {
 	readonly #code: number[];
 	readonly #source: number[];
 	readonly #lines: number;
@@ -164,14 +170,11 @@ export class Positions {
 	 * `exact` false, by the segment at or before it on its line; else null.
 	 */
 	sourceOf(at: number, exact = true): number | null {
-		const codeLine = lineOf(this.#code, at);
-		const column = at - (this.#code[codeLine] as number);
-		const line = codeLine + this.#lines;
-		const entry = this.map.findEntry(line, column);
+		const { line, column, entry } = this.#entry(at);
 		return "originalLine" in entry &&
 			entry.generatedLine === line &&
 			(!exact || entry.generatedColumn === column)
-			? (this.#source[entry.originalLine] as number) + entry.originalColumn
+			? this.#sourceOffset(entry)
 			: null;
 	}
 
@@ -180,18 +183,25 @@ export class Positions {
 	 * points in the source.
 	 */
 	segmentBefore(at: number): { code: number; source: number } {
-		const line = lineOf(this.#code, at);
-		const entry = this.map.findEntry(
-			line + this.#lines,
-			at - (this.#code[line] as number),
-		) as SourceMapping;
+		const entry = this.#entry(at).entry as SourceMapping;
 		return {
 			code:
 				(this.#code[entry.generatedLine - this.#lines] as number) +
 				entry.generatedColumn,
-			source:
-				(this.#source[entry.originalLine] as number) + entry.originalColumn,
+			source: this.#sourceOffset(entry),
 		};
+	}
+
+	/** The map's line and column of an offset of the code, and its segment at or before them. */
+	#entry(at: number) {
+		const codeLine = lineOf(this.#code, at);
+		const line = codeLine + this.#lines;
+		const column = at - (this.#code[codeLine] as number);
+		return { line, column, entry: this.map.findEntry(line, column) };
+	}
+
+	#sourceOffset(entry: SourceMapping): number {
+		return (this.#source[entry.originalLine] as number) + entry.originalColumn;
 	}
 
 	/** The line of an offset in the source, from 1. */
@@ -225,6 +235,21 @@ export function patternNames(node: Node | null): string[] {
 	const parts = (node.properties ??
 		node.elements ?? [node.argument ?? node.left ?? node.value]) as Node[];
 	return parts.flatMap(patternNames);
+}
+
+/** The call of a declarator that imports as the module runner writes it: `await <key>(…)`. */
+export function runnerImport(
+	module: Module,
+	declarator: Node | undefined,
+): Node | undefined {
+	const call = (declarator?.init as Node | null | undefined)?.argument as
+		| Node
+		| undefined;
+	return module.keys.includes(
+		(call?.callee as Node | undefined)?.name as string,
+	)
+		? call
+		: undefined;
 }
 
 function declaredNames(statement: Node): string[] {
@@ -271,7 +296,7 @@ const plain: Binder = (value) => value;
 const notKnown: Binder = () => NOT_KNOWN;
 
 /** How the runtime marks what it renders, and what a statement's names are bound to. */
-export interface Hooks {
+interface Hooks {
 	/** Edits an `.astro` module's code before it runs. */
 	instrument(module: Module, scope: object): void;
 	/**
@@ -291,8 +316,21 @@ export const FUNCTIONS = new Set([
 ]);
 const TS_DECLARATIONS = new Set(["TSEnumDeclaration", "TSModuleDeclaration"]);
 
-const unparenthesized = (node: Node) =>
-	node.type === "ParenthesizedExpression" ? (node.expression as Node) : node;
+const WRAPPERS = new Set([
+	"ParenthesizedExpression",
+	"TSAsExpression",
+	"TSSatisfiesExpression",
+	"TSNonNullExpression",
+	"TSTypeAssertion",
+	"TSInstantiationExpression",
+]);
+
+/** An expression without what changes nothing of its value: `( )`, `as`, `!`. */
+export function strip(node: Node | null | undefined): Node | null {
+	let n = node ?? null;
+	while (n !== null && WRAPPERS.has(n.type)) n = n.expression as Node;
+	return n;
+}
 
 /**
  * The enum or namespace of the source a statement oxc writes for it runs: by the segment on
@@ -301,17 +339,22 @@ const unparenthesized = (node: Node) =>
 function typeScriptDeclaration(
 	module: Module,
 	statement: Node,
-	fn: Node | undefined,
+	fn: Node,
 ): Node | undefined {
-	for (const [node, exact] of [
-		[statement, false],
-		[fn, true],
-	] as const) {
-		const at = node && (module.positions?.sourceOf(node.start, exact) ?? null);
-		const source = at == null ? undefined : module.declarations?.get(at);
-		if (TS_DECLARATIONS.has(source?.type as string)) return source;
-	}
-	return undefined;
+	return [
+		declarationAt(module, statement.start, false),
+		declarationAt(module, fn.start),
+	].find((source) => TS_DECLARATIONS.has(source?.type as string));
+}
+
+/** The declaration of the source that an offset of a module's code maps to (`sourceOf`). */
+function declarationAt(
+	module: Module,
+	at: number,
+	exact = true,
+): Node | undefined {
+	const offset = module.positions?.sourceOf(at, exact) ?? null;
+	return offset === null ? undefined : module.declarations?.get(offset);
 }
 
 /** Statements in the order they run: function declarations first. */
@@ -340,20 +383,19 @@ function instrumentFunctions(module: Module) {
 			for (const item of node) visit(item, statement, true, inTypeScript);
 			return;
 		}
-		if (typeof (node as Node | null)?.type !== "string") return;
-		const n = node as Node;
+		if (!isNode(node)) return;
 		// The compiler's own functions, named `$$` as its names are, hold only its code.
 		if (
-			FUNCTIONS.has(n.type) &&
-			((n.id as Node | null)?.name as string | undefined)?.startsWith("$$")
+			FUNCTIONS.has(node.type) &&
+			((node.id as Node | null)?.name as string | undefined)?.startsWith("$$")
 		)
 			return;
 		// The innermost statement: a frontmatter's are in its component's function.
-		if (/(Statement|Declaration)$/.test(n.type)) statement = n;
-		if (n.type === "CallExpression") {
-			const callee = n.callee as Node;
+		if (/(Statement|Declaration)$/.test(node.type)) statement = node;
+		if (node.type === "CallExpression") {
+			const callee = node.callee as Node;
 			const keyed = module.keys.includes(callee.name as string);
-			const fn = unparenthesized(callee);
+			const fn = strip(callee) as Node;
 			// In a function TypeScript makes, a statement with no segment on its line is its
 			// own too: the inner namespace of `namespace A.B`.
 			const madeByTypeScript =
@@ -361,21 +403,21 @@ function instrumentFunctions(module: Module) {
 				(inTypeScript &&
 					module.positions?.sourceOf(statement.start, false) === null);
 			visit(fn, statement, !madeByTypeScript, madeByTypeScript);
-			for (const argument of n.arguments as Node[])
+			for (const argument of node.arguments as Node[])
 				visit(argument, statement, !keyed, inTypeScript);
 			return;
 		}
 		if (
-			FUNCTIONS.has(n.type) &&
+			FUNCTIONS.has(node.type) &&
 			written &&
-			((n.params as Node[])[0]?.name as string) !== "$$result"
+			((node.params as Node[])[0]?.name as string) !== "$$result"
 		) {
-			const body = n.body as Node;
+			const body = node.body as Node;
 			if (body.type === "BlockStatement")
-				module.edits.wrap(body.start + 1, body.start + 1, "$sb.unknown();", "");
+				module.edits.replace(body.start + 1, body.start + 1, "$sb.unknown();");
 			else module.edits.wrap(body.start, body.end, "($sb.unknown(),", ")");
 		}
-		for (const value of Object.values(n))
+		for (const value of Object.values(node))
 			visit(value, statement, true, inTypeScript);
 	};
 	for (const statement of module.program.body as Node[])
@@ -496,7 +538,7 @@ export class Realm {
 	/** Runs a statement of a module in a scope, and binds what it declares there. */
 	async declare(module: Module, scope: object, statement: Node): Promise<Ran> {
 		let names = declaredNames(statement);
-		let binders = this.#bindersOf(module, statement);
+		let binders = this.#bindersOf(module, statement, names);
 		let into = scope;
 		const expression = statement.expression as Node | undefined;
 		const call =
@@ -508,7 +550,7 @@ export class Realm {
 				? typeScriptDeclaration(
 						module,
 						statement,
-						unparenthesized(call.callee as Node),
+						strip(call.callee as Node) as Node,
 					)
 				: undefined;
 		if (source !== undefined) {
@@ -629,21 +671,15 @@ export class Realm {
 			: opaque(value);
 
 	/** What each name a statement declares is bound to, by what its source declares. */
-	#bindersOf(module: Module, statement: Node): Binder[] {
-		const names = declaredNames(statement);
-		const at = module.positions?.sourceOf(statement.start) ?? null;
-		const source = at === null ? undefined : module.declarations?.get(at);
+	#bindersOf(module: Module, statement: Node, names: string[]): Binder[] {
 		if (module.declarations === null) {
 			// What the module runner gives: an import, which the module runner awaits.
 			const imported = (statement.declarations as Node[] | undefined)?.every(
-				(d) =>
-					module.keys.includes(
-						(((d.init as Node)?.argument as Node)?.callee as Node)
-							?.name as string,
-					),
+				(d) => runnerImport(module, d) !== undefined,
 			);
 			return names.map(() => (imported ? plain : this.#bound));
 		}
+		const source = declarationAt(module, statement.start);
 		switch (source?.type) {
 			case "VariableDeclaration":
 				if (source.kind !== "const") return names.map(() => notKnown);
@@ -731,10 +767,18 @@ export class Realm {
 			| SourceMapPayload
 			| undefined;
 		const source = (raw?.sourcesContent as (string | null)[] | undefined)?.[0];
+		let positions: Positions | null = null;
 		let declarations: Map<number, Node> | null = null;
 		let template: Node | null = null;
 		let compiled: Module["compiled"] = null;
 		if (typeof source === "string") {
+			positions = new Positions(
+				code,
+				new SourceMap(raw as SourceMapPayload),
+				source,
+				// The realm's evaluator passes on Vite's.
+				runner.evaluator.startOffset as number,
+			);
 			if (file.endsWith(".astro")) {
 				template = this.dependencies.parseAstro(source).ast;
 				const written = this.dependencies.compiled(id);
@@ -763,16 +807,7 @@ export class Realm {
 			program: this.dependencies.parseSync(id, code, { lang: "js" })
 				.program as unknown as Node,
 			edits: new Edits(code),
-			positions:
-				raw && typeof source === "string"
-					? new Positions(
-							code,
-							new SourceMap(raw),
-							source,
-							// The realm's evaluator passes on Vite's.
-							runner.evaluator.startOffset as number,
-						)
-					: null,
+			positions,
 			declarations,
 			template,
 			compiled,

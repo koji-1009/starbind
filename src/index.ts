@@ -84,8 +84,8 @@ export default function starbind(): AstroIntegration {
 	let pagesKey = "";
 	/** The server whose SSR environment runs the modules: `astro dev`'s, or the one a build syncs with. */
 	let server: ViteDevServer | undefined;
-	/** What Astro's compile wrote for each template, as the servers' environments transformed it. */
-	const compiled: Compiled = new WeakMap();
+	/** What Astro's compile wrote for each template, as the server's SSR environment transformed it. */
+	const compiled: Compiled = new Map();
 
 	const relFromRoot = (absFile: string) =>
 		viteFile(path.relative(rootDir, absFile));
@@ -161,8 +161,7 @@ export default function starbind(): AstroIntegration {
 					...(rendered.html === null
 						? { bindings: [], diagnostics: [], counted: [] }
 						: parseAstroBindings(rendered)),
-					// Vite resolves a watched file as an import: only those that exist.
-					files: await existing(rendered.files),
+					files: [...rendered.files],
 				};
 				found.set(absFile, result);
 				report(absFile, result.diagnostics, logger, next);
@@ -175,6 +174,12 @@ export default function starbind(): AstroIntegration {
 					"",
 				);
 			}
+			// Vite resolves a watched file as an import: only those that exist.
+			const present = new Set(
+				await existing(new Set([...found.values()].flatMap((c) => c.files))),
+			);
+			for (const c of found.values())
+				c.files = c.files.filter((file) => present.has(file));
 			checked = found;
 			try {
 				await fs.mkdir(path.dirname(typesPath), { recursive: true });
@@ -316,7 +321,12 @@ export default function starbind(): AstroIntegration {
 				rootDir = fileURLToPath(config.root);
 				viteFile = (await fromAstro("vite")).normalizePath;
 				updateConfig({
-					vite: { plugins: [vitePlugin(logger), compiledTemplates(compiled)] },
+					vite: {
+						plugins: [
+							vitePlugin(logger),
+							compiledTemplates(compiled, () => server?.environments.ssr),
+						],
+					},
 				});
 			},
 			// The declarations need the server's modules, so they are written as Vite starts, to a

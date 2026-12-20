@@ -68,7 +68,7 @@ export async function project(
 	);
 	let server: ViteDevServer | undefined;
 	let astroConfig: AstroConfig | undefined;
-	const compiled: Compiled = new WeakMap();
+	const compiled: Compiled = new Map();
 	const astro = await dev({
 		...config,
 		root,
@@ -80,7 +80,13 @@ export async function project(
 				name: "server",
 				hooks: {
 					"astro:config:setup": ({ updateConfig }) => {
-						updateConfig({ vite: { plugins: [compiledTemplates(compiled)] } });
+						updateConfig({
+							vite: {
+								plugins: [
+									compiledTemplates(compiled, () => server?.environments.ssr),
+								],
+							},
+						});
 					},
 					"astro:config:done": ({ config: c }) => {
 						astroConfig = c;

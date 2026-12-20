@@ -13,11 +13,14 @@ import {
 	type Dependencies,
 	FUNCTIONS,
 	inOrder,
+	isNode,
 	type Module,
 	type Node,
 	opaque,
 	patternNames,
 	Realm,
+	runnerImport,
+	strip,
 	tracked,
 	UNKNOWN_HANDLER,
 	unknown,
@@ -26,7 +29,11 @@ import {
 /** A mark in rendered HTML: a kind, and the number of what it is in a table. */
 export const MARK = /\uE000([a-zA-Z])(\d*)\uE001/g;
 const mark = (kind: string, n: number | "" = "") => `\uE000${kind}${n}\uE001`;
-const BARE_PARAM = /^\uE000p\d+\uE001$/;
+/** A value not known in an id's text, which a binding's function is passed: its piece. */
+export const PARAM = /\uE000p(\d+)\uE001/;
+const BARE_PARAM = new RegExp(`^${PARAM.source}$`);
+/** Whether a value is text with a value not known in it. */
+const hasParam = (x: unknown) => typeof x === "string" && x.includes("\uE000p");
 /**
  * The key each spread whose properties are not known gives, which renders as an attribute: an
  * object keeps its keys in the order they are set, so those set after it are known.
@@ -53,6 +60,8 @@ interface Context {
 	page: boolean;
 	/** The files of the components rendering, outermost first. */
 	ancestry: string[];
+	/** What renders it and each value in it: Astro's container keeps a route for each render. */
+	container: Container;
 	route: Route | null;
 }
 const context = new AsyncLocalStorage<Context>();
@@ -118,7 +127,7 @@ interface Frame {
 type Call = (...args: never[]) => unknown;
 
 /** What the renderer calls of Astro's runtime (`astro/compiler-runtime`). */
-export interface Runtime {
+interface Runtime {
 	render: Call;
 	createComponent: Call;
 	addAttribute: Call;
@@ -131,26 +140,6 @@ export interface Runtime {
 /** What renders a component to a string: Astro's container. */
 interface Container {
 	renderToString(component: unknown, options: object): Promise<string>;
-}
-
-const WRAPPERS = new Set([
-	"ParenthesizedExpression",
-	"TSAsExpression",
-	"TSSatisfiesExpression",
-	"TSNonNullExpression",
-	"TSTypeAssertion",
-	"TSInstantiationExpression",
-]);
-
-/** An expression without what changes nothing of its value: `( )`, `as`, `!`. */
-function strip(node: Node | null | undefined): Node | null {
-	let n = node ?? null;
-	while (n !== null && WRAPPERS.has(n.type)) n = n.expression as Node;
-	return n;
-}
-
-function isNode(value: unknown): value is Node {
-	return typeof (value as Node | null)?.type === "string";
 }
 
 /**
@@ -199,17 +188,17 @@ const nodesByType = new WeakMap<Node, Map<string, Node[]>>();
 function nodesOf(root: Node, type: string): Node[] {
 	let nodes = nodesByType.get(root);
 	if (nodes === undefined) {
-		const found = new Map<string, Node[]>();
+		const all: Node[] = [];
 		const visit = (node: unknown): void => {
 			if (Array.isArray(node)) node.forEach(visit);
 			if (!isNode(node)) return;
-			found.set(node.type, [...(found.get(node.type) ?? []), node]);
+			all.push(node);
 			Object.values(node).forEach(visit);
 		};
 		visit(root);
-		for (const list of found.values()) list.sort((a, b) => a.start - b.start);
-		nodesByType.set(root, found);
-		nodes = found;
+		all.sort((a, b) => a.start - b.start);
+		nodes = Map.groupBy(all, (node) => node.type);
+		nodesByType.set(root, nodes);
 	}
 	return nodes.get(type) as Node[];
 }
@@ -230,18 +219,26 @@ export function sourceNode(
 	type: string,
 ): Node | null {
 	const { positions } = compiledOf(module);
-	const at = positions.sourceOf(codeAt, false) as number;
-	const node = nodesOf(module.template as Node, type).find(
-		(n) => n.start >= at,
+	const at = afterSpace(
+		positions.source,
+		positions.sourceOf(codeAt, false) as number,
 	);
-	const between = positions.source.slice(at, node?.start);
-	return node !== undefined && /^[ \t\n\f\r]*$/.test(between) ? node : null;
+	return (
+		nodesOf(module.template as Node, type).find((n) => n.start === at) ?? null
+	);
+}
+
+/** Where the HTML whitespace at `from` ends: the compiler leaves it out before an element. */
+function afterSpace(source: string, from: number): number {
+	const space = /[ \t\n\f\r]*/y;
+	space.lastIndex = from;
+	space.exec(source);
+	return space.lastIndex;
 }
 
 /**
  * Where a source opens an element with `open` (`<` and its name): at `from`, or after the
- * HTML whitespace there, which the compiler leaves out before an element; else null, as for no
- * `from`.
+ * HTML whitespace there; else null, as for no `from`.
  */
 function opensAt(
 	source: string,
@@ -249,14 +246,12 @@ function opensAt(
 	open: string,
 ): number | null {
 	if (from == null) return null;
-	const space = /[ \t\n\f\r]*/y;
-	space.lastIndex = from;
-	space.exec(source);
-	const end = space.lastIndex + open.length;
+	const at = afterSpace(source, from);
+	const end = at + open.length;
 	// The source writes `{` after a name for an attribute.
-	return source.startsWith(open, space.lastIndex) &&
+	return source.startsWith(open, at) &&
 		/^[\s/>{]/.test(source.slice(end, end + 1))
-		? space.lastIndex
+		? at
 		: null;
 }
 
@@ -309,10 +304,9 @@ export class Renderer {
 	/** What is known as it is, once bound to a name: components, markup, a page's props. */
 	readonly #known = new WeakSet<object>();
 	readonly #frames: Frame[] = [];
-	#wrapped: Record<string, unknown> | undefined;
 	// Set by `start`, from the module runner the templates run in.
 	runtime!: Runtime;
-	container!: Container;
+	#container!: () => Promise<Container>;
 	#valueComponent: unknown;
 
 	constructor(dependencies: Dependencies) {
@@ -340,7 +334,7 @@ export class Renderer {
 				]),
 			);
 		this.runtime = runtime;
-		this.container = await experimental_AstroContainer.create({ astroConfig });
+		this.#container = () => experimental_AstroContainer.create({ astroConfig });
 		this.#valueComponent = runtime.createComponent(((
 			_: unknown,
 			props: { value: unknown },
@@ -348,9 +342,10 @@ export class Renderer {
 	}
 
 	/** Renders a component: its HTML, marked. */
-	render(component: unknown, page: boolean, route: Route | null) {
-		return context.run({ page, ancestry: [], route }, () =>
-			this.container.renderToString(component, {}),
+	async render(component: unknown, page: boolean, route: Route | null) {
+		const container = await this.#container();
+		return context.run({ page, ancestry: [], route, container }, () =>
+			container.renderToString(component, {}),
 		);
 	}
 
@@ -359,8 +354,9 @@ export class Renderer {
 	 * reads (`renderChild`), and so throws.
 	 */
 	async #renderValue(value: unknown): Promise<string | null> {
+		const { container } = context.getStore() as Context;
 		try {
-			return await this.container.renderToString(this.#valueComponent, {
+			return await container.renderToString(this.#valueComponent, {
 				props: { value },
 			});
 		} catch {
@@ -539,21 +535,22 @@ export class Renderer {
 		},
 		attr: (k: number, fn: () => unknown) =>
 			this.#attempt(fn, () => this.#html(mark("u", k))),
-		id: (k: number, whole: number, fn: () => unknown) =>
-			this.#idAttribute(
-				this.#text(fn, () => mark("p", whole)),
-				k,
-			),
+		/** The `id` attribute Astro renders for a value: its text in the table, marked. */
+		id: (k: number, whole: number, fn: () => unknown) => {
+			const value = this.#text(fn, () => mark("p", whole));
+			return this.runtime.addAttribute(
+				(this.#idMark(value, k) ?? value) as never,
+				"id" as never,
+			);
+		},
 		piece: (p: number, fn: () => unknown) => this.#text(fn, () => mark("p", p)),
 		plus: (p: number, left: () => unknown, right: () => unknown) => {
 			const a = left();
 			const b = right();
-			const marked = (x: unknown) =>
-				typeof x === "string" && x.includes("\uE000p");
 			// `+` joins strings; a value not known may be a number, which it would add.
 			const isString = (x: unknown) =>
 				typeof x === "string" && !BARE_PARAM.test(x);
-			if (!marked(a) && !marked(b)) return (a as number) + (b as number);
+			if (!hasParam(a) && !hasParam(b)) return (a as number) + (b as number);
 			return isString(a) || isString(b) ? `${a}${b}` : mark("p", p);
 		},
 		prop: (fn: () => unknown) =>
@@ -561,11 +558,7 @@ export class Renderer {
 				() => {
 					const value = fn();
 					// A page renders only what its ids are: one made of values not known is not known.
-					if (
-						(context.getStore() as Context).page &&
-						typeof value === "string" &&
-						value.includes("\uE000p")
-					)
+					if ((context.getStore() as Context).page && hasParam(value))
 						unknown();
 					return value;
 				},
@@ -618,14 +611,15 @@ export class Renderer {
 		},
 	};
 
-	/** The `id` attribute Astro renders for a value: its text in the table, marked. */
-	#idAttribute(value: unknown, hole: number | null) {
-		const rendered = String(
-			this.runtime.addAttribute(value as never, "id" as never),
-		);
-		if (!rendered.endsWith('"')) return this.#html(rendered);
-		const n = this.ids.push({ value: String(value), hole }) - 1;
-		return this.runtime.addAttribute(mark("v", n) as never, "id" as never);
+	/**
+	 * The mark of an id Astro renders with a value, which the browser keeps: its text in the
+	 * table; null for one it renders without.
+	 */
+	#idMark(value: unknown, hole: number | null): string | null {
+		const rendered = this.runtime.addAttribute(value as never, "id" as never);
+		return String(rendered).endsWith('"')
+			? mark("v", this.ids.push({ value: String(value), hole }) - 1)
+			: null;
 	}
 
 	/**
@@ -686,7 +680,7 @@ export class Renderer {
 			mark("x"),
 			...maybe(...content),
 		];
-		this.#wrapped ??= {
+		return {
 			...namespace,
 			render: (...args: never[]) => {
 				const template = real.render(...args) as object;
@@ -740,14 +734,8 @@ export class Renderer {
 							.filter(([, value]) => value !== NOT_KNOWN)
 							.map(([key, value]) => [
 								key,
-								key.toLowerCase() === "id" &&
-								String(
-									real.addAttribute(value as never, key as never),
-								).endsWith('"')
-									? mark(
-											"v",
-											this.ids.push({ value: String(value), hole: null }) - 1,
-										)
+								key.toLowerCase() === "id"
+									? (this.#idMark(value, null) ?? value)
 									: value,
 							]),
 					);
@@ -787,7 +775,6 @@ export class Renderer {
 				];
 			},
 		};
-		return this.#wrapped;
 	}
 
 	/** Puts the marks and the helpers into the code of an `.astro` module. */
@@ -800,20 +787,14 @@ export class Renderer {
 		const runtime = new Set(
 			(module.program.body as Node[]).flatMap((s) => {
 				const [d] = (s.declarations ?? []) as Node[];
-				const call = (d?.init as Node | undefined)?.argument as
-					| Node
-					| undefined;
+				const call = runnerImport(module, d);
 				const options = (call?.arguments as Node[] | undefined)?.[1];
 				const names = (options?.properties as Node[] | undefined)?.find(
 					(p) => (p.key as Node).value === "importedNames",
 				)?.value as Node | undefined;
-				const imported =
-					module.keys.includes(
-						(call?.callee as Node | undefined)?.name as string,
-					) &&
-					(names?.elements as Node[] | undefined)?.some(
-						(e) => e.value === "createComponent",
-					) === true;
+				const imported = (names?.elements as Node[] | undefined)?.some(
+					(e) => e.value === "createComponent",
+				);
 				return imported ? patternNames(d?.id as Node) : [];
 			}),
 		);
@@ -889,7 +870,7 @@ export class Renderer {
 				const right = node.right as Node;
 				const p = piece(src);
 				edits.wrap(node.start, node.end, `$sb.plus(${p},()=>(`, "))");
-				edits.wrap(left.end, right.start, "", "", "),()=>(");
+				edits.replace(left.end, right.start, "),()=>(");
 				pieces(left, src.left as Node);
 				pieces(right, src.right as Node);
 			} else
@@ -897,13 +878,8 @@ export class Renderer {
 		};
 
 		/** Whether code writes markup: a `render` template in it. */
-		const writesMarkup = (node: unknown): boolean =>
-			Array.isArray(node)
-				? node.some(writesMarkup)
-				: isNode(node) &&
-					((node.type === "TaggedTemplateExpression" &&
-						runtimeName(node.tag) === "render") ||
-						Object.values(node).some(writesMarkup));
+		const writesMarkup = (node: Node) =>
+			run.some((t) => t.start >= node.start && t.end <= node.end);
 		/**
 		 * Passes on a value a tag gives (a prop, a spread, a slot's name), marked if not known; one
 		 * that writes markup it may render is not known as the hole it is in.
@@ -953,10 +929,7 @@ export class Renderer {
 				return;
 			}
 			if (!isNode(node)) return;
-			if (
-				node.type === "TaggedTemplateExpression" &&
-				runtimeName(node.tag) === "render"
-			) {
+			if (run.includes(node)) {
 				inHole?.nested.push({ node, shadowed });
 				const quasi = node.quasi as Node;
 				for (const q of quasi.quasis as Node[])
@@ -964,7 +937,7 @@ export class Renderer {
 						.slice(q.start, q.end)
 						.matchAll(/<[A-Za-z]/g)) {
 						const at = q.start + m.index;
-						edits.wrap(at, at, mark("e", site(twin(q).start + m.index)), "");
+						edits.replace(at, at, mark("e", site(twin(q).start + m.index)));
 					}
 				for (const e of quasi.expressions as Node[]) visitHole(e, shadowed);
 				return;
@@ -1002,11 +975,9 @@ export class Renderer {
 						false,
 					))
 						edits.wrap(r.start, r.end, "{$sb.returns();", "}");
-					edits.wrap(
+					edits.replace(
 						body.start,
 						body.end,
-						"",
-						"",
 						`{return $sb.body(${k},${params.join()})}`,
 					);
 					return visit(body.body, null, []);
@@ -1055,33 +1026,31 @@ export class Renderer {
 					attribute: attributeName,
 					expression: expression ?? null,
 				}) - 1;
-			if (name === "addAttribute" && typeof attribute?.value === "string") {
+			const named =
+				name === "addAttribute" && typeof attribute?.value === "string"
+					? attribute.value
+					: undefined;
+			if (named?.toLowerCase() === "id") {
 				const v = value as Node;
-				if (attribute.value.toLowerCase() === "id") {
-					// The source writes the id's expression in `{…}`.
-					const source = sourceNode(module, twin(e).start, "JSXAttribute");
-					const expression = ((source as Node).value as Node)
-						.expression as Node;
-					const k = hole("id", expression);
-					const whole = piece(expression);
-					edits.wrap(e.start, v.start, "", "", `$sb.id(${k},${whole},()=>(`);
-					edits.wrap(v.end, e.end, "", "", "))");
-					pieces(v, expression);
-					return visit(v, null, shadowed);
-				}
-				const k = hole(attribute.value);
-				edits.wrap(e.start, e.end, `$sb.attr(${k},()=>(`, "))");
-				return visit(e, null, shadowed);
+				// The source writes the id's expression in `{…}`.
+				const source = sourceNode(module, twin(e).start, "JSXAttribute");
+				const expression = ((source as Node).value as Node).expression as Node;
+				const k = hole("id", expression);
+				const whole = piece(expression);
+				edits.replace(e.start, v.start, `$sb.id(${k},${whole},()=>(`);
+				edits.replace(v.end, e.end, "))");
+				pieces(v, expression);
+				return visit(v, null, shadowed);
 			}
-			if (name === "spreadAttributes") {
-				const k = hole(null);
+			if (named !== undefined || name === "spreadAttributes") {
+				const k = hole(named ?? null);
 				edits.wrap(e.start, e.end, `$sb.attr(${k},()=>(`, "))");
 				return visit(e, null, shadowed);
 			}
 			const k = hole("");
 			// A value a hole awaits is the request's: the hole is not known.
 			if (ownNodes(e, "AwaitExpression").length > 0)
-				edits.wrap(e.start, e.end, "", "", `$sb.hole(${k},null,$$scope)`);
+				edits.replace(e.start, e.end, `$sb.hole(${k},null,$$scope)`);
 			else edits.wrap(e.start, e.end, `$sb.hole(${k},()=>(`, "),$$scope)");
 			visit(e, this.holes[k] as Hole, shadowed);
 		};
@@ -1100,13 +1069,13 @@ export interface Rendered {
 }
 
 /** A template Astro cannot build, which it reports: its file, and the module that failed. */
-export interface Reported {
+interface Reported {
 	html: null;
 	files: Set<string>;
 }
 
 /** The templates of a Vite server's SSR environment, run by one module runner. */
-export interface Templates {
+interface Templates {
 	/** A template's component, rendered on its own or as a page. */
 	render(
 		file: string,
@@ -1118,26 +1087,28 @@ export interface Templates {
 	close(): Promise<void>;
 }
 
-/** What Astro's compile wrote for each `.astro` module, by the environment and the module's id. */
-export type Compiled = WeakMap<object, Map<string, Compile>>;
+/** What Astro's compile wrote for each `.astro` module the templates run, by the module's id. */
+export type Compiled = Map<string, Compile>;
 
 /**
- * Keeps the code and map of each `.astro` module as Astro's compile wrote it: Vite passes on
- * only the map of all its plugins, in which one that prints the module again (`vite:define`)
- * may place no element of a template.
+ * Keeps the code and map of each `.astro` module as Astro's compile wrote it in `ssr`, the
+ * environment the templates run in: Vite passes on only the map of all its plugins, in which
+ * one that prints the module again (`vite:define`) may place no element of a template.
  */
-export function compiledTemplates(compiled: Compiled): Plugin {
+export function compiledTemplates(
+	compiled: Compiled,
+	ssr: () => object | undefined,
+): Plugin {
 	return {
 		name: "vite-plugin-starbind-compiled",
 		transform: {
 			filter: { id: /\.astro$/ },
 			handler(code, id) {
-				const byId = compiled.get(this.environment) ?? new Map();
-				byId.set(id, {
+				if (this.environment !== ssr()) return;
+				compiled.set(id, {
 					code,
 					map: this.getCombinedSourcemap() as unknown as Compile["map"],
 				});
-				compiled.set(this.environment, byId);
 			},
 		},
 	};
@@ -1166,8 +1137,7 @@ export async function openTemplates(
 		parseSync: vite.parseSync,
 		parseAstro: (source) => compiler.parse(source),
 		moduleRunner: await fromAstro("vite/module-runner"),
-		compiled: (id) =>
-			(compiled.get(ssr) as Map<string, Compile>).get(id) as Compile,
+		compiled: (id) => compiled.get(id) as Compile,
 	});
 	const runner: ModuleRunner = vite.createServerModuleRunner(ssr, {
 		hmr: false,
