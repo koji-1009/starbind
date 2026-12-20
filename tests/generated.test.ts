@@ -9,16 +9,16 @@ import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
 import { generateTypeDeclarationBlock } from "../src/codegen.ts";
-import { parseAstroBindings } from "../src/parser.ts";
+import { project } from "./project.ts";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 
-const parsed = parseAstroBindings(
-	await readFile(
-		path.join(here, "fixtures/components/OrderForm.astro"),
-		"utf8",
-	),
-).bindings;
+const astro = await project();
+afterAll(() => astro.close());
+const bindingsOf = async (source: string) =>
+	(await astro.parse(source)).bindings;
+const fixture = (name: string) =>
+	readFile(path.join(here, `fixtures/components/${name}.astro`), "utf8");
 
 /** Tags lib.dom maps in each of its tag name maps, and tags it does not. */
 const TAGS = `<div>
@@ -47,31 +47,25 @@ describe("the generated declaration", () => {
 			generateTypeDeclarationBlock(
 				"components/OrderForm",
 				"src/components/OrderForm.astro",
-				parsed,
+				await bindingsOf(await fixture("OrderForm")),
 			) +
 				"\n" +
 				generateTypeDeclarationBlock(
 					"components/Tags",
 					"src/components/Tags.astro",
-					parseAstroBindings(TAGS).bindings,
+					await bindingsOf(TAGS),
 				) +
 				"\n" +
 				generateTypeDeclarationBlock(
 					"pages/[slug]",
 					"src/pages/[slug].astro",
-					parseAstroBindings(`<article><h1 id="title"></h1></article>`)
-						.bindings,
+					await bindingsOf(`<article><h1 id="title"></h1></article>`),
 				) +
 				"\n" +
 				generateTypeDeclarationBlock(
 					"components/Rows",
 					"src/components/Rows.astro",
-					parseAstroBindings(
-						await readFile(
-							path.join(here, "fixtures/components/Rows.astro"),
-							"utf8",
-						),
-					).bindings,
+					await bindingsOf(await fixture("Rows")),
 				),
 		);
 		await writeFile(

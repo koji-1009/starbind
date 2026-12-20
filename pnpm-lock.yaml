@@ -184,10 +184,6 @@ settings:
 importers:
 
   .:
-    dependencies:
-      '@astrojs/compiler-rs':
-        specifier: ^0.6.0
-        version: 0.6.0
     devDependencies:
       '@biomejs/biome':
         specifier: 2.6.11

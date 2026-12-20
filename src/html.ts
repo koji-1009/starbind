@@ -3,8 +3,78 @@
 
 import type { Namespace } from "./dom-types.ts";
 
+/** The parts of a table, which the parser ignores outside one. */
+const TABLE_PARTS = [
+	"caption",
+	"col",
+	"colgroup",
+	"tbody",
+	"thead",
+	"tfoot",
+	"tr",
+	"td",
+	"th",
+];
+
+/**
+ * HTML elements whose start tag the browser's parser may make no element of, by the elements
+ * open around it (the HTML standard's "in body" insertion mode), which include those of the page
+ * a component is placed in: an id on one renders twice for certain only where the elements the
+ * template opens around it keep it (`keeps`).
+ */
+const DROPPABLE: ReadonlySet<string> = new Set([
+	...TABLE_PARTS,
+	// Ignored in the body.
+	"head",
+	"frame",
+	// Ignored once the body has content.
+	"frameset",
+	// A second one makes no element: it gives the first the attributes it lacks.
+	"html",
+	"body",
+	// Ignored while a form is open: one the page opens may be, around anything the template opens.
+	"form",
+	// Closes the select it is in, and makes no element.
+	"select",
+]);
+
+/**
+ * Elements that end the scope the parser looks for a `<select>` in, as Chromium does (the HTML
+ * standard's "has an element in scope"), but those in a table and those whose content is not in
+ * the document (`<html>`, `<template>`): a `<select>` the page opens is not found past one.
+ */
+const SCOPE_ENDS: Readonly<Record<Namespace, ReadonlySet<string>>> = {
+	html: new Set(["applet", "marquee", "object", "table"]),
+	mathml: new Set(["mi", "mo", "mn", "ms", "mtext", "annotation-xml"]),
+	svg: new Set(["foreignObject", "desc", "title"]),
+};
+
+/**
+ * Whether the elements the template opens around a droppable element keep it wherever the
+ * component is placed: a part of a table, a `<table>` (which the parser always makes); a
+ * `<select>`, an element nearer than any `<select>` that ends the scope it is looked for in.
+ */
+function keeps(around: OpenElements, tag: string): boolean {
+	if (tag === "select") {
+		const nearest = around.findLast(
+			(e) =>
+				SCOPE_ENDS[e.ns].has(e.tag) || (e.ns === "html" && e.tag === "select"),
+		);
+		return nearest !== undefined && nearest.tag !== "select";
+	}
+	return (
+		TABLE_PARTS.includes(tag) &&
+		around.some((e) => e.ns === "html" && e.tag === "table")
+	);
+}
+
+/** The browser's input stream reads CR and CRLF as LF, and NUL in an attribute as U+FFFD. */
+export function asRead(text: string): string {
+	return text.replace(/\r\n?/g, "\n").replaceAll("\0", "\uFFFD");
+}
+
 /** An element the parser has open. */
-export interface OpenElement {
+interface OpenElement {
 	/** The tag name the element has: `div`, `foreignObject`. */
 	tag: string;
 	ns: Namespace;
@@ -19,11 +89,15 @@ export interface OpenElement {
 /** The open elements, outermost first. Below them is the HTML element the template is in. */
 export type OpenElements = readonly OpenElement[];
 
-/** What a start tag makes: the element's tag name and namespace, and the open elements after it. */
+/**
+ * What a start tag makes: the element's tag name and namespace, the open elements after it, and
+ * whether the parser may make no element of it, as the page it is placed in decides.
+ */
 export interface Placed {
 	tag: string;
 	ns: Namespace;
 	open: OpenElements;
+	droppable: boolean;
 }
 
 /** SVG tag names the parser gives their case, by their lower case. */
@@ -124,7 +198,12 @@ export function start(
 		) {
 			const name = ns === "svg" ? (SVG_TAG_NAMES.get(tag) ?? tag) : tag;
 			const element = { tag: name, ns, takes: takes(name, ns, attrs) };
-			return { tag: name, ns, open: selfClosing ? open : [...open, element] };
+			return {
+				tag: name,
+				ns,
+				open: selfClosing ? open : [...open, element],
+				droppable: false,
+			};
 		}
 		// An HTML tag closes SVG and MathML elements up to one whose content is HTML.
 		const kept = open.findLastIndex(
@@ -136,7 +215,12 @@ export function start(
 		tag === "svg" ? "svg" : tag === "math" ? "mathml" : "html";
 	const closed = ns === "html" ? VOID_ELEMENTS.has(tag) : selfClosing;
 	const element = { tag, ns, takes: null };
-	return { tag, ns, open: closed ? rest : [...rest, element] };
+	return {
+		tag,
+		ns,
+		open: closed ? rest : [...rest, element],
+		droppable: DROPPABLE.has(tag) && !keeps(rest, tag),
+	};
 }
 
 /**
@@ -155,7 +239,7 @@ export function end(open: OpenElements, tag: string): OpenElements {
 }
 
 /** An attribute of a tag. */
-export interface TagAttribute {
+interface TagAttribute {
 	/** In lower case. */
 	name: string;
 	/** The value as written, quotes included; null when there is none. */
@@ -165,6 +249,8 @@ export interface TagAttribute {
 }
 
 export interface Tag {
+	/** Where the tag starts, at its `<`. */
+	start: number;
 	/** In lower case. */
 	name: string;
 	isEnd: boolean;
@@ -181,26 +267,34 @@ function isSpace(c: string | undefined): boolean {
 
 const COMMENT_END = /--!?>/g;
 
-/** Where the text after `<!…` starts: a comment, a CDATA section, or up to `>`. */
-function skipDeclaration(text: string, at: number, cdata: boolean): number {
+/**
+ * Where the text after `<!…` starts: a comment, a CDATA section, or up to `>`; null when the
+ * text ends in it.
+ */
+function skipDeclaration(
+	text: string,
+	at: number,
+	cdata: boolean,
+): number | null {
 	if (text.startsWith("<!--", at)) {
 		// `<!-->` and `<!--->` are whole comments.
 		const abrupt = /^-?>/.exec(text.slice(at + 4, at + 6));
 		if (abrupt !== null) return at + 4 + abrupt[0].length;
 		COMMENT_END.lastIndex = at + 4;
 		const close = COMMENT_END.exec(text);
-		return close === null ? text.length : close.index + close[0].length;
+		return close === null ? null : close.index + close[0].length;
 	}
 	if (cdata && text.startsWith("<![CDATA[", at)) {
 		const close = text.indexOf("]]>", at + 9);
-		return close < 0 ? text.length : close + 3;
+		return close < 0 ? null : close + 3;
 	}
-	return skipPast(text, ">", at);
+	return skipPast(text, at);
 }
 
-function skipPast(text: string, char: string, at: number): number {
-	const i = text.indexOf(char, at);
-	return i < 0 ? text.length : i + 1;
+/** Where the text after the next `>` starts; null when there is none. */
+function skipPast(text: string, at: number): number | null {
+	const i = text.indexOf(">", at);
+	return i < 0 ? null : i + 1;
 }
 
 /** The tag whose name starts at `nameAt`; null when the text ends in it. */
@@ -219,7 +313,15 @@ function readTag(text: string, nameAt: number, isEnd: boolean): Tag | null {
 		while (isSpace(text[j])) j++;
 		const c = text[j];
 		if (c === undefined) return null;
-		if (c === ">") return { name, isEnd, attrs, selfClosing, next: j + 1 };
+		if (c === ">")
+			return {
+				start: nameAt - (isEnd ? 2 : 1),
+				name,
+				isEnd,
+				attrs,
+				selfClosing,
+				next: j + 1,
+			};
 		if (c === "/") {
 			j++;
 			selfClosing = text[j] === ">";
@@ -256,35 +358,46 @@ function readTag(text: string, nameAt: number, isEnd: boolean): Tag | null {
 }
 
 /**
- * The next tag in `text` from `from`, read as the browser reads markup outside an element
- * whose content is text; null when there is none. Comments, doctypes and, with `cdata` (in
- * SVG and MathML), CDATA sections are skipped.
+ * The markup at `at`, a `<`, read as the browser reads markup outside an element whose
+ * content is text: a tag; else where the text after it starts, past a comment, a doctype, a
+ * CDATA section with `cdata` (in SVG and MathML), or the `<` when it is text; null when the
+ * text ends in it, as text that follows it may finish it.
+ */
+export function markupAt(
+	text: string,
+	at: number,
+	cdata: boolean,
+): Tag | number | null {
+	const next = text[at + 1];
+	if (next === undefined) return null;
+	if (next === "!") return skipDeclaration(text, at, cdata);
+	if (next === "?") return skipPast(text, at);
+	const isEnd = next === "/";
+	const nameAt = isEnd ? at + 2 : at + 1;
+	if (/[A-Za-z]/.test(text.slice(nameAt, nameAt + 1)))
+		return readTag(text, nameAt, isEnd);
+	// `</>` is dropped, and `</` before anything but a letter starts a comment up to `>`;
+	// `<` before anything but a letter is text.
+	return isEnd ? skipPast(text, nameAt) : nameAt;
+}
+
+/**
+ * The next tag in `text` from `from` ([markupAt]); where markup the text ends in starts; null
+ * when there is neither.
  */
 export function nextTag(
 	text: string,
 	from: number,
 	cdata: boolean,
-): Tag | null {
+): Tag | number | null {
 	let at = from;
 	for (;;) {
 		at = text.indexOf("<", at);
 		if (at < 0) return null;
-		const next = text[at + 1];
-		if (next === "!") {
-			at = skipDeclaration(text, at, cdata);
-			continue;
-		}
-		if (next === "?") {
-			at = skipPast(text, ">", at);
-			continue;
-		}
-		const isEnd = next === "/";
-		const nameAt = isEnd ? at + 2 : at + 1;
-		if (/[A-Za-z]/.test(text.slice(nameAt, nameAt + 1)))
-			return readTag(text, nameAt, isEnd);
-		// `</>` is dropped, and `</` before anything but a letter starts a comment up to `>`;
-		// `<` before anything but a letter is text.
-		at = isEnd ? skipPast(text, ">", nameAt) : nameAt;
+		const markup = markupAt(text, at, cdata);
+		if (markup === null) return at;
+		if (typeof markup !== "number") return markup;
+		at = markup;
 	}
 }
 
@@ -294,4 +407,18 @@ export function textEnd(text: string, from: number, tag: string): number {
 	const close = new RegExp(`</${tag}[\\t\\n\\f\\r />]`, "gi");
 	close.lastIndex = from;
 	return close.exec(text)?.index ?? text.length;
+}
+
+/**
+ * Where an end tag of the element whose content the text from `from` is may start, at the
+ * text's end, as text that follows it may finish it; null when there is none.
+ */
+export function endTagStart(
+	text: string,
+	from: number,
+	tag: string,
+): number | null {
+	const at = text.lastIndexOf("<");
+	if (tag === "plaintext" || at < from) return null;
+	return `</${tag}`.startsWith(text.slice(at).toLowerCase()) ? at : null;
 }

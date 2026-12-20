@@ -150,24 +150,28 @@ describe("an Astro project using starbind", { timeout: 120_000 }, () => {
 		});
 	});
 
-	test("in astro dev, creating a module a component imports its ids from reaches the component's module", async () => {
+	test("in astro dev, a component that imports a module not found binds nothing, as Astro cannot render it, until the module is created and the component changes", async () => {
 		const file = path.join(app, "src/components/ServerClock.astro");
 		const later = path.join(app, "src/components/later.ts");
 		const original = await readFile(file, "utf8");
+		// The checkout may end its lines with \r\n, as Git does on Windows.
+		const importing = `${original.replace(/^---\r?\n/, '---\nimport { LATER } from "./later";\n')}\n<i id={LATER}></i><i id="waiting"></i>\n`;
 		await serve("dev", async (url) => {
 			const module = () => serverClockModule(url);
+			expect(await module()).toContain('"bound-at"');
 			try {
-				await writeFile(
-					file,
-					// The checkout may end its lines with \r\n, as Git does on Windows.
-					`${original.replace(/^---\r?\n/, '---\nimport { LATER } from "./later";\n')}\n<i id={LATER}></i><i id="waiting"></i>\n`,
-				);
-				await expect.poll(module, { timeout: 30_000 }).toContain('"waiting"');
-				expect(await module()).not.toContain('"createdLater"');
+				await writeFile(file, importing);
+				await expect
+					.poll(module, { timeout: 30_000 })
+					.not.toContain('"bound-at"');
+				expect(await module()).not.toContain('"waiting"');
+				// Vite keeps the component as it transformed it, the import not resolved.
 				await writeFile(later, `export const LATER = "created-later";\n`);
+				await writeFile(file, `${importing}\n`);
 				await expect
 					.poll(module, { timeout: 30_000 })
 					.toContain('"createdLater"');
+				expect(await module()).toContain('"waiting"');
 			} finally {
 				await writeFile(file, original);
 				await rm(later, { force: true });

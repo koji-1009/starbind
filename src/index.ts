@@ -5,28 +5,45 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import type { AstroIntegration, AstroIntegrationLogger } from "astro";
-import type { Plugin } from "vite";
+import type {
+	AstroConfig,
+	AstroIntegration,
+	AstroIntegrationLogger,
+} from "astro";
+import type { Plugin, ViteDevServer } from "vite";
 import {
 	generateRuntimeModule,
 	generateTypeDeclarationBlock,
 } from "./codegen.ts";
-import type { ModuleSource } from "./evaluate.ts";
-import { pageDiagnostics, type Template } from "./page.ts";
 import {
 	type BindingDiagnostic,
 	type ParsedAstroBindings,
+	pageDiagnostics,
 	parseAstroBindings,
 } from "./parser.ts";
+import {
+	type Compiled,
+	compiledTemplates,
+	fromAstro,
+	openTemplates,
+	type Route,
+} from "./render.ts";
 
-/** The id Vite resolves a specifier to from a file; null when it resolves none. */
-type Resolver = (specifier: string, importer: string) => Promise<string | null>;
+/** What a check finds of a template, and the files it reads, as Vite names them. */
+type Checked = ParsedAstroBindings & { files: string[] };
 
-/** What a check finds of a template. */
-type Checked = Pick<ParsedAstroBindings, "bindings" | "diagnostics">;
-
-/** Reads a module a specifier names from a file, if it was read before; else null. */
-type Read = (specifier: string, importer: string) => ModuleSource | null;
+/** The files of `files` that exist. */
+async function existing(files: Iterable<string>): Promise<string[]> {
+	const found = await Promise.all(
+		[...files].map((file) =>
+			fs.access(file).then(
+				() => [file],
+				() => [],
+			),
+		),
+	);
+	return found.flat();
+}
 
 const VIRTUAL_PREFIX = "starbind:";
 const RESOLVED_VIRTUAL_PREFIX = `\0${VIRTUAL_PREFIX}`;
@@ -40,112 +57,42 @@ const HEADER = [
 	"",
 ];
 
-/** A resolver from Vite's `resolve` or `resolveId`, which give a resolved id, or null. */
-function toResolver(
-	resolve: (
-		specifier: string,
-		importer: string,
-	) => Promise<{ id: string } | null | undefined>,
-): Resolver {
-	return async (specifier, importer) =>
-		(await resolve(specifier, importer))?.id ?? null;
-}
-
-function toPosixPath(p: string): string {
-	return p.split(path.sep).join("/");
-}
-
-/** A file as Vite names it, in its ids and in the file hotUpdate is passed: with `/`, on Windows too. */
-function viteFile(file: string): string {
-	return toPosixPath(path.resolve(file));
-}
-
-/**
- * The modules a pass reads, found as Vite finds them. A run reads them synchronously: the
- * first time a specifier is asked for, the run gets null, and runs again once it is resolved
- * and read, until it asks for nothing new.
- */
-class Modules {
-	readonly #resolver: Resolver;
-	readonly #known = new Map<string, ModuleSource | null>();
-	/** The files read. */
-	readonly files = new Set<string>();
-	/** Whether a specifier resolved to no file a pass could read. */
-	unresolved = false;
-
-	constructor(resolver: Resolver) {
-		this.#resolver = resolver;
-	}
-
-	async #load(
-		specifier: string,
-		importer: string,
-	): Promise<ModuleSource | null> {
-		// A virtual module, or a module left to run time, is no file; an id may carry a query.
-		// The file is kept as Vite names it.
-		const id = (await this.#resolver(specifier, importer))?.split("?")[0];
-		const source =
-			id !== undefined && path.isAbsolute(id)
-				? await fs.readFile(id, "utf8").catch(() => null)
-				: null;
-		if (source === null) {
-			this.unresolved = true;
-			return null;
-		}
-		this.files.add(id as string);
-		return { id: id as string, source };
-	}
-
-	async settle<T>(run: (read: Read) => T): Promise<T> {
-		for (;;) {
-			const asked = new Map<string, [string, string]>();
-			const result = run((specifier, importer) => {
-				const key = `${importer}\0${specifier}`;
-				const known = this.#known.get(key);
-				if (known !== undefined) return known;
-				asked.set(key, [specifier, importer]);
-				return null;
-			});
-			if (asked.size === 0) return result;
-			await Promise.all(
-				[...asked].map(async ([key, [specifier, importer]]) => {
-					this.#known.set(key, await this.#load(specifier, importer));
-				}),
-			);
-		}
-	}
-}
-
-/** A template's bindings, its frontmatter's imports read from the template's file. */
-function parseTemplate(file: string, source: string, read: Read) {
-	return parseAstroBindings(source, (specifier, importer) =>
-		read(specifier, importer ?? file),
-	);
-}
-
 export default function starbind(): AstroIntegration {
 	// Set by astro:config:setup, which Astro runs first.
 	let srcDir: string;
 	let rootDir: string;
-	/** Set by astro:config:done, which Astro runs before it starts Vite. */
+	/**
+	 * A path as Vite names a file, in its ids and in the file hotUpdate is passed: with `/`, on
+	 * Windows too.
+	 */
+	let viteFile: typeof import("vite").normalizePath;
+	/**
+	 * Set by astro:config:done, which Astro runs before it starts Vite, with the config every
+	 * integration's setup has updated.
+	 */
 	let typesPath: string;
+	let astroConfig: AstroConfig;
 	let timestamp = -1;
 	/** `astro dev`: an error in the types fails no start; loading the module shows it. */
 	let dev: boolean;
-	/** The pages' templates, from astro:routes:resolved: the project's and those integrations add. */
-	let pages: string[] = [];
 	/**
-	 * Resolves a specifier as the SSR environment of the server Vite started does: astro dev's,
-	 * or the one astro build starts to sync content. Set by configureServer.
+	 * The pages' templates, from astro:routes:resolved: the project's and those integrations
+	 * add, each with what its route decides of `Astro` (of a page two routes render, nothing).
 	 */
-	let resolveOnServer: Resolver | undefined;
+	let pages = new Map<string, Route | null>();
+	/** What the pages were resolved from, to tell a change of them. */
+	let pagesKey = "";
+	/** The server whose SSR environment runs the modules: `astro dev`'s, or the one a build syncs with. */
+	let server: ViteDevServer | undefined;
+	/** What Astro's compile wrote for each template, as the server's SSR environment transformed it. */
+	const compiled: Compiled = new Map();
 
 	const relFromRoot = (absFile: string) =>
-		toPosixPath(path.relative(rootDir, absFile));
+		viteFile(path.relative(rootDir, absFile));
 
 	/** `components/Card` for `<srcDir>/components/Card.astro`. */
 	const moduleKeyOf = (absFile: string) =>
-		toPosixPath(path.relative(srcDir, absFile)).replace(/\.astro$/, "");
+		viteFile(path.relative(srcDir, absFile)).replace(/\.astro$/, "");
 	/** A .astro file under srcDir; any spelling of the path (Vite's, another drive's) is resolved first. */
 	const isSourceFile = (file: string) =>
 		file.endsWith(".astro") &&
@@ -154,19 +101,17 @@ export default function starbind(): AstroIntegration {
 	/** The diagnostics last reported, by file and by page: unchanged, they are not reported again. */
 	let reported = new Map<string, string>();
 	/** The files the templates and pages read, as they were last checked, as Vite names them. */
-	let dependencies = new Set<string>();
+	let watched = new Set<string>();
 	/**
 	 * Each template's bindings and diagnostics, by file, as they were last checked: a build
-	 * checks them, with the server's resolution, before any module loads, and changes no file.
+	 * checks them before any module loads, and changes no file.
 	 */
-	const checked = new Map<string, Checked>();
+	let checked = new Map<string, Checked>();
 	/**
 	 * By file, as Vite names it, the ids of the modules that failed to load on a diagnostic after reading it:
 	 * Vite links no watched file to a module that failed, so hotUpdate reloads them.
 	 */
 	const awaitedBy = new Map<string, Set<string>>();
-	/** The ids of the modules an import of which resolved to no file: a new file may be it. */
-	const unresolvedBy = new Set<string>();
 
 	/** `src/components/Card.astro:3: …` */
 	const formatDiagnostic = (absFile: string, diag: BindingDiagnostic) =>
@@ -192,75 +137,80 @@ export default function starbind(): AstroIntegration {
 
 	/**
 	 * Checks every template and page, and writes the declarations: each template's diagnostics
-	 * and bindings, then each page's, with the components it always renders.
+	 * and bindings, rendered by Astro on its own, then each page's, with the components it renders.
 	 */
-	async function check(
-		resolver: Resolver,
-		logger: AstroIntegrationLogger,
-	): Promise<void> {
+	async function check(logger: AstroIntegrationLogger): Promise<void> {
 		const files: string[] = [];
 		for await (const file of fs.glob("**/*.astro", { cwd: srcDir }))
 			files.push(path.join(srcDir, file));
 		files.sort();
-		const sources = await Promise.all(
-			files.map((file) => fs.readFile(file, "utf8")),
+		// Astro starts a server before any build starts: `astro dev`'s, or the one a build syncs with.
+		const templates = await openTemplates(
+			server as ViteDevServer,
+			astroConfig,
+			compiled,
 		);
-		const modules = new Modules(resolver);
-		const next = new Map<string, string>();
-		const blocks = [...HEADER];
-		for (const [i, absFile] of files.entries()) {
-			const source = sources[i] as string;
-			const { bindings, diagnostics } = await modules.settle((read) =>
-				parseTemplate(absFile, source, read),
-			);
-			checked.set(absFile, { bindings, diagnostics });
-			report(absFile, diagnostics, logger, next);
-			blocks.push(
-				generateTypeDeclarationBlock(
-					moduleKeyOf(absFile),
-					relFromRoot(absFile),
-					bindings,
-				),
-				"",
-			);
-		}
 		try {
-			await fs.mkdir(path.dirname(typesPath), { recursive: true });
-			await fs.writeFile(typesPath, blocks.join("\n"), "utf8");
-		} catch (err) {
-			// node:fs throws only Errors.
-			logger.error((err as Error).message);
-		}
-		for (const page of pages) {
-			const source = await fs.readFile(page, "utf8").catch(() => null);
-			if (source === null) continue;
-			const diagnostics = await modules.settle((read) => {
-				// A component the page renders more than once is read once a run.
-				const templates = new Map<string, Template>();
-				const templateOf = ({ id, source }: ModuleSource): Template => {
-					let template = templates.get(id);
-					if (template === undefined) {
-						template = {
-							id,
-							name: relFromRoot(id),
-							...parseTemplate(id, source, read),
-						};
-						templates.set(id, template);
-					}
-					return template;
+			const next = new Map<string, string>();
+			const blocks = [...HEADER];
+			// Only the templates there are: a removed one's module is not found.
+			const found = new Map<string, Checked>();
+			for (const absFile of files) {
+				const rendered = await templates.render(viteFile(absFile), false, null);
+				const result: Checked = {
+					...(rendered.html === null
+						? { bindings: [], diagnostics: [], counted: [] }
+						: parseAstroBindings(rendered)),
+					files: [...rendered.files],
 				};
-				// Only a template under srcDir has a check of its own.
-				return pageDiagnostics(
-					templateOf({ id: page, source }),
-					templateOf,
-					isSourceFile,
+				found.set(absFile, result);
+				report(absFile, result.diagnostics, logger, next);
+				blocks.push(
+					generateTypeDeclarationBlock(
+						moduleKeyOf(absFile),
+						relFromRoot(absFile),
+						result.bindings,
+					),
+					"",
 				);
-			});
-			report(page, diagnostics, logger, next, `page ${page}`);
+			}
+			// Vite resolves a watched file as an import: only those that exist.
+			const present = new Set(
+				await existing(new Set([...found.values()].flatMap((c) => c.files))),
+			);
+			for (const c of found.values())
+				c.files = c.files.filter((file) => present.has(file));
+			checked = found;
+			try {
+				await fs.mkdir(path.dirname(typesPath), { recursive: true });
+				await fs.writeFile(typesPath, blocks.join("\n"), "utf8");
+			} catch (err) {
+				// node:fs throws only Errors.
+				logger.error((err as Error).message);
+			}
+			const counted = new Map(
+				[...checked].map(([file, c]) => [viteFile(file), new Set(c.counted)]),
+			);
+			// The files read: the templates' modules, and those of what Astro reports.
+			const read = [...checked.values()].flatMap((c) => c.files);
+			for (const [page, route] of pages) {
+				const rendered = await templates.render(viteFile(page), true, route);
+				read.push(...rendered.files);
+				const diagnostics =
+					rendered.html === null
+						? []
+						: pageDiagnostics(
+								rendered,
+								(file, at) => counted.get(file)?.has(at) ?? false,
+								relFromRoot,
+							);
+				report(page, diagnostics, logger, next, `page ${page}`);
+			}
+			reported = next;
+			watched = new Set([...templates.files(), ...read]);
+		} finally {
+			await templates.close();
 		}
-		reported = next;
-		// A page outside srcDir is no template: an edit to it is a change all the same.
-		dependencies = new Set([...modules.files, ...pages.map(viteFile)]);
 	}
 
 	/**
@@ -278,11 +228,7 @@ export default function starbind(): AstroIntegration {
 
 	/** Checks again (dev server); a failed check is logged. */
 	async function checkInDev(logger: AstroIntegrationLogger): Promise<void> {
-		const resolver = resolveOnServer;
-		if (resolver === undefined) return;
-		await check(resolver, logger).catch((err: Error) =>
-			logger.error(err.message),
-		);
+		await check(logger).catch((err: Error) => logger.error(err.message));
 	}
 
 	function vitePlugin(logger: AstroIntegrationLogger): Plugin {
@@ -290,25 +236,15 @@ export default function starbind(): AstroIntegration {
 		let started = false;
 		return {
 			name: "vite-plugin-starbind",
-			configureServer(server) {
-				const ssr = server.environments.ssr;
-				resolveOnServer = toResolver((specifier, importer) =>
-					ssr.pluginContainer.resolveId(specifier, importer),
-				);
+			configureServer(s) {
+				server ??= s;
 			},
-			// The templates are checked once, as the server resolves: a server starts it in its
-			// client environment only, so with its SSR environment's resolution; a build without
-			// one starts it in each environment, a server's first, with its own.
+			// The templates are checked once, by the first server Astro starts: `astro dev`'s, or
+			// in a build the one it syncs with, which starts before any module is built.
 			async buildStart() {
 				if (started) return;
 				started = true;
-				await check(
-					resolveOnServer ??
-						toResolver((specifier, importer) =>
-							this.resolve(specifier, importer),
-						),
-					logger,
-				);
+				await check(logger);
 			},
 			resolveId(id) {
 				return id.startsWith(VIRTUAL_PREFIX) ? `\0${id}` : null;
@@ -321,50 +257,39 @@ export default function starbind(): AstroIntegration {
 					this.error(
 						`[starbind] "${VIRTUAL_PREFIX}${moduleKey}" is outside srcDir.`,
 					);
-				const notFound = () =>
+				// Code the server runs (a frontmatter, a module it imports), which the check runs as
+				// well, waits for no check and fails on nothing: its module is as last checked.
+				const onServer = this.environment.config.consumer === "server";
+				// In dev, after the check of the last change.
+				const result =
+					dev && !onServer
+						? await queued(async () => checked.get(absFile))
+						: checked.get(absFile);
+				if (dev) {
+					// An edit to the file, or to a module it reads, then reloads this module.
+					for (const ids of awaitedBy.values()) ids.delete(id);
+					for (const file of result?.files ?? [viteFile(absFile)]) {
+						this.addWatchFile(file);
+						if (result === undefined || result.diagnostics.length > 0)
+							awaitedBy.set(file, (awaitedBy.get(file) ?? new Set()).add(id));
+					}
+				}
+				if (onServer)
+					return generateRuntimeModule(moduleKey, result?.bindings ?? []);
+				if (result === undefined)
 					this.error(
 						`[starbind] Cannot find Astro component for "${VIRTUAL_PREFIX}${moduleKey}".`,
 					);
-				let source: string;
-				try {
-					source = await fs.readFile(absFile, "utf8");
-				} catch {
-					notFound();
-				}
-				// The frontmatter runs on the server, so its imports are resolved as the server
-				// resolves them, whichever environment loads the module: a build has checked them so.
-				const readInDev = async () => {
-					const modules = new Modules(resolveOnServer as Resolver);
-					const parsed = await modules.settle((read) =>
-						parseTemplate(absFile, source, read),
-					);
-					// An edit to the file, or to a module it imports, then reloads this module.
-					for (const ids of awaitedBy.values()) ids.delete(id);
-					if (modules.unresolved) unresolvedBy.add(id);
-					else unresolvedBy.delete(id);
-					for (const file of [viteFile(absFile), ...modules.files]) {
-						this.addWatchFile(file);
-						if (parsed.diagnostics.length > 0)
-							awaitedBy.set(file, (awaitedBy.get(file) ?? new Set()).add(id));
-					}
-					return parsed;
-				};
-				// A build has only the templates there as it started, and finds no other.
-				const { bindings, diagnostics } = dev
-					? await readInDev()
-					: (checked.get(absFile) ?? notFound());
-				const [diag] = diagnostics;
+				const [diag] = result.diagnostics;
 				// A diagnostic fails the import.
 				if (diag !== undefined)
 					this.error(`[starbind] ${formatDiagnostic(absFile, diag)}`);
-				return generateRuntimeModule(moduleKey, bindings);
+				return generateRuntimeModule(moduleKey, result.bindings);
 			},
 			// Vite calls it for an edited, added or removed file.
-			async hotUpdate({ type, file, timestamp: at, modules }) {
-				const created = type === "create";
+			async hotUpdate({ file, timestamp: at, modules }) {
 				const relevant = await queued(async () => {
-					if (!created && !isSourceFile(file) && !dependencies.has(file))
-						return false;
+					if (!isSourceFile(file) && !watched.has(file)) return false;
 					// The hook runs once per environment for one change: check once.
 					if (at !== timestamp) {
 						timestamp = at;
@@ -374,11 +299,7 @@ export default function starbind(): AstroIntegration {
 				});
 				if (!relevant) return;
 				// The modules Vite's graph does not link to the file, in this environment.
-				const ids = [
-					...(awaitedBy.get(file) ?? []),
-					...(created ? unresolvedBy : []),
-				];
-				const awaiting = ids.flatMap(
+				const awaiting = [...(awaitedBy.get(file) ?? [])].flatMap(
 					(id) => this.environment.moduleGraph.getModuleById(id) ?? [],
 				);
 				return awaiting.length === 0 ? undefined : [...modules, ...awaiting];
@@ -389,19 +310,31 @@ export default function starbind(): AstroIntegration {
 	return {
 		name: "starbind",
 		hooks: {
-			"astro:config:setup": ({ command, config, updateConfig, logger }) => {
+			"astro:config:setup": async ({
+				command,
+				config,
+				updateConfig,
+				logger,
+			}) => {
 				dev = command === "dev";
 				srcDir = fileURLToPath(config.srcDir);
 				rootDir = fileURLToPath(config.root);
+				viteFile = (await fromAstro("vite")).normalizePath;
 				updateConfig({
-					vite: { plugins: [vitePlugin(logger)] },
+					vite: {
+						plugins: [
+							vitePlugin(logger),
+							compiledTemplates(compiled, () => server?.environments.ssr),
+						],
+					},
 				});
 			},
-			// The declarations need Vite's resolution, so they are written as Vite starts, to a
+			// The declarations need the server's modules, so they are written as Vite starts, to a
 			// file Astro does not write; the injected file, which Astro writes after Vite has
 			// started in `astro sync` (and so in `astro check` and `astro build`), references it.
 			// Until Vite starts it declares nothing, so the reference always finds a file.
-			"astro:config:done": async ({ injectTypes }) => {
+			"astro:config:done": async ({ config, injectTypes }) => {
+				astroConfig = config;
 				typesPath = path.join(
 					path.dirname(
 						fileURLToPath(
@@ -417,14 +350,45 @@ export default function starbind(): AstroIntegration {
 			},
 			// Before Vite starts, and again in dev when pages are added or removed.
 			"astro:routes:resolved": async ({ routes, logger }) => {
-				const resolved = routes
-					.filter((r) => r.type === "page" && r.entrypoint.endsWith(".astro"))
-					.map((r) => path.resolve(rootDir, r.entrypoint));
+				// Astro's own routes (`origin: "internal"`) render no template of the project.
+				const resolved = routes.filter(
+					(r) =>
+						r.type === "page" &&
+						r.origin !== "internal" &&
+						r.entrypoint.endsWith(".astro"),
+				);
+				const key = JSON.stringify(
+					resolved.map((r) => [
+						r.entrypoint,
+						r.pattern,
+						r.params,
+						r.isPrerendered,
+					]),
+				);
 				// Astro resolves the routes again on every edit under srcDir, which hotUpdate
-				// checks: only other pages are a change of their own.
-				if (resolved.join("\0") === pages.join("\0")) return;
-				pages = resolved;
-				await queued(() => checkInDev(logger));
+				// checks: only other pages, or other routes, are a change of their own.
+				if (key === pagesKey) return;
+				pagesKey = key;
+				const byPage = Map.groupBy(resolved, (r) =>
+					path.resolve(rootDir, r.entrypoint),
+				);
+				pages = new Map(
+					[...byPage].map(([page, [first, ...others]]) => {
+						// A group has a route.
+						const route = first as (typeof resolved)[number];
+						return [
+							page,
+							others.length > 0
+								? null
+								: {
+										routePattern: route.pattern,
+										isPrerendered: route.isPrerendered,
+										...(route.params.length === 0 ? { params: {} } : {}),
+									},
+						];
+					}),
+				);
+				if (server !== undefined) await queued(() => checkInDev(logger));
 			},
 		},
 	};

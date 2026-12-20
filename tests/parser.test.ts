@@ -1,28 +1,51 @@
-import { describe, expect, test } from "vitest";
-import { type Namespace, resolveDomType } from "../src/dom-types.ts";
-import type { ModuleReader } from "../src/evaluate.ts";
-import { type ElementBinding, parseAstroBindings } from "../src/parser.ts";
+// What templates bind and every diagnostic, each template run and rendered by Astro in a dev
+// server (tests/project.ts).
+
+import { readFile } from "node:fs/promises";
+import { afterAll, beforeAll, describe, expect, test } from "vitest";
+import {
+	type Namespace,
+	resolveDomType,
+	toCamelCaseIdentifier,
+} from "../src/dom-types.ts";
+import type { ElementBinding, ParsedAstroBindings } from "../src/parser.ts";
+import { type Project, project } from "./project.ts";
+
+/** The version of Astro the tests run, which `Astro.generator` names. */
+const ASTRO_VERSION: string = JSON.parse(
+	await readFile(
+		new URL("../node_modules/astro/package.json", import.meta.url),
+		"utf8",
+	),
+).version;
+
+let astro: Project;
+beforeAll(async () => {
+	astro = await project();
+}, 60_000);
+afterAll(() => astro.close());
+
+/** A template, rendered on its own and read; `files` are written beside it. */
+const parse = (source: string, files?: Record<string, string>) =>
+	astro.parse(source, files);
 
 const dom = (tag: string, namespace: Namespace = "html") =>
 	resolveDomType(tag, namespace);
 
-const errors = (source: string) =>
-	parseAstroBindings(source).diagnostics.map((d) => d.message);
+const errors = async (source: string) =>
+	(await parse(source)).diagnostics.map((d) => d.message);
 
 /** A binding's id as text, with `{name}` for each value its function is passed. */
 const idOf = (b: ElementBinding) =>
 	b.parts
 		.map((part, i) => (i === 0 ? part : `{${b.params[i - 1]}}${part}`))
 		.join("");
-const ids = (parsed: ReturnType<typeof parseAstroBindings>) =>
+const ids = (parsed: ParsedAstroBindings) =>
 	parsed.bindings.map((b) => [b.propName, idOf(b)]);
 
-/** What renders nothing certain. */
-const nothing = () => ({ ids: [], components: [], slots: [] });
-
 describe("parseAstroBindings", () => {
-	test("reads the required and conditional elements with an id", () => {
-		const parsed = parseAstroBindings(`---
+	test("reads the required and conditional elements with an id", async () => {
+		const parsed = await parse(`---
 const { show, items } = Astro.props;
 ---
 <form>
@@ -58,27 +81,29 @@ const { show, items } = Astro.props;
 				domTypes: [dom("ul")],
 				isNullable: false,
 			},
+			// After the value of `items.map(…)`, not known, which may be HTML that leaves markup
+			// unfinished: the browser may make an element in HTML, SVG or MathML, or none.
 			{
 				propName: "custom",
 				parts: ["custom"],
 				params: [],
 				tagNames: ["my-el"],
-				domTypes: [dom("my-el")],
-				isNullable: false,
+				domTypes: [dom("my-el"), dom("my-el", "svg"), dom("my-el", "mathml")],
+				isNullable: true,
 			},
 			{
 				propName: "literalInBraces",
 				parts: ["literal-in-braces"],
 				params: [],
 				tagNames: ["input"],
-				domTypes: [dom("input")],
-				isNullable: false,
+				domTypes: [dom("input"), dom("input", "svg"), dom("input", "mathml")],
+				isNullable: true,
 			},
 		]);
 	});
 
-	test("ignores the frontmatter, the content of scripts and styles, the styles Astro processes, and spread attributes", () => {
-		const parsed = parseAstroBindings(`---
+	test("ignores the frontmatter, the content of scripts and styles, the styles Astro processes, and spread attributes", async () => {
+		const parsed = await parse(`---
 const html = '<p id="in-frontmatter"></p>';
 ---
 <div {...Astro.props}></div>
@@ -89,8 +114,8 @@ const html = '<p id="in-frontmatter"></p>';
 		expect(parsed.diagnostics).toEqual([]);
 	});
 
-	test("a <script> with an attribute other than src, and a <style is:inline>, are rendered as written: their ids are bound", () => {
-		const parsed = parseAstroBindings(
+	test("a <script> with an attribute other than src, and a <style is:inline>, are rendered as written: their ids are bound", async () => {
+		const parsed = await parse(
 			`<script id="data" type="application/json">[1]</script><script is:inline id="inline">const s = '<p id="in-script">';</script><style is:inline id="inline-style"></style>`,
 		);
 		expect(parsed.diagnostics).toEqual([]);
@@ -103,8 +128,8 @@ const html = '<p id="in-frontmatter"></p>';
 		]);
 	});
 
-	test("an id built at build time from strings, with `( )`, template literals and `+`, is bound", () => {
-		const parsed = parseAstroBindings(`<p id={("in-parens")}></p>
+	test("an id built at build time from strings, with `( )`, template literals and `+`, is bound", async () => {
+		const parsed = await parse(`<p id={("in-parens")}></p>
 <p id={\`template\`}></p>
 <p id={\`template-\${"with"}-\${("strings")}\`}></p>
 <p id={"plus-" + "sign"}></p>
@@ -122,8 +147,8 @@ const html = '<p id="in-frontmatter"></p>';
 		]);
 	});
 
-	test("numbers are constants too: an id renders a number as its text", () => {
-		const parsed = parseAstroBindings(
+	test("numbers are constants too: an id renders a number as its text", async () => {
+		const parsed = await parse(
 			`<p id={"d-" + 1}></p><p id={1}></p><p id={"n-" + 1 + 2}></p><p id={1 + 2}></p><p id={\`t-\${3}\`}></p>`,
 		);
 		expect(parsed.diagnostics).toEqual([]);
@@ -137,8 +162,8 @@ const html = '<p id="in-frontmatter"></p>';
 	});
 
 	describe("ids set at run time", () => {
-		test("an id is a function of the values its expression leaves to run time, named for its text, else for them", () => {
-			const parsed = parseAstroBindings(`---
+		test("an id is a function of the values its expression leaves to run time, named for its text, else for them", async () => {
+			const parsed = await parse(`---
 const { name, item, items } = Astro.props;
 const PREFIX = "row";
 ---
@@ -153,9 +178,10 @@ const PREFIX = "row";
 <p id={(item as Item).ref!}></p>
 <p id={\`pair-\${a}-\${a2}-\${a}\`}></p>
 <p id={this.default}></p>
+<p id={\`y-\${this.yield}-\${this.eval}\`}></p>
 <p id={item[key]}></p>
 <p id={1 + count}></p>
-<p id={\`m-\${2 - 1}\`}></p>`);
+<p id={\`m-\${count - 1}\`}></p>`);
 			expect(parsed.diagnostics).toEqual([]);
 			expect(ids(parsed)).toEqual([
 				["row", "row-{itemId}"],
@@ -169,19 +195,20 @@ const PREFIX = "row";
 				["itemRef", "{itemRef}"],
 				// Each parameter has its own name.
 				["pair", "pair-{a}-{a2}-{a3}"],
-				// A reserved word cannot name a parameter.
+				// A reserved word cannot name a parameter, nor one reserved in a module, which is
+				// strict, nor `eval` or `arguments`.
 				["defaultValue", "{defaultValue}"],
+				["y", "y-{yieldValue}-{evalValue}"],
 				["item", "{item}"],
 				// `+` between values that may be numbers adds them: one value.
 				["value", "{value}"],
-				// Only `+` is evaluated.
 				["m", "m-{value}"],
 			]);
 			expect(parsed.bindings.every((b) => b.isNullable)).toBe(true);
 		});
 
-		test("Astro renders no id for nothing, `null` or `undefined`: those are not bound", () => {
-			const parsed = parseAstroBindings(`<p id={}></p>
+		test("Astro renders no id for nothing, `null` or `undefined`: those are not bound", async () => {
+			const parsed = await parse(`<p id={}></p>
 <p id={/* nothing */}></p>
 <p id={undefined}></p>
 <p id={null}></p>
@@ -190,8 +217,8 @@ const PREFIX = "row";
 			expect(parsed.diagnostics).toEqual([]);
 		});
 
-		test("any other constant renders as its text, as Astro renders it: booleans, regular expressions, bigints, objects", () => {
-			const parsed = parseAstroBindings(`---
+		test("any other constant renders as its text, as Astro renders it: booleans, regular expressions, bigints, objects", async () => {
+			const parsed = await parse(`---
 const IDS = { a: "a" } as const;
 ---
 <p id={true}></p>
@@ -203,7 +230,8 @@ const IDS = { a: "a" } as const;
 <p id={"a-" + null}></p>
 <p id={\`u-\${undefined}\`}></p>
 <p id={"o-" + IDS}></p>
-<p id={true + 1}></p>`);
+<p id={true + 2}></p>
+<p id={2n + 1}></p>`);
 			expect(parsed.diagnostics).toEqual([]);
 			expect(ids(parsed)).toEqual([
 				["true", "true"],
@@ -216,13 +244,14 @@ const IDS = { a: "a" } as const;
 				["aNull", "a-null"],
 				["uUndefined", "u-undefined"],
 				["oObjectObject", "o-[object Object]"],
-				// `+` without a string is only evaluated between numbers.
+				// `+` adds as JavaScript does; what throws (`2n + 1`) fails the render.
+				["_3", "3"],
 				["value", "{value}"],
 			]);
 		});
 
-		test("a function is typed by every element whose id the values passed may make: bind finds the first", () => {
-			const parsed = parseAstroBindings(`<div id="photo-cards"></div>
+		test("a function is typed by every element whose id the values passed may make: bind finds the first", async () => {
+			const parsed = await parse(`<div id="photo-cards"></div>
 {photos.map((photo) => <button id={\`photo-\${photo}\`}></button>)}
 <span id="other"></span>
 <i id={\`x\${a}y\`}></i>
@@ -240,16 +269,20 @@ const IDS = { a: "a" } as const;
 				["end", ["a", "button", "p"]],
 				["slug", ["p", "div", "button", "span", "i", "b", "a"]],
 			]);
+			// `photos.map(…)` renders HTML not known, which may leave SVG or MathML open around
+			// the elements it renders; `<span>` after it closes them.
 			expect(parsed.bindings[1]?.domTypes).toEqual([
 				dom("button"),
+				dom("button", "svg"),
+				dom("button", "mathml"),
 				dom("div"),
 				dom("a"),
 				dom("p"),
 			]);
 		});
 
-		test("the same id in two places is one function, named for the values of the first", () => {
-			const parsed = parseAstroBindings(
+		test("the same id in two places is one function, named for the values of the first", async () => {
+			const parsed = await parse(
 				`<li id={\`row-\${a}\`}></li><tr id={\`row-\${b}\`}></tr>`,
 			);
 			expect(ids(parsed)).toEqual([["row", "row-{a}"]]);
@@ -258,8 +291,8 @@ const IDS = { a: "a" } as const;
 	});
 
 	describe("constants", () => {
-		test("an id may use the frontmatter's top-level `const`s: strings, and objects of them made readonly with `as const`", () => {
-			const parsed = parseAstroBindings(`---
+		test("an id may use the frontmatter's top-level `const`s: strings, and objects of them made readonly with `as const`", async () => {
+			const parsed = await parse(`---
 const PREFIX = "order";
 const PLAN = \`\${PREFIX}-plan\`;
 const shorthand = "short";
@@ -295,8 +328,8 @@ export const EXPORTED = "exported";
 			]);
 		});
 
-		test("a name that is not a constant string or readonly object, or a value not found in one, is left to run time", () => {
-			const parsed = parseAstroBindings(`---
+		test("a name that is not a constant string or readonly object, or a value not found in one, is left to run time", async () => {
+			const parsed = await parse(`---
 const { fromProps } = Astro.props;
 let mutable = "mutable";
 const NUMBER = 1;
@@ -330,8 +363,11 @@ const OWN = { __proto__ } as const;
 <p id={IDS.missing}></p>
 <p id={IDS?.a}></p>
 <p id={IDS[fromProps]}></p>
-<p id={IDS.a.length}></p>
+<p id={IDS.a.at}></p>
 <p id={undeclared}></p>
+<p id={globalThis.undeclared}></p>
+<p id={String("undeclared" in globalThis)}></p>
+<p id={globalThis.String(2)}></p>
 <p id={DUPLICATE.a}></p>
 <p id={CUSTOM}></p>
 <p id={PROTO.__proto__}></p>
@@ -354,11 +390,18 @@ const OWN = { __proto__ } as const;
 				// `IDS` itself is a constant object, which renders "[object Object]".
 				["objectObject", "[object Object]"],
 				["IDSF", "{IDSF}"],
-				["IDSMissing", "{IDSMissing}"],
-				["IDSA", "{IDSA}"],
+				// A property a readonly object has not is `undefined`, which renders no id; `?.` reads
+				// one it has.
+				["a", "a"],
 				["IDS", "{IDS}"],
-				["IDSALength", "{IDSALength}"],
+				// A method is called, not rendered.
+				["IDSAAt", "{IDSAAt}"],
 				["undeclared", "{undeclared}"],
+				// A property of the global object the build does not define, as a name, is the
+				// server's; one it defines is the build's.
+				["globalThisUndeclared", "{globalThisUndeclared}"],
+				["String", "{String}"],
+				["_2", "2"],
 				// The last of two keys is the one an object keeps.
 				["DUPLICATEA", "{DUPLICATEA}"],
 				// An object of its own `toString` or `valueOf` may render anything.
@@ -373,8 +416,335 @@ const OWN = { __proto__ } as const;
 			]);
 		});
 
-		test("a constant is not used where a function or class around the element declares its name: that name is a value set at run time", () => {
-			const parsed = parseAstroBindings(`---
+		test("an id may use a class's `static readonly` properties, fixed as the class is defined, unless a decorator or a `static` block may change them, or its definition reads what is not known", async () => {
+			const parsed = await parse(`---
+const { make, computed, mark } = Astro.props;
+class Ids {
+	static readonly toast = "toast";
+	static readonly nested = { dialog: "dialog" } as const;
+	static readonly "quoted-key" = "quoted";
+	static readonly mutableObject = { a: "a" };
+	static plain = "plain";
+	readonly instance = "instance";
+	static readonly #hidden = "hidden";
+	declare static readonly declared: string;
+	static method() {}
+}
+class Unknown { static readonly a = "a"; static readonly unknown = make(); }
+class Computed { static readonly a = "a"; static readonly [computed] = "computed"; }
+class Marked { static readonly a = "a"; @mark static readonly decorated = "decorated"; }
+const Expressed = class { static readonly expressed = "expressed"; };
+const FROZEN = { Inner: class { static readonly o = { a: "a" }; } } as const;
+@mark class Decorated { static readonly a = "decorated-class"; }
+class Blocked { static readonly a = "blocked"; static {} }
+class Self {
+	static readonly prefix = "self";
+	static mutable = "m";
+	static readonly secret = "public";
+	static readonly #secret = "private";
+	static readonly toast = \`\${Self.prefix}-toast\`;
+	static readonly viaThis = this.prefix + "-this";
+	static readonly fromMutable = Self.mutable + "-from";
+	static readonly early = Self.after;
+	static readonly after = "after";
+	static readonly hidden = this.#secret;
+}
+---
+<p id={Ids.toast}></p>
+<p id={Ids.nested.dialog}></p>
+<p id={Ids["quoted-key"]}></p>
+<p id={Ids.mutableObject.a}></p>
+<p id={Ids.plain}></p>
+<p id={Ids.instance}></p>
+<p id={Ids.hidden}></p>
+<p id={Ids.declared}></p>
+<p id={Ids.method}></p>
+<p id={Ids}></p>
+<p id={Unknown.a}></p>
+<p id={Computed.a}></p>
+<p id={Marked.a}></p>
+<p id={Expressed.expressed}></p>
+<p id={FROZEN.Inner.o.a}></p>
+<p id={Decorated.a}></p>
+<p id={Blocked.a}></p>
+<p id={Self.toast}></p>
+<p id={Self.viaThis}></p>
+<p id={Self.fromMutable}></p>
+<p id={Self.early}></p>
+<p id={Self.hidden}></p>
+<p id={this.prefix}></p>`);
+			expect(parsed.diagnostics).toEqual([]);
+			expect(ids(parsed)).toEqual([
+				["toast", "toast"],
+				["dialog", "dialog"],
+				["quoted", "quoted"],
+				// An object without `as const` may be changed, in a readonly property as well.
+				["IdsMutableObjectA", "{IdsMutableObjectA}"],
+				["IdsPlain", "{IdsPlain}"],
+				["IdsInstance", "{IdsInstance}"],
+				["IdsHidden", "{IdsHidden}"],
+				["IdsDeclared", "{IdsDeclared}"],
+				["IdsMethod", "{IdsMethod}"],
+				// A class renders its code.
+				["Ids", "{Ids}"],
+				// A class whose definition reads what is not known is not known.
+				["UnknownA", "{UnknownA}"],
+				["ComputedA", "{ComputedA}"],
+				["MarkedA", "{MarkedA}"],
+				["expressed", "expressed"],
+				// A class in an object written `as const` is not itself made readonly.
+				["FROZENInnerOA", "{FROZENInnerOA}"],
+				["DecoratedA", "{DecoratedA}"],
+				["BlockedA", "{BlockedA}"],
+				// In a static initializer, the class's name and `this` have the static properties
+				// defined before, readonly or not, with the values they were defined with: a
+				// property not defined yet is `undefined`, which renders no id; `#secret` is the
+				// private one.
+				["selfToast", "self-toast"],
+				["selfThis", "self-this"],
+				["mFrom", "m-from"],
+				["private", "private"],
+				// A template has no `this` known.
+				["prefix", "{prefix}"],
+			]);
+		});
+
+		test("`??`, `||` and `&&` are evaluated: `??` takes its right side for `null` or `undefined`, `||` for a falsy value, `&&` for a truthy one", async () => {
+			const parsed = await parse(`---
+const NONE = undefined;
+---
+<p id={NONE ?? "nullish"}></p>
+<p id={null ?? "null-right"}></p>
+<p id={"kept" ?? "x"}></p>
+<p id={"" || "empty"}></p>
+<p id={0 || "zero"}></p>
+<p id={false || "from-false"}></p>
+<p id={0n || "bigint"}></p>
+<p id={null || "or-null"}></p>
+<p id={"truthy" || "x"}></p>
+<p id={/r/ || "x"}></p>
+<p id={"a" && "and"}></p>
+<p id={true && "and-true"}></p>
+<p id={0 && "x"}></p>
+<p id={make() ?? "x"}></p>`);
+			expect(parsed.diagnostics).toEqual([]);
+			expect(ids(parsed)).toEqual([
+				["nullish", "nullish"],
+				["nullRight", "null-right"],
+				["kept", "kept"],
+				["empty", "empty"],
+				["zero", "zero"],
+				["fromFalse", "from-false"],
+				["bigint", "bigint"],
+				["orNull", "or-null"],
+				["truthy", "truthy"],
+				["r", "/r/"],
+				["and", "and"],
+				["andTrue", "and-true"],
+				["_0", "0"],
+				// A left side not known leaves the whole to run time.
+				["value", "{value}"],
+			]);
+		});
+
+		test("an id may use the names a `const` destructures from a readonly object; a property `undefined` takes its default", async () => {
+			const parsed = await parse(`---
+const { make, key } = Astro.props;
+const IDS = { a: "a", b: "b", kept: "kept", u: undefined, v: undefined, nested: { deep: "deep" } } as const;
+const { a, b: renamed, kept = "unused", u = "fallback", v, missing = "missing-default", nested: { deep }, ...rest } = IDS;
+// A statement that reads what is not known declares names not known.
+const { n } = { n: make() } as const;
+const { [key]: computed } = IDS;
+const { x } = make();
+const [first] = ["first"] as const;
+---
+<p id={a}></p>
+<p id={renamed}></p>
+<p id={kept}></p>
+<p id={u}></p>
+<p id={v}></p>
+<p id={missing}></p>
+<p id={n}></p>
+<p id={deep}></p>
+<p id={computed}></p>
+<p id={rest}></p>
+<p id={x}></p>
+<p id={first}></p>`);
+			expect(parsed.diagnostics).toEqual([]);
+			expect(ids(parsed)).toEqual([
+				["a", "a"],
+				["b", "b"],
+				["kept", "kept"],
+				["fallback", "fallback"],
+				// `v` is `undefined`, which renders no id; so is a property a readonly object has not,
+				// which takes its default.
+				["missingDefault", "missing-default"],
+				["n", "{n}"],
+				["deep", "deep"],
+				["computed", "{computed}"],
+				["rest", "{rest}"],
+				["x", "{x}"],
+				// An array destructures by index.
+				["first", "first"],
+			]);
+		});
+
+		test("the standard library's functions that return the same for the same arguments are called; any other function, method or value not known is not", async () => {
+			const parsed = await parse(`---
+const NUMS = [3, 1, 2] as const;
+const NONE = null;
+function f() { return "f"; }
+class K {}
+class P { static #x() { return "x"; } static readonly y = P.#x(); }
+const IDS = { a: "a" } as const;
+---
+<p id={"Ab".toUpperCase()}></p>
+<p id={"a".localeCompare("b")}></p>
+<p id={NUMS.toSorted().join("-")}></p>
+<p id={[NONE, "j", undefined].join()}></p>
+<p id={[f(), "a"].join("-")}></p>
+<p id={"a-b".split(/-/).at(-1)}></p>
+<p id={JSON.stringify({ a: "j" })}></p>
+<p id={JSON.stringify(Astro)}></p>
+<p id={String(Math.max(...NUMS))}></p>
+<p id={Math.PI.toFixed(2)}></p>
+<p id={Math.nothing}></p>
+<p id={Math()}></p>
+<p id={f()}></p>
+<p id={IDS.toString()}></p>
+<p id={NONE?.()}></p>
+<p id={NONE?.toUpperCase()}></p>
+<p id={"a".nothing?.()}></p>
+<p id={"z"["toUpperCase"]()}></p>
+<p id={[[{ a: "deep" }]].flat()[0].a}></p>
+<p id={[[{ a: "deep" }]].flat()[0][0].a}></p>
+<p id={[..."ab"].join("+")}></p>
+<p id={[...1]}></p>
+<p id={Object.freeze({ a: "fz" }).a}></p>
+<p id={Object.freeze(["fa"])[0]}></p>
+<p id={Object.freeze("fs")}></p>
+<p id={Object.freeze(IDS).a}></p>
+<p id={"ab".matchAll(/a/g)}></p>
+<p id={Math}></p>
+<p id={IDS[K]}></p>
+<p id={String.raw\`r\\n\${"x"}\`}></p>
+<p id={f\`t\`}></p>
+<p id={P.y}></p>
+<p id={NUMS.foo}></p>
+<p id={NONE.a}></p>
+<p id={[f()]}></p>
+<p id={Object.keys({ k: 1, l: 2 })}></p>
+<p id={\`v-\${IDS.valueOf()}\`}></p>
+<p id={/re/.toString()}></p>
+<p id={String.nothing}></p>
+<p id={Math.random()}></p>`);
+			expect(parsed.diagnostics).toEqual([]);
+			expect(ids(parsed)).toEqual([
+				["AB", "AB"],
+				// Its result depends on the locale.
+				["localeCompare", "{localeCompare}"],
+				["_123", "1-2-3"],
+				// `null` and `undefined` join as nothing.
+				["j", ",j,"],
+				// An array with an item not known, joined, is not.
+				["join", "{join}"],
+				["b", "b"],
+				["aJ", '{"a":"j"}'],
+				// An object with properties not known.
+				["JSONStringify", "{JSONStringify}"],
+				["_3", "3"],
+				["_314", "3.14"],
+				// `Math()` throws, which fails the render.
+				["Math", "{Math}"],
+				// A function of the template's own.
+				["f", "{f}"],
+				// An object's `toString` renders its text; `?.` on `null` or `undefined` is
+				// `undefined`, which renders no id, as `Math.nothing` and `String.nothing` are.
+				["objectObject", "[object Object]"],
+				["Z", "Z"],
+				["deep", "deep"],
+				// The object has no `0`: reading `a` of `undefined` throws.
+				["flatA", "{flatA}"],
+				["aB", "a+b"],
+				// A number has no items, nor `[f()]` text known.
+				["value", "{value}"],
+				["fz", "fz"],
+				["fa", "fa"],
+				["fs", "fs"],
+				["a", "a"],
+				// An iterator renders its text, as JavaScript gives it.
+				["objectRegExpStringIterator", "[object RegExp String Iterator]"],
+				["objectMath", "[object Math]"],
+				// A class's text is its code.
+				["IDS", "{IDS}"],
+				["rNx", "r\\nx"],
+				// `#x` is no property by its name.
+				["PY", "{PY}"],
+				// `null` has no properties: reading one throws.
+				["NONEA", "{NONEA}"],
+				["kL", "k,l"],
+				["vObjectObject", "v-[object Object]"],
+				["re", "/re/"],
+				// Left out: it returns another number each time.
+				["MathRandom", "{MathRandom}"],
+			]);
+		});
+
+		test("operators, `in`, sequences, objects and arrays evaluate as JavaScript evaluates them", async () => {
+			const parsed = await parse(`---
+const { make } = Astro.props;
+const IDS = { a: "a" } as const;
+const ARR = ["x"] as const;
+class K {}
+const S = { ..."ab" } as const;
+const A2 = { ...["c"] } as const;
+const PR = { ...1, n: "n" } as const;
+const H = { a: "kept", [make()]: "x" } as const;
+const KC = { [K]: "x", b: "b" } as const;
+const NP = { __proto__: null, a: "np" } as const;
+---
+<p id={\`o-\${~1}-\${5 - 2}-\${7 % 4}-\${2 ** 3}-\${1 != 2}-\${1 !== 1}-\${1 <= 1}-\${2 >= 3}-\${1 << 2}-\${-8 >> 1}-\${-1 >>> 28}-\${6 & 3}-\${6 | 3}-\${6 ^ 3}\`}></p>
+<p id={\`in-\${"a" in IDS}-\${"0" in ARR}-\${"5" in ARR}-\${"toString" in IDS}-\${"b" in IDS}\`}></p>
+<p id={"a" in Astro}></p>
+<p id={"a" in "str"}></p>
+<p id={IDS instanceof Object}></p>
+<p id={delete IDS.a}></p>
+<p id={(0, "seq")}></p>
+<p id={\`g-\${NaN}-\${Infinity}\`}></p>
+<p id={\`s-\${S[0]}\${S[1]}-\${A2[0]}-\${PR.n}\`}></p>
+<p id={H.a}></p>
+<p id={KC.b}></p>
+<p id={KC.c}></p>
+<p id={NP.a}></p>
+<p id={NP}></p>`);
+			expect(parsed.diagnostics).toEqual([]);
+			expect(ids(parsed)).toEqual([
+				[
+					"o2338TrueFalseTrueFalse4415275",
+					"o--2-3-3-8-true-false-true-false-4--4-15-2-7-5",
+				],
+				// An object written has the properties it lists, and those every object has.
+				["inTrueTrueFalseTrueFalse", "in-true-true-false-true-false"],
+				// `Astro` may have any property; `in` a string throws; so does `delete` of a
+				// readonly property.
+				["value", "{value}"],
+				["true", "true"],
+				["seq", "seq"],
+				["gNaNInfinity", "g-NaN-Infinity"],
+				// A string spreads its characters, an array its items, a number nothing.
+				["sAbCN", "s-ab-c-n"],
+				// An object with a key not known is not known: a class's key is its code.
+				["HA", "{HA}"],
+				["KCB", "{KCB}"],
+				["KCC", "{KCC}"],
+				// `__proto__: null` leaves the object no `toString`: rendering it throws.
+				["np", "np"],
+				["NP", "{NP}"],
+			]);
+		});
+
+		test("a constant is not used where a function or class around the element declares its name: that name is a value set at run time", async () => {
+			const parsed = await parse(`---
 const ARROW = "arrow", OBJECT = "object", ARRAY = "array", REST = "rest", REST_PROP = "rest-prop";
 const FUNCTION = "function", VARIABLE = "variable", CAUGHT = "caught", CLASS = "class", PARAMETER_PROPERTY = "parameter-property";
 const DEFAULT = "default", OUTSIDE = "outside", INSIDE = "inside";
@@ -417,7 +787,8 @@ const NESTED = "nested", HOISTED = "hoisted", CLASS_DECLARATION = "class-declara
 				["FUNCTION", "{FUNCTION}", true],
 				["VARIABLE", "{VARIABLE}", true],
 				["CAUGHT", "{CAUGHT}", true],
-				["outside", "outside", false],
+				// After HTML not known, which the values of the `{…}` before it may be.
+				["outside", "outside", true],
 				["CLASS", "{CLASS}", true],
 				["PARAMETERPROPERTY", "{PARAMETERPROPERTY}", true],
 				// The default value is not a name the function declares.
@@ -426,14 +797,240 @@ const NESTED = "nested", HOISTED = "hoisted", CLASS_DECLARATION = "class-declara
 			]);
 		});
 
+		test("declarations: enums declared again, `declare`d ones, patterns with holes and rests, and functions", async () => {
+			const parsed = await parse(`---
+const { make } = Astro.props;
+enum E { A = "a" }
+enum E { B = E.A + "b" }
+enum F { A = "a" }
+enum F { C = make(), D }
+declare enum DE { A }
+declare function df(): string;
+declare class DC {}
+function f() {}
+class Empty { static readonly none; }
+const [, second, ...others] = ["a", "b", "c", "d"] as const;
+const { a, ...restOf } = { a: "a", r: "r" } as const;
+const SPREAD = { ...{ s: "s" } } as const;
+const UNKNOWN_SPREAD = { ...make(), t: "t" } as const;
+const ARR = [, "hole"] as const;
+---
+<p id={\`e-\${E.A}-\${E.B}\`}></p>
+<p id={F.A}></p>
+<p id={F.C}></p>
+<p id={F.D}></p>
+<p id={DE.A}></p>
+<p id={df()}></p>
+<p id={DC}></p>
+<p id={typeof f}></p>
+<p id={f.toString()}></p>
+<p id={SPREAD.hasOwnProperty("s")}></p>
+<p id={Empty.none}></p>
+<p id={\`r-\${second}-\${others.join("")}\`}></p>
+<p id={restOf.r}></p>
+<p id={SPREAD.s}></p>
+<p id={UNKNOWN_SPREAD.t}></p>
+<p id={\`h-\${ARR[0]}-\${ARR[1]}\`}></p>`);
+			expect(parsed.diagnostics).toEqual([]);
+			expect(ids(parsed)).toEqual([
+				// An enum declared again adds to the one before.
+				["eAAb", "e-a-ab"],
+				// One that reads what is not known makes the enum not known.
+				["FA", "{FA}"],
+				["FC", "{FC}"],
+				["FD", "{FD}"],
+				// What is `declare`d is defined elsewhere.
+				["DEA", "{DEA}"],
+				["df", "{df}"],
+				["DC", "{DC}"],
+				["function", "function"],
+				// A function's code is not known.
+				["fToString", "{fToString}"],
+				["true", "true"],
+				// `Empty.none` is `undefined`, which renders no id. What a `const` destructures
+				// from a value written `as const` is readonly.
+				["rBCd", "r-b-cd"],
+				["r", "r"],
+				["s", "s"],
+				// An object that spreads what is not known is not known.
+				["UNKNOWNSPREADT", "{UNKNOWNSPREADT}"],
+				["hUndefinedHole", "h-undefined-hole"],
+			]);
+		});
+
+		test("a value bound to a name and bound again is the same value: an object or a function known as itself, a class with its `static readonly` properties", async () => {
+			const parsed = await parse(
+				`---
+import def, { f } from "./m.ts";
+const A = {}, B = A;
+const C = A;
+class K { static readonly k = "kk"; }
+const L = K;
+---
+<p id={\`b-\${A === B}\`}></p>
+<p id={\`c-\${A === C}\`}></p>
+<p id={\`f-\${def === f}\`}></p>
+<p id={L.k}></p>`,
+				{ "m.ts": "export function f() {}\nexport default f;\n" },
+			);
+			expect(ids(parsed)).toEqual([
+				["bTrue", "b-true"],
+				["cTrue", "c-true"],
+				["fTrue", "f-true"],
+				["kk", "kk"],
+			]);
+		});
+
+		test("a module's default export is its value: a class with its `static readonly` properties, an object `as const`; a static property that may change is not known", async () => {
+			const parsed = await parse(
+				`---
+import K from "./k.ts";
+import O from "./o.ts";
+---
+<p id={K.fixed}></p>
+<p id={K.loose}></p>
+<p id={O.id}></p>`,
+				{
+					"k.ts": `export default class { static readonly fixed = "fixed"; static loose = "loose"; }`,
+					"o.ts": `export default { id: "from-object" } as const;`,
+				},
+			);
+			expect(ids(parsed)).toEqual([
+				["fixed", "fixed"],
+				["KLoose", "{KLoose}"],
+				["fromObject", "from-object"],
+			]);
+		});
+
+		test("in a module, an object or array written `<const>`, which TypeScript reads as `as const`, is known as written", async () => {
+			const parsed = await parse(
+				`---
+import D, { O, L } from "./angle.ts";
+---
+<p id={O.id}></p>
+<p id={L[0]}></p>
+<p id={D.id}></p>`,
+				{
+					"angle.ts": `export const O = <const>{ id: "angle-object" };
+export const L = <const>["angle-array"];
+export default <const>{ id: "angle-default" };
+`,
+				},
+			);
+			expect(ids(parsed)).toEqual([
+				["angleObject", "angle-object"],
+				["angleArray", "angle-array"],
+				["angleDefault", "angle-default"],
+			]);
+		});
+
+		test("a module a Vite plugin gives by an id with no extension is run by Vite: what it exports is a value, what it imports is the module's, and one not readonly not known", async () => {
+			const modules: Record<string, string> = {
+				"\0virtual:ids": `import { B } from "virtual:base"; export const V = "virtual"; export const W = B; export const O = { id: "o" };`,
+				"\0virtual:base": `export const B = "base";`,
+			};
+			const virtual = await project({
+				vite: {
+					plugins: [
+						{
+							name: "virtual",
+							resolveId: (id) => (`\0${id}` in modules ? `\0${id}` : null),
+							load: (id) => modules[id] ?? null,
+						},
+					],
+				},
+			});
+			try {
+				const parsed = await virtual.parse(
+					`---\nimport { V, W, O } from "virtual:ids";\n---\n<p id={V}></p><p id={W}></p><p id={O.id}></p>`,
+				);
+				expect(ids(parsed)).toEqual([
+					["virtual", "virtual"],
+					["base", "base"],
+					["OId", "{OId}"],
+				]);
+			} finally {
+				await virtual.close();
+			}
+		});
+
+		test("a Vite plugin that changes, after Astro's compile, the markup a template writes stops the check: what runs is no longer what the source writes", async () => {
+			const rewriting = await project({
+				vite: {
+					plugins: [
+						{
+							name: "rewrite",
+							enforce: "post",
+							transform: (code, id) =>
+								id.endsWith(".astro")
+									? { code: code.replace('id="a"', 'id="b"'), map: null }
+									: null,
+						},
+					],
+				},
+			});
+			try {
+				await expect(rewriting.parse(`<p id="a"></p>`)).rejects.toThrow(
+					"a Vite plugin after Astro's compile changed the markup its templates write.",
+				);
+			} finally {
+				await rewriting.close();
+			}
+		});
+
+		test("what reads a value the build does not decide is not known, even where a built-in catches what reading it throws", async () => {
+			const parsed = await parse(`---
+const S = (await Promise.allSettled([Astro]))[0].status;
+const K = (await Promise.allSettled(["k"]))[0].status;
+---
+<p id={S}></p>
+<p id={K}></p>`);
+			expect(ids(parsed)).toEqual([
+				["S", "{S}"],
+				["fulfilled", "fulfilled"],
+			]);
+		});
+
+		test("an assignment to `Astro` is the value assigned, and what `Astro` does not define is not known: what it has of its own is", async () => {
+			const parsed = await parse(`---
+const E = (Astro.extra = "e");
+const R = Astro.extra;
+---
+<p id={E}></p>
+<p id={R}></p>
+<p id={\`site-\${"site" in Astro}\`}></p>
+<p id={\`props-\${"props" in Astro}\`}></p>
+<p id={\`nope-\${"nope" in Astro}\`}></p>`);
+			expect(ids(parsed)).toEqual([
+				["e", "e"],
+				["R", "{R}"],
+				["siteTrue", "site-true"],
+				["propsTrue", "props-true"],
+				["nope", "nope-{value}"],
+			]);
+		});
+
+		test("a template Astro cannot build is Astro's to report: a `const` with no value, a TypeScript namespace or markup in the frontmatter", async () => {
+			for (const frontmatter of [
+				"const NOINIT;",
+				'namespace Ids { export const card = "card"; }',
+				// Astro's compiler compiles only the template's markup.
+				'const card = <section id="card"></section>;',
+			])
+				expect(
+					await parse(`---\n${frontmatter}\n---\n<p id="ok"></p>`),
+				).toEqual({ bindings: [], diagnostics: [], counted: [] });
+		});
+
 		describe("imported from modules", () => {
 			const MODULES: Record<string, string> = {
-				"./ids": `
+				"ids.ts": `
 import { PREFIX } from "./prefix";
 import type { Type } from "./prefix";
 import { type Type2 } from "./prefix";
 export const IDS = { plan: \`\${PREFIX}-plan\` } as const;
 export const VIA_NAMESPACE = "via-namespace";
+export class CLASS_IDS { static readonly fromClass = "from-class"; }
 const LOCAL = "local";
 const OTHER_LOCAL = "other-local";
 export { LOCAL, OTHER_LOCAL as "re-named" };
@@ -449,35 +1046,25 @@ export let mutable = "mutable";
 declare const DECLARED: string;
 export { DECLARED };
 `,
-				"./prefix": `export const PREFIX = "order"; export type Type = string; export type Type2 = string;`,
-				"./other": `export const FROM_OTHER = "from-other"; export const SECOND = "second"; export const THIRD = "third";`,
-				"./star": `export const STAR = "star"; export const LOCAL = "not-local"; export default "star-default";`,
-				"./type-star": `export const TYPE_STAR = "type-star";`,
-				"./star-only": `export * from "./star";`,
-				"./type-only": `export const TYPE_ONLY = "type-only";`,
-				"./cycle-a": `import { B } from "./cycle-b"; export const A = B; export * from "./cycle-b";`,
-				"./cycle-b": `import { A } from "./cycle-a"; export const B = A; export * from "./cycle-a";`,
-				"./broken": `export const BROKEN = ;`,
+				"prefix.ts": `export const PREFIX = "order"; export type Type = string; export type Type2 = string;`,
+				"other.ts": `export const FROM_OTHER = "from-other"; export const SECOND = "second"; export const THIRD = "third";`,
+				"star.ts": `export const STAR = "star"; export const LOCAL = "not-local"; export default "star-default";`,
+				"type-star.ts": `export const TYPE_STAR = "type-star";`,
+				"star-only.ts": `export * from "./star";`,
+				"type-only.ts": `export const TYPE_ONLY = "type-only";`,
+				"cycle-a.ts": `import { B } from "./cycle-b"; export const A = B; export * from "./cycle-b";`,
+				"cycle-b.ts": `import { A } from "./cycle-a"; export const B = A; export * from "./cycle-a";`,
+				"broken.ts": `export const BROKEN = ;`,
 			};
-			/** Reads MODULES by specifier, and records each read with the module importing it. */
-			function reader() {
-				const reads: [string, string | null][] = [];
-				const read: ModuleReader = (specifier, importer) => {
-					reads.push([specifier, importer]);
-					const source = MODULES[specifier];
-					return source === undefined ? null : { id: specifier, source };
-				};
-				return { read, reads };
-			}
 
-			test("an id may use the constants a template imports: named, default and namespace imports, through exports and re-exports", () => {
-				const { read, reads } = reader();
-				const parsed = parseAstroBindings(
+			test("an id may use the constants a template imports: named, default and namespace imports, through exports and re-exports", async () => {
+				const parsed = await parse(
 					`---
-import DEFAULT_ID, { IDS, LOCAL, "re-named" as RENAMED, FROM_OTHER, RENAMED_SECOND, STAR, NS } from "./ids";
+import DEFAULT_ID, { IDS, LOCAL, "re-named" as RENAMED, FROM_OTHER, RENAMED_SECOND, STAR, NS, CLASS_IDS } from "./ids";
 import * as ALL from "./ids";
 ---
 <p id={IDS.plan}></p>
+<p id={CLASS_IDS.fromClass}></p>
 <p id={LOCAL}></p>
 <p id={RENAMED}></p>
 <p id={FROM_OTHER}></p>
@@ -486,11 +1073,12 @@ import * as ALL from "./ids";
 <p id={NS.THIRD}></p>
 <p id={DEFAULT_ID}></p>
 <p id={ALL.VIA_NAMESPACE}></p>`,
-					read,
+					MODULES,
 				);
 				expect(parsed.diagnostics).toEqual([]);
 				expect(ids(parsed)).toEqual([
 					["orderPlan", "order-plan"],
+					["fromClass", "from-class"],
 					["local", "local"],
 					["otherLocal", "other-local"],
 					["fromOther", "from-other"],
@@ -500,22 +1088,16 @@ import * as ALL from "./ids";
 					["defaultId", "default-id"],
 					["viaNamespace", "via-namespace"],
 				]);
-				// The template's imports are read from the template; a module's, from the module.
-				expect(reads).toContainEqual(["./ids", null]);
-				expect(reads).toContainEqual(["./prefix", "./ids"]);
 			});
 
-			test("type-only imports and exports, a cycle, a module that cannot be read or parsed, and anything not a constant are left to run time", () => {
-				const { read } = reader();
-				const parsed = parseAstroBindings(
+			test("type-only imports and anything not a constant are left to run time; what Vite's module runner gives no value renders no id", async () => {
+				const parsed = await parse(
 					`---
 import { fn, mutable, DECLARED, TYPE_STAR, missing } from "./ids";
 import STAR_DEFAULT from "./star-only";
 import type { TYPE_ONLY } from "./type-only";
 import { type TYPE_ONLY as TYPE_ONLY_2 } from "./type-only";
 import { A } from "./cycle-a";
-import { BROKEN } from "./broken";
-import { NOPE } from "./nowhere";
 ---
 <p id={fn}></p>
 <p id={mutable}></p>
@@ -525,44 +1107,372 @@ import { NOPE } from "./nowhere";
 <p id={STAR_DEFAULT}></p>
 <p id={TYPE_ONLY}></p>
 <p id={TYPE_ONLY_2}></p>
-<p id={A}></p>
-<p id={BROKEN}></p>
-<p id={NOPE}></p>`,
-					read,
+<p id={A}></p>`,
+					MODULES,
 				);
 				expect(parsed.diagnostics).toEqual([]);
 				expect(ids(parsed)).toEqual([
 					["fn", "{fn}"],
 					["mutable", "{mutable}"],
-					["DECLARED", "{DECLARED}"],
-					["TYPESTAR", "{TYPESTAR}"],
-					["missing", "{missing}"],
-					["STARDEFAULT", "{STARDEFAULT}"],
+					// `DECLARED`, which is `declare`d, and `TYPE_STAR` are exported as types only,
+					// `missing` not at all, a default not through `export *`, and `A` of the cycle is
+					// read before it is set: `undefined`.
 					["TYPEONLY", "{TYPEONLY}"],
 					["TYPEONLY2", "{TYPEONLY2}"],
-					["A", "{A}"],
-					["BROKEN", "{BROKEN}"],
-					["NOPE", "{NOPE}"],
 				]);
 			});
 
-			test("without a reader, no module is read", () => {
-				const parsed = parseAstroBindings(
-					`---\nimport { IDS } from "./ids";\n---\n<p id={IDS.plan}></p>`,
+			test("after a line end not every tool counts as one (CR alone, U+2028, U+2029), a module's declarations and a frontmatter's are read as written", async () => {
+				const parsed = await parse(
+					`---
+// a\r// b\u2028// c\u2029
+import { late, LATE_OBJECT, LATE, NS, K, R } from "./breaks";
+import { lateJs, LATE_JS_OBJECT, LATE_JS } from "./plain.js";
+let local = "local";
+const LOCAL_OBJECT = { id: "local-object" };
+const LOCAL = "local-const";
+---
+<p id={late}></p>
+<p id={LATE_OBJECT.id}></p>
+<p id={LATE}></p>
+<p id={NS.n}></p>
+<p id={K.k}></p>
+<p id={R}></p>
+<p id={lateJs}></p>
+<p id={LATE_JS_OBJECT.id}></p>
+<p id={LATE_JS}></p>
+<p id={local}></p>
+<p id={LOCAL_OBJECT.id}></p>
+<p id={LOCAL}></p>`,
+					{
+						"breaks.ts": `// a\r// b\u2028// c\u2029
+export let late = "late";
+export const LATE_OBJECT = { id: "late-object" };
+export const LATE = "late-const";
+export namespace NS { export const n = "in-namespace"; }
+export class K { static readonly k = "in-class"; }
+export const R = (() => "run")();
+`,
+						"plain.js": `// a\r// b\u2028// c\u2029
+export let lateJs = "late-js";
+export const LATE_JS_OBJECT = { id: "late-js-object" };
+export const LATE_JS = "late-js-const";
+`,
+					},
 				);
-				expect(ids(parsed)).toEqual([["IDSPlan", "{IDSPlan}"]]);
+				expect(ids(parsed)).toEqual([
+					["late", "{late}"],
+					["LATEOBJECTId", "{LATEOBJECTId}"],
+					["lateConst", "late-const"],
+					["inNamespace", "in-namespace"],
+					["inClass", "in-class"],
+					["R", "{R}"],
+					["lateJs", "{lateJs}"],
+					["LATEJSOBJECTId", "{LATEJSOBJECTId}"],
+					["lateJsConst", "late-js-const"],
+					["local", "{local}"],
+					["LOCALOBJECTId", "{LOCALOBJECTId}"],
+					["localConst", "local-const"],
+				]);
 			});
+
+			test("TypeScript namespaces a module declares: their exports, merged with one declared again, through a dotted name; a `declare`d one is defined elsewhere", async () => {
+				const parsed = await parse(
+					`---
+import { Ids, A, M, Made } from "./namespaces";
+declare namespace D { export const d: string; }
+---
+<p id={Ids.card}></p>
+<p id={Ids.list}></p>
+<p id={Ids.hidden}></p>
+<p id={A.B.deep}></p>
+<p id={D.d}></p>
+<p id={M.m}></p>
+<p id={Made.made}></p>`,
+					{
+						"namespaces.ts": `
+export namespace Ids { export const card = "card"; const hidden = "h"; }
+export namespace Ids { export const list = "list"; }
+export namespace A.B { export const deep = "deep"; }
+export module M { export const m = "m"; }
+declare module "elsewhere" { export const e: string; }
+export namespace Made { export const made = (function () { return "made"; })(); }
+`,
+					},
+				);
+				expect(ids(parsed)).toEqual([
+					["card", "card"],
+					// What it does not export is no property, so `undefined`, which renders no id.
+					["list", "list"],
+					["deep", "deep"],
+					["DD", "{DD}"],
+					["m", "m"],
+					// A call of a function it writes is left to run time.
+					["MadeMade", "{MadeMade}"],
+				]);
+			});
+
+			test("in a namespace declared again, the exports of the one before are no names, as Vite's transform writes them: the namespace is not known", async () => {
+				const parsed = await parse(
+					`---
+import { Ids } from "./namespaces";
+---
+<p id={Ids.card}></p>
+<p id={Ids.again}></p>`,
+					{
+						"namespaces.ts": `
+export namespace Ids { export const card = "card"; }
+export namespace Ids { export const again = card; }
+`,
+					},
+				);
+				expect(ids(parsed)).toEqual([
+					["IdsCard", "{IdsCard}"],
+					["IdsAgain", "{IdsAgain}"],
+				]);
+			});
+
+			test("a template that imports a module Vite cannot find or parse, or Astro cannot build, is Astro's to report", async () => {
+				const modules = {
+					...MODULES,
+					"bad.json": `{`,
+					"C.astro": `---\nexport const MARKUP = <i></i>;\n---\n<p></p>`,
+				};
+				for (const [name, from] of [
+					["NOPE", "./nowhere"],
+					["BROKEN", "./broken"],
+					["bad", "./bad.json"],
+					["MARKUP", "./C.astro"],
+				])
+					expect(
+						await parse(
+							`---\nimport { ${name} } from "${from}";\n---\n<p id="a"></p><p id={${name}}></p>`,
+							modules,
+						),
+					).toEqual({ bindings: [], diagnostics: [], counted: [] });
+			});
+
+			test("a module's default export may be a named class or function; a namespace imported twice is one object; an export of a name not declared is not known", async () => {
+				const modules: Record<string, string> = {
+					"class.ts": `export default class Named { static readonly id = "named-class"; }`,
+					"function.ts": `export default function named() {}`,
+					"missing.ts": `export { NOWHERE };`,
+				};
+				const parsed = await parse(
+					`---
+import Named from "./class";
+import named from "./function";
+import { NOWHERE } from "./missing";
+import * as ONE from "./class";
+import * as TWO from "./class";
+---
+<p id={Named.id}></p>
+<p id={typeof named}></p>
+<p id={NOWHERE}></p>
+<p id={\`same-\${ONE === TWO}\`}></p>`,
+					modules,
+				);
+				expect(ids(parsed)).toEqual([
+					["namedClass", "named-class"],
+					["function", "function"],
+					["NOWHERE", "{NOWHERE}"],
+					["sameTrue", "same-true"],
+				]);
+			});
+
+			test("JSON modules give the whole as `default` and each top-level key that is a name, but a reserved word, by its name; an `.astro` module exports what its frontmatter exports", async () => {
+				const modules: Record<string, string> = {
+					"ids.json": `{ "card": "card", "let": "reserved", "globalThis": "global", "a-b": "dashed", "café": "named", "nested": { "a": "n" } }`,
+					"list.json": `["l"]`,
+					"C.astro": `---\nexport const FROM_ASTRO = "from-astro";\nconst local = "x";\n---\n<p></p>`,
+				};
+				const parsed = await parse(
+					`---
+import { card, "let" as reserved, "globalThis" as global, "a-b" as dashed, café, nested } from "./ids.json";
+import list, { length } from "./list.json";
+import C, { FROM_ASTRO, local } from "./C.astro";
+---
+<p id={card}></p>
+<p id={reserved}></p>
+<p id={global}></p>
+<p id={dashed}></p>
+<p id={café}></p>
+<p id={nested.a}></p>
+<p id={list}></p>
+<p id={length}></p>
+<p id={FROM_ASTRO}></p>
+<p id={local}></p>
+<p id={typeof C}></p>`,
+					modules,
+				);
+				expect(ids(parsed)).toEqual([
+					// A key that is a reserved word or no name, an array's `length`, and what an
+					// `.astro` module does not export are no export: `undefined`, which renders no id.
+					["card", "card"],
+					["named", "named"],
+					// An object or an array a module gives may be changed by any module importing it.
+					["nestedA", "{nestedA}"],
+					["list", "{list}"],
+					["fromAstro", "from-astro"],
+					["function", "function"],
+				]);
+				// Without named exports, Vite gives a JSON module's keys by no name.
+				const off = await project({ vite: { json: { namedExports: false } } });
+				try {
+					const parsed = await off.parse(
+						`---\nimport ids, { card } from "./ids.json";\n---\n<p id={card}></p><p id={ids.card}></p>`,
+						modules,
+					);
+					expect(ids(parsed)).toEqual([["idsCard", "{idsCard}"]]);
+				} finally {
+					await off.close();
+				}
+			});
+		});
+
+		test("the standard library computes as JavaScript computes: an object keeps its identity, a match its index and groups, constructors make their values, and destructuring reads what is never bound", async () => {
+			const parsed = await parse(`---
+const A = { a: 1 } as const;
+const L = [A] as const;
+const { plan } = { plan: "plan" };
+const [first] = ["first", "b"];
+const [, second] = "one-two".split("-");
+const NP = { __proto__: null } as const;
+const IDS = { a: "a" } as const;
+function f() {}
+const { ...fromNull } = null;
+---
+{L.includes(A) && <p id="includes"></p>}
+<p id={\`index-\${L.indexOf(A)}\`}></p>
+<p id={\`i\${"abc".match(/b/).index}\`}></p>
+<p id={"a1".match(/(?<n>\\d)/).groups.n}></p>
+<p id={"abc".match(/c/).input}></p>
+<p id={new Map([["k", "map"]]).get("k")}></p>
+<p id={new URL("https://example.com/path").pathname.slice(1)}></p>
+<p id={encodeURIComponent("a b")}></p>
+<p id={Number.parseInt("12px").toString()}></p>
+<p id={new Date()}></p>
+<p id={plan}></p>
+<p id={first}></p>
+<p id={second}></p>
+<p id={Object.create(Object.create(null))}></p>
+<p id={NP + ""}></p>
+<p id={Array.from(f).length}></p>
+<p id={[1].map(Math.random).join()}></p>
+<p id={String(Reflect.ownKeys(Array.prototype).at(-1))}></p>
+<p id={typeof Reflect.get(Math, "max")}></p>
+<p id={\`re-\${RegExp("r.").source}-\${/x/gi.flags}-\${/x/y.sticky}-\${/x/.lastIndex}-\${/x/.nothing}-\${/x/.constructor}\`}></p>
+<p id={Math.hasOwnProperty}></p>
+<p id={"abc".match(/b/).input()}></p>
+<p id={IDS.a()}></p>
+<p id={\`own-\${IDS.hasOwnProperty("a")}\`}></p>
+<p id={\`t-\${/a/.test("a")}-\${/a/g.test("a")}-\${/a/g.toString()}\`}></p>
+<p id={new f()}></p>
+<p id={[...new Set(["s", "s"])].join()}></p>
+<p id={[...new Set(...[["n"]])].join()}></p>
+<p id={String(new URL("https://example.com/u"))}></p>
+<p id={fromNull}></p>`);
+			expect(ids(parsed)).toEqual([
+				["includes", "includes"],
+				["index0", "index-0"],
+				["i1", "i1"],
+				["_1", "1"],
+				["abc", "abc"],
+				["map", "map"],
+				["path", "path"],
+				["a20b", "a%20b"],
+				["_12", "12"],
+				// Not a standard library's that returns the same for the same arguments.
+				["value", "{value}"],
+				["plan", "plan"],
+				["first", "first"],
+				["two", "two"],
+				// An object with no `toString` renders no text, nor turns into a primitive.
+				["ObjectCreate", "{ObjectCreate}"],
+				["NP", "{NP}"],
+				// A function of the template's is no iterable the standard library may read, nor
+				// one that returns another number each time a function it may call.
+				["ArrayFromLength", "{ArrayFromLength}"],
+				["mapJoin", "{mapJoin}"],
+				["SymbolSymbolUnscopables", "Symbol(Symbol.unscopables)"],
+				["function", "function"],
+				// A literal is a new expression each time it is evaluated; a function's code is
+				// not known.
+				["reRGiTrue0Undefined", "re-r.-gi-true-0-undefined-{constructor}"],
+				// What an object of the standard library inherits may be anything.
+				["MathHasOwnProperty", "{MathHasOwnProperty}"],
+				// An object's own property, called, is not known.
+				["matchInput", "{matchInput}"],
+				["IDSA", "{IDSA}"],
+				["ownTrue", "own-true"],
+				// Only the standard library's constructors are run (`new f()` is `{value}`, as
+				// `new Date()` is).
+				["tTrueTrueAG", "t-true-true-/a/g"],
+				["s", "s"],
+				["n", "n"],
+				["httpsExampleComU", "https://example.com/u"],
+				// The rest of `null` throws.
+				["fromNull", "{fromNull}"],
+			]);
 		});
 	});
 
-	test("an id with no value, or not on an element of this template, is not bound", () => {
-		const parsed = parseAstroBindings(`<div>
+	test("an element a string names renders its props as attributes, the last of a name winning, and the browser keeps the first `id`: a spread whose properties are not known may set it", async () => {
+		const parsed = await parse(`---
+const Tag = "div";
+const KNOWN = { id: "from-spread" } as const;
+const NONE = { title: "t" } as const;
+const T = "template";
+---
+<Tag {...rest} id="after"></Tag>
+<Tag id="before" {...rest}></Tag>
+<Tag id="first" id="last"></Tag>
+<Tag id="written" {...KNOWN}></Tag>
+<Tag {...NONE} id="known"></Tag>
+<Tag id={null} {...rest}></Tag>
+<Tag {...rest}></Tag>
+<Tag id></Tag>
+<Tag {...{ id: make() }}></Tag>
+<Tag {...{ id: null, ID: "upper" }}></Tag>
+<Tag {..."ab"} {...["c"]} {...null} id="spreads"></Tag>
+<T><p id="in-template"></p></T>`);
+		expect(parsed.diagnostics).toEqual([]);
+		expect(
+			parsed.bindings.map((b) => [b.propName, idOf(b), b.isNullable]),
+		).toEqual([
+			["after", "after", true],
+			["before", "before", true],
+			["last", "last", false],
+			["fromSpread", "from-spread", false],
+			["known", "known", false],
+			// An `id` with no value is passed `true`, which Astro renders as its text.
+			["true", "true", false],
+			// `null` renders no attribute: the next `id`, in any case, is the one kept.
+			["upper", "upper", false],
+			["spreads", "spreads", false],
+		]);
+	});
+
+	test("a name bound to a component renders it", async () => {
+		const parsed = await parse(`---
+const W = Fragment;
+---
+<W><em id="w"></em></W>`);
+		expect(parsed.diagnostics).toEqual([]);
+		expect(
+			parsed.bindings.map((b) => [b.propName, idOf(b), b.isNullable]),
+		).toEqual([["w", "w", false]]);
+	});
+
+	test("an id with no value, or not on an element of this template, is not bound", async () => {
+		const parsed = await parse(`<div>
 	<p id></p>
 	<Card id="card" />
 	<Foo.Bar id="bar" />
 	<Fragment id="f" />
 	<slot id="s" />
 	<div set:html={html}><p id="c" /></div>
+	<div set:html={'<p id="in-html"></p>'}><p id="known-html" /></div>
 	<div set:text={text}><p id="d" /></div>
 	<Fragment set:html={html}><p id="e" /></Fragment>
 	<Fragment set:text={text}><p id="f" /></Fragment>
@@ -573,22 +1483,194 @@ import { NOPE } from "./nowhere";
 		expect(parsed.diagnostics).toEqual([]);
 	});
 
-	test("a spread before an id may set the id at run time: the browser keeps the first one", () => {
-		const parsed = parseAstroBindings(
+	test("what `set:html` renders is read as the browser reads it: it binds nothing, but a `<textarea>` or a comment it leaves open makes what follows it text", async () => {
+		const textarea = await parse(
+			`<Fragment set:html={"<textarea>"} /><p id="in-textarea"></p><i id="d"></i><i id="d"></i>`,
+		);
+		expect(textarea.bindings).toEqual([]);
+		expect(textarea.diagnostics).toEqual([]);
+		expect(
+			(await parse(`<div set:html="<!--"></div><p id="in-comment"></p>`))
+				.bindings,
+		).toEqual([]);
+		// What it closes leaves what follows as it is.
+		expect(
+			ids(
+				await parse(
+					`<Fragment set:html={"<textarea></textarea><b id='inside'></b>"} /><p id="after"></p>`,
+				),
+			),
+		).toEqual([["after", "after"]]);
+	});
+
+	test("markup `set:html` leaves unfinished, a comment or a tag, is finished by what follows it, as the browser reads it", async () => {
+		const parsed = await parse(
+			`<Fragment set:html={"<!--"} /><p id="hidden"></p><Fragment set:html={"-->"} /><p id="shown"></p>
+<Fragment set:html={"<textarea title='"} /><b id="in-title"></b><Fragment set:html={"'>"} /><i id="in-textarea"></i><Fragment set:html={"</textarea>"} /><u id="after"></u>
+<Fragment set:html={"<div title='"} /><b id="in-div-title"></b><Fragment set:html={"'>"} /><i id="in-div"></i><Fragment set:html={"</div>"} />`,
+		);
+		expect(
+			parsed.bindings.map((b) => [b.propName, idOf(b), b.isNullable]),
+		).toEqual([
+			["shown", "shown", false],
+			["after", "after", false],
+			["inDiv", "in-div", false],
+		]);
+		// An end tag, of an element whose content is text or not, begun in one and finished in
+		// those after it; one begun that does not become one is text.
+		const ended = await parse(
+			`<Fragment set:html={"<textarea>"} /><i id="text"></i><Fragment set:html={"</text"} /><Fragment set:html={"area"} /><Fragment set:html={">"} /><b id="closed"></b>
+<Fragment set:html={"<textarea></text"} /><Fragment set:html={"x>"} /><b id="open"></b><Fragment set:html={"</textarea>"} />
+<svg><Fragment set:html={"</svg"} /><Fragment set:html={">"} /><a id="html-a"></a></svg>`,
+		);
+		expect(
+			ended.bindings.map((b) => [b.propName, b.domTypes, b.isNullable]),
+		).toEqual([
+			["closed", [dom("b")], false],
+			["htmlA", [dom("a")], false],
+		]);
+		// What may render any number of times, left unfinished across itself, is read as the
+		// number of times it renders, which the build does not decide, reads it: what follows
+		// may render.
+		const looped = await parse(`---
+const { items } = Astro.props;
+---
+{items.map(() => <Fragment set:html={"<!--"} />)}<Fragment set:html={"-->"} /><p id="d"></p><p id="d"></p>`);
+		expect(looped.diagnostics).toEqual([]);
+		expect(
+			looped.bindings.map((b) => [b.propName, idOf(b), b.isNullable]),
+		).toEqual([["d", "d", true]]);
+		// What leaves other elements open each time it renders leaves the browser, after it renders
+		// any number of times, where the build does not decide.
+		const growing = await parse(`---
+const f = (x) => x;
+---
+<div>{f(<Fragment set:html={"</div><span><div>"} />) && <b></b>}</div><output id="after"></output><i id="d"></i><i id="d"></i>`);
+		expect(growing.diagnostics).toEqual([]);
+		expect(
+			growing.bindings.map((b) => [b.propName, b.domTypes, b.isNullable]),
+		).toEqual([
+			[
+				"after",
+				[dom("output"), dom("output", "svg"), dom("output", "mathml")],
+				true,
+			],
+			["d", [dom("i")], true],
+		]);
+	});
+
+	test("HTML the build does not decide may leave markup unfinished: what follows it is nullable, typed in each namespace the browser may make it in, and renders no id twice for certain", async () => {
+		const sources = [
+			`<Fragment set:html={html} />`,
+			`<div set:html={html}></div>`,
+			`{content}`,
+			`{f()}`,
+			`{label || "none"}`,
+			`<slot />`,
+			`<Card />`,
+		];
+		for (const source of sources) {
+			const parsed = await parse(
+				`---
+import Card from "./Card.astro";
+const { html, content, label } = Astro.props;
+---
+<p id="before"></p>${source}<button id="after"></button><i id="d"></i><i id="d"></i>`,
+				{ "Card.astro": `<b></b>` },
+			);
+			expect(parsed.diagnostics, source).toEqual([]);
+			expect(
+				parsed.bindings.map((b) => [b.propName, b.domTypes, b.isNullable]),
+				source,
+			).toEqual([
+				["before", [dom("p")], false],
+				[
+					"after",
+					[dom("button"), dom("button", "svg"), dom("button", "mathml")],
+					true,
+				],
+				// `<i>` ends SVG and MathML.
+				["d", [dom("i")], true],
+			]);
+		}
+		// A falsy value `&&` renders, a custom element or a Fragment whose attributes are not
+		// known, which Astro escapes, are not HTML not known.
+		const decided = await parse(`---
+const { show, kind } = Astro.props;
+---
+{show && <i></i>}<my-el id="custom" data-kind={kind}></my-el><Fragment data-kind={kind}><b id="in-fragment"></b></Fragment><p id="d"></p><p id="d"></p>`);
+		expect(decided.diagnostics).toEqual([
+			{
+				line: 4,
+				message:
+					'`id="d"` on <p> repeats the id of <p> on line 4: both always render, and an id must be unique.',
+			},
+		]);
+		expect(
+			decided.bindings.map((b) => [b.propName, b.domTypes, b.isNullable]),
+		).toEqual([
+			["custom", [dom("my-el")], false],
+			["inFragment", [dom("b")], false],
+			["d", [dom("p")], false],
+		]);
+	});
+
+	test("a frontmatter `return` ends the component before its template, which Astro then does not render: where it returns for certain, nothing is bound; where it may, every element is nullable", async () => {
+		const template = (frontmatter: string) =>
+			parse(`---\n${frontmatter}\n---\n<p id="a"></p><p id="a"></p>`);
+		// For certain, whatever it returns, which a `finally` does not stop.
+		for (const frontmatter of [
+			`return Astro.redirect("/");`,
+			`const LOGGED_IN = false;\nif (!LOGGED_IN) return Astro.redirect("/login");`,
+			`try { return Astro.redirect("/"); } finally {}`,
+			`try { return "x"; } catch {}`,
+		])
+			expect(await template(frontmatter)).toEqual({
+				bindings: [],
+				diagnostics: [],
+				counted: [],
+			});
+		// Maybe: by a test not known, or with a value a `catch` may catch.
+		for (const frontmatter of [
+			`const { user } = Astro.props;\nif (!user) return Astro.redirect("/login");`,
+			`const { input } = Astro.props;\ntry { return JSON.parse(input); } catch {}`,
+		]) {
+			const parsed = await template(frontmatter);
+			expect(parsed.diagnostics).toEqual([]);
+			expect(parsed.bindings.map((b) => [b.propName, b.isNullable])).toEqual([
+				["a", true],
+			]);
+		}
+		// Never: the `return` of a function it declares, a test that is false, a value the
+		// `catch` catches.
+		for (const frontmatter of [
+			`function f() { return 1; }\nconst g = () => { return 2; };`,
+			`if (false) return Astro.redirect("/");`,
+			`try { return JSON.parse("{"); } catch {}`,
+		]) {
+			const parsed = await parse(`---\n${frontmatter}\n---\n<p id="a"></p>`);
+			expect(parsed.bindings.map((b) => [b.propName, b.isNullable])).toEqual([
+				["a", false],
+			]);
+		}
+	});
+
+	test("a spread before an id may set the id at run time: the browser keeps the first one", async () => {
+		const parsed = await parse(
 			`<p {...rest} id="after-spread"></p><p id="before-spread" {...rest}></p>`,
 		);
 		expect(parsed.bindings.map((b) => b.propName)).toEqual(["beforeSpread"]);
 	});
 
-	test("attribute names are not case-sensitive, and the first of a name is the one the browser keeps", () => {
-		const parsed = parseAstroBindings(
+	test("attribute names are not case-sensitive, and the first of a name is the one the browser keeps", async () => {
+		const parsed = await parse(
 			`<p ID="upper"></p><p id="first" ID="second"></p>`,
 		);
 		expect(parsed.bindings.map((b) => b.propName)).toEqual(["upper", "first"]);
 	});
 
-	test("<slot is:inline> is an element, and its children always render", () => {
-		const parsed = parseAstroBindings(
+	test("<slot is:inline> is an element, and its children always render", async () => {
+		const parsed = await parse(
 			`<slot is:inline id="s"><p id="in-slot"></p></slot>`,
 		);
 		expect(
@@ -599,7 +1681,7 @@ import { NOPE } from "./nowhere";
 		]);
 	});
 
-	test("an id inside an element whose content the browser never parses as elements is not bound", () => {
+	test("an id inside an element whose content the browser never parses as elements is not bound", async () => {
 		const inert = [
 			"template",
 			"noscript",
@@ -613,14 +1695,13 @@ import { NOPE } from "./nowhere";
 		];
 		for (const tag of inert)
 			expect(
-				parseAstroBindings(`<div><${tag}><p id="x"></p></${tag}></div>`)
-					.bindings,
+				(await parse(`<div><${tag}><p id="x"></p></${tag}></div>`)).bindings,
 				tag,
 			).toEqual([]);
 	});
 
-	test("an id is named as the browser reads it: Astro escapes an expression's string", () => {
-		const parsed = parseAstroBindings(
+	test("an id is named as the browser reads it: Astro escapes an expression's string", async () => {
+		const parsed = await parse(
 			`<p id='c\r\nd\re'></p><p id={"e&amp;f\\rg\\0"}></p><p id="h\fi"></p><p id={"a&b"}></p>`,
 		);
 		expect(parsed.diagnostics).toEqual([]);
@@ -633,8 +1714,33 @@ import { NOPE } from "./nowhere";
 		]);
 	});
 
-	test("reads ids inside fragments", () => {
-		const parsed = parseAstroBindings(
+	test("after a CR alone in an attribute's value, which Astro's compiler maps a line late, ids and diagnostics are where the source writes them", async () => {
+		const parsed = await parse(`---
+const { items } = Astro.props;
+---
+<p title="a\rb"></p>
+<i id={"k-a"}></i><b id="k_a"></b>
+<i id="d"></i>
+<b id="d"></b>
+<ul>{items.map((item) => <li id={\`row-\${item.id}\`}></li>)}</ul>`);
+		// A CR alone ends a line, as the compiler and editors count lines.
+		expect(parsed.diagnostics).toEqual([
+			{ line: 6, message: `ids {"k-a"} and "k_a" collide on "kA".` },
+			{
+				line: 8,
+				message:
+					'`id="d"` on <b> repeats the id of <i> on line 7: both always render, and an id must be unique.',
+			},
+		]);
+		expect(ids(parsed)).toEqual([
+			["kA", "k-a"],
+			["d", "d"],
+			["row", "row-{itemId}"],
+		]);
+	});
+
+	test("reads ids inside fragments", async () => {
+		const parsed = await parse(
 			`<><p id="a" /></><Fragment><p id="b" /></Fragment>`,
 		);
 		expect(parsed.bindings.map((b) => [b.propName, b.isNullable])).toEqual([
@@ -643,8 +1749,8 @@ import { NOPE } from "./nowhere";
 		]);
 	});
 
-	test("one static element among conditional ones is required", () => {
-		const parsed = parseAstroBindings(
+	test("one static element among conditional ones is required", async () => {
+		const parsed = await parse(
 			`{a && <p id="x" />}<span id="x"></span>{b && <p id="x" />}`,
 		);
 		expect(parsed.diagnostics).toEqual([]);
@@ -658,8 +1764,8 @@ import { NOPE } from "./nowhere";
 		]);
 	});
 
-	test("an element that is the whole expression always renders", () => {
-		const parsed = parseAstroBindings(
+	test("an element that is the whole expression always renders", async () => {
+		const parsed = await parse(
 			`<div>{<p id="a" />}{(<><i id="b" /></>)}</div>`,
 		);
 		expect(parsed.bindings.map((b) => [b.propName, b.isNullable])).toEqual([
@@ -668,18 +1774,16 @@ import { NOPE } from "./nowhere";
 		]);
 	});
 
-	test("elements only in expressions are nullable", () => {
-		const parsed = parseAstroBindings(
-			`{a && <p id="x" />}{b || <div id="x" />}`,
-		);
+	test("elements only in expressions are nullable", async () => {
+		const parsed = await parse(`{a && <p id="x" />}{b || <div id="x" />}`);
 		expect(parsed.diagnostics).toEqual([]);
 		expect(parsed.bindings).toMatchObject([
 			{ tagNames: ["p", "div"], isNullable: true },
 		]);
 	});
 
-	test("an id used more than once is typed by all its elements: bind finds the first", () => {
-		const parsed = parseAstroBindings(`<div>
+	test("an id used more than once is typed by all its elements: bind finds the first", async () => {
+		const parsed = await parse(`<div>
 	<p id="twice"></p>
 	{show && <span id="twice"></span>}
 	{items.map(() => <li id="row"></li>)}
@@ -695,22 +1799,24 @@ import { NOPE } from "./nowhere";
 		]);
 	});
 
-	test("a template the compiler cannot parse is left to Astro, which reports it", () => {
-		expect(parseAstroBindings(`<p></p>\n<div id="a">{`).diagnostics).toEqual(
-			[],
-		);
+	test("a template the compiler cannot parse is left to Astro, which reports it", async () => {
+		expect(await parse(`<p></p>\n<div id="a">{`)).toEqual({
+			bindings: [],
+			diagnostics: [],
+			counted: [],
+		});
 	});
 
 	describe("diagnostics", () => {
-		test("an id must have a letter or digit", () => {
-			expect(errors(`<p id="--"></p><p id=""></p>`)).toEqual([
+		test("an id must have a letter or digit", async () => {
+			expect(await errors(`<p id="--"></p><p id=""></p>`)).toEqual([
 				'`id="--"` on <p> has no letter or digit to name it by.',
 				'`id=""` on <p> has no letter or digit to name it by.',
 			]);
 		});
 
-		test("an id known at build time that the template always renders more than once is a diagnostic: an id is unique", () => {
-			const parsed = parseAstroBindings(`<p id="twice"></p>
+		test("an id known at build time that the template always renders more than once is a diagnostic: an id is unique", async () => {
+			const parsed = await parse(`<p id="twice"></p>
 <b id="twice"></b>
 <p id={"tw" + "ice"}></p>
 <p id="either"></p>
@@ -748,22 +1854,48 @@ import { NOPE } from "./nowhere";
 			]);
 		});
 
-		test("an id rendered twice only by one branch of a ternary, or by elements the browser may drop or merge as the component's place decides, is not a diagnostic", () => {
+		test("parts of a table in a `<table>` the template opens, and `<select>`s in an element it opens that a `<select>` the page opens does not reach, render wherever the component is placed: an id on two is a diagnostic", async () => {
 			const parsed =
-				parseAstroBindings(`{a ? <i id="branch"></i> : <><i id="branch"></i><s id="branch"></s></>}
+				await parse(`<table><tr id="row"></tr><tr id="row"></tr></table>
+<table><caption id="caption"></caption><tbody><tr><td id="cell"></td><th id="cell"></th></tr></tbody></table><p id="caption"></p>
+<object><select id="in-object"></select><select id="in-object"></select></object>
+<table><tr><td><select id="in-table"></select><select id="in-table"></select></td></tr></table>
+<svg><foreignObject><select id="in-svg"></select><select id="in-svg"></select></foreignObject></svg>
+<math><mi><select id="in-math"></select><select id="in-math"></select></mi></math>`);
+			const twice = (id: string, tag: string, first: string, line: number) => ({
+				message: `\`id="${id}"\` on <${tag}> repeats the id of <${first}> on line ${line}: both always render, and an id must be unique.`,
+				line,
+			});
+			expect(parsed.diagnostics).toEqual([
+				twice("row", "tr", "tr", 1),
+				twice("cell", "th", "td", 2),
+				twice("caption", "p", "caption", 2),
+				twice("in-object", "select", "select", 3),
+				twice("in-table", "select", "select", 4),
+				twice("in-svg", "select", "select", 5),
+				twice("in-math", "select", "select", 6),
+			]);
+		});
+
+		test("an id rendered twice only by one branch of a ternary, or by elements the browser may drop or merge as the component's place decides, is not a diagnostic", async () => {
+			const parsed =
+				await parse(`{a ? <i id="branch"></i> : <><i id="branch"></i><s id="branch"></s></>}
 <form id="form"></form><form id="form"></form>
 <select id="select"></select><select id="select"></select>
 <tr id="row"></tr><tr id="row"></tr>
 <td id="cell"></td><th id="cell"></th>
 <caption id="caption"></caption><p id="caption"></p>
 <body id="body"></body><body id="body"></body>
-<div><frameset id="frameset"></frameset></div><p id="frameset"></p>`);
+<div><frameset id="frameset"></frameset></div><p id="frameset"></p>
+<table><form id="table-form"></form><form id="table-form"></form></table>
+<td><select id="cell-select"></select><select id="cell-select"></select></td>
+{a ? <Fragment set:html={"<table>"} /> : null}<tr id="maybe-table"></tr><tr id="maybe-table"></tr>`);
 			expect(parsed.diagnostics).toEqual([]);
 		});
 
-		test("an id that may render more than once only at run time is not a diagnostic: in a ternary's two branches, where it may be absent, in `.map`, or set at run time", () => {
+		test("an id that may render more than once only at run time is not a diagnostic: in a ternary's two branches, where it may be absent, in `.map`, or set at run time", async () => {
 			const parsed =
-				parseAstroBindings(`{a ? <p id="either"></p> : <b id="either"></b>}
+				await parse(`{a ? <p id="either"></p> : <b id="either"></b>}
 <p id="maybe"></p>
 {open && <b id="maybe"></b>}
 <ul>{items.map((item) => <li id="each"></li>)}</ul>
@@ -774,13 +1906,13 @@ import { NOPE } from "./nowhere";
 			expect(parsed.diagnostics).toEqual([]);
 		});
 
-		test("two ids cannot become one identifier", () => {
-			expect(errors(`<p id="plan-type"></p><p id="plan_type"></p>`)).toEqual([
-				'ids "plan-type" and "plan_type" collide on "planType".',
-			]);
+		test("two ids cannot become one identifier", async () => {
+			expect(
+				await errors(`<p id="plan-type"></p><p id="plan_type"></p>`),
+			).toEqual(['ids "plan-type" and "plan_type" collide on "planType".']);
 			// Nor can an id written as text and one set at run time, or two set at run time.
 			expect(
-				errors(
+				await errors(
 					`<p id="row"></p>{items.map((i) => <li id={\`row-\${i}\`}></li>)}<i id={\`\${i}-row\`}></i>`,
 				),
 			).toEqual([
@@ -789,9 +1921,9 @@ import { NOPE } from "./nowhere";
 			]);
 		});
 
-		test("an id written in HTML has no `&`, which may start a character reference", () => {
+		test("an id written in HTML has no `&`, which may start a character reference", async () => {
 			expect(
-				errors(
+				await errors(
 					`<b id="a&amp;b" /><i id=c&#x41;d /><div is:raw><u id='e&f'></u></div><s id={"g&h"} />`,
 				),
 			).toEqual([
@@ -801,14 +1933,24 @@ import { NOPE } from "./nowhere";
 			]);
 		});
 
-		test("an id rendered more than once is reported once", () => {
+		test("content a test known at build time renders counts as if written alone", async () => {
 			expect(
-				errors(`<svg>{xs.map(() => <g><p id="--"></p></g>)}</svg>`),
+				await errors(
+					`---\nconst ON = true;\n---\n{ON && <p id="dup"></p>}<b id="dup"></b>{!ON && <i id="dup"></i>}`,
+				),
+			).toEqual([
+				'`id="dup"` on <b> repeats the id of <p> on line 4: both always render, and an id must be unique.',
+			]);
+		});
+
+		test("an id rendered more than once is reported once", async () => {
+			expect(
+				await errors(`<svg>{xs.map(() => <g><p id="--"></p></g>)}</svg>`),
 			).toEqual(['`id="--"` on <p> has no letter or digit to name it by.']);
 		});
 
-		test("each diagnostic gives the line of the element it is about", () => {
-			const parsed = parseAstroBindings(`<div>
+		test("each diagnostic gives the line of the element it is about", async () => {
+			const parsed = await parse(`<div>
 	<p id="--"></p>
 	<p id="d-e"></p>
 	<p id="d_e"></p>
@@ -824,8 +1966,8 @@ import { NOPE } from "./nowhere";
 	});
 
 	describe("where elements are at run time", () => {
-		test("a component's children are nullable: it renders them only through a <slot>", () => {
-			const parsed = parseAstroBindings(
+		test("a component's children are nullable: it renders them only through a <slot>", async () => {
+			const parsed = await parse(
 				`<div><Modal><button id="ok" /></Modal></div>`,
 			);
 			expect(parsed.diagnostics).toEqual([]);
@@ -834,13 +1976,13 @@ import { NOPE } from "./nowhere";
 			]);
 		});
 
-		test("an element in every branch of a ternary is required, typed by the union of the branches", () => {
-			const parsed = parseAstroBindings(`<div>
+		test("an element in every branch of a ternary is required, typed by the union of the branches", async () => {
+			const parsed = await parse(`<div>
 	{a ? <input id="field" /> : <textarea id="field" />}
 	{a ? (<b id="mark" />) : b ? <i id="mark" /> : <u id="mark" />}
 	{a ? <p id="only-one" /> : null}
-	{a ? <p id="in-call" /> : (b ?? <p id="in-call" />)}
 	{a ? <><p id="nested" /></> : <div><p id="nested" /></div>}
+	{a ? <p id="in-call" /> : (b ?? <p id="in-call" />)}
 	{f(<p id="in-test" />) ? <i /> : null}
 </div>`);
 			expect(parsed.diagnostics).toEqual([]);
@@ -850,15 +1992,16 @@ import { NOPE } from "./nowhere";
 				["field", ["input", "textarea"], false],
 				["mark", ["b", "i", "u"], false],
 				["onlyOne", ["p"], true],
-				["inCall", ["p"], true],
 				["nested", ["p"], false],
+				// `b`, not known, renders where it is not `null` or `undefined`: HTML not known.
+				["inCall", ["p"], true],
 				// The test of a ternary is not rendered: a call in it may render the element.
 				["inTest", ["p"], true],
 			]);
 		});
 
-		test("a slot's fallback content is nullable, set:html or not: Astro renders a slot's own", () => {
-			const parsed = parseAstroBindings(
+		test("a slot's fallback content is nullable, set:html or not: Astro renders a slot's own", async () => {
+			const parsed = await parse(
 				`<div><slot><p id="fb" /></slot><slot set:html={h}><p id="kept" /></slot></div>`,
 			);
 			expect(parsed.diagnostics).toEqual([]);
@@ -868,8 +2011,8 @@ import { NOPE } from "./nowhere";
 			]);
 		});
 
-		test("markup in a component's props is nullable: the component renders it where and if it chooses", () => {
-			const parsed = parseAstroBindings(`<div>
+		test("markup in a component's props is nullable: the component renders it where and if it chooses", async () => {
+			const parsed = await parse(`<div>
 	<Layout sidebar={<nav id="side-nav"><a id="home" /></nav>} footer={a ? <p id="foot" /> : null} {...{ extra: <i id="spread" /> }} />
 	<Card set:html={h} header={<h2 id="header" />}><p id="dropped" /></Card>
 	<svg><Icon label={<title id="label" />} /></svg>
@@ -878,17 +2021,27 @@ import { NOPE } from "./nowhere";
 			expect(
 				parsed.bindings.map((b) => [b.propName, b.domTypes, b.isNullable]),
 			).toEqual([
-				["sideNav", [dom("nav")], true],
-				["home", [dom("a")], true],
+				// A component's own HTML, not read, may leave markup unfinished, SVG or MathML open
+				// (`<svg>` closed) included; `<p>`, `<i>` and `<h2>` close SVG and MathML.
+				[
+					"sideNav",
+					[dom("nav"), dom("nav", "svg"), dom("nav", "mathml")],
+					true,
+				],
+				["home", [dom("a"), dom("a", "svg"), dom("a", "mathml")], true],
 				["foot", [dom("p")], true],
 				["spread", [dom("i")], true],
 				["header", [dom("h2")], true],
-				["label", [dom("title", "svg")], true],
+				[
+					"label",
+					[dom("title"), dom("title", "svg"), dom("title", "mathml")],
+					true,
+				],
 			]);
 		});
 
-		test("SVG and MathML elements are typed in their namespace", () => {
-			const parsed = parseAstroBindings(`<div>
+		test("SVG and MathML elements are typed in their namespace", async () => {
+			const parsed = await parse(`<div>
 	<svg id="icon">
 		<a id="svg-link"></a>
 		<foreignObject><a id="html-link"></a></foreignObject>
@@ -905,8 +2058,8 @@ import { NOPE } from "./nowhere";
 			]);
 		});
 
-		test("the content of an HTML integration point in SVG or MathML is HTML", () => {
-			const parsed = parseAstroBindings(`<div>
+		test("the content of an HTML integration point in SVG or MathML is HTML", async () => {
+			const parsed = await parse(`<div>
 	<svg>
 		<desc><a id="in-desc"></a></desc>
 		<title><a id="in-title"></a></title>
@@ -940,8 +2093,8 @@ import { NOPE } from "./nowhere";
 			]);
 		});
 
-		test("an HTML tag in SVG or MathML ends it: that element and every one after it are HTML", () => {
-			const parsed = parseAstroBindings(`<div>
+		test("an HTML tag in SVG or MathML ends it: that element and every one after it are HTML", async () => {
+			const parsed = await parse(`<div>
 	<svg><g><span id="breaks"></span></g><circle id="after"></circle></svg>
 	<svg><circle id="before"></circle><font color="red" id="font-breaks"></font></svg>
 	<svg><font face="serif" id="face-breaks"></font></svg>
@@ -963,8 +2116,21 @@ import { NOPE } from "./nowhere";
 			]);
 		});
 
-		test("only HTML elements hold their content as text or out of the document: in SVG, <textarea>, <title> and <template> are elements", () => {
-			const parsed = parseAstroBindings(
+		test("an attribute set at run time leaves its element and the id after it as written, and is there for the browser's parser: `<font color>` ends SVG", async () => {
+			const parsed = await parse(
+				`<p class={c} id="after-class"></p><svg><font id="in-svg"></font></svg><svg><font color={c} id="ends-svg"></font></svg>`,
+			);
+			expect(
+				parsed.bindings.map((b) => [b.propName, b.domTypes, b.isNullable]),
+			).toEqual([
+				["afterClass", [dom("p")], false],
+				["inSvg", [dom("font", "svg")], false],
+				["endsSvg", [dom("font")], false],
+			]);
+		});
+
+		test("only HTML elements hold their content as text or out of the document: in SVG, <textarea>, <title> and <template> are elements", async () => {
+			const parsed = await parse(
 				`<svg><textarea><g id="in-textarea"></g></textarea><title><g id="in-title"></g></title><template><g id="in-template"></g></template></svg>`,
 			);
 			expect(parsed.bindings.map((b) => b.propName)).toEqual([
@@ -974,8 +2140,8 @@ import { NOPE } from "./nowhere";
 			]);
 		});
 
-		test("an HTML tag closes every SVG and MathML element up to one whose content is HTML, and an end tag closes the nearest of its name", () => {
-			const parsed = parseAstroBindings(`<div>
+		test("an HTML tag closes every SVG and MathML element up to one whose content is HTML, and an end tag closes the nearest of its name", async () => {
+			const parsed = await parse(`<div>
 	<svg><svg><p></p></svg><circle id="nested"></circle></svg>
 	<svg><foreignObject><svg><p></p></svg></foreignObject><circle id="closed-by-inner-end"></circle></svg>
 	<math><annotation-xml><svg><p></p></svg></annotation-xml><mi id="in-annotation"></mi></math>
@@ -995,8 +2161,8 @@ import { NOPE } from "./nowhere";
 			]);
 		});
 
-		test("<mglyph> and <malignmark> in <mi>…<mtext> are MathML; <math> in SVG is SVG, and <svg> in MathML is MathML", () => {
-			const parsed = parseAstroBindings(`<div>
+		test("<mglyph> and <malignmark> in <mi>…<mtext> are MathML; <math> in SVG is SVG, and <svg> in MathML is MathML", async () => {
+			const parsed = await parse(`<div>
 	<math><mi><mglyph id="glyph"></mglyph></mi><mtext><malignmark id="mark"></malignmark></mtext></math>
 	<svg><math id="math-in-svg"></math></svg>
 	<math><svg id="svg-in-math"></svg></math>
@@ -1011,8 +2177,8 @@ import { NOPE } from "./nowhere";
 			]);
 		});
 
-		test("SVG tag names get the case the browser gives them, <foreignObject> included; MathML tag names keep theirs", () => {
-			const parsed = parseAstroBindings(
+		test("SVG tag names get the case the browser gives them, <foreignObject> included; MathML tag names keep theirs", async () => {
+			const parsed = await parse(
 				`<svg><foreignobject><a id="html-link"></a></foreignobject><clippath id="clip"></clippath></svg><math><clippath id="math-clip"></clippath></math>`,
 			);
 			expect(parsed.bindings.map((b) => [b.propName, b.domTypes])).toEqual([
@@ -1022,8 +2188,8 @@ import { NOPE } from "./nowhere";
 			]);
 		});
 
-		test("an element after an HTML tag that may or may not render in SVG is typed by both namespaces", () => {
-			const parsed = parseAstroBindings(`<div>
+		test("an element after an HTML tag that may or may not render in SVG is typed by both namespaces", async () => {
+			const parsed = await parse(`<div>
 	<svg>{c && <p></p>}<circle id="after-maybe"></circle></svg>
 	<svg>{c ? <p></p> : <g></g>}<circle id="after-either"></circle></svg>
 	<svg>{xs.map(() => <g id="repeated"><p></p></g>)}</svg>
@@ -1034,150 +2200,206 @@ import { NOPE } from "./nowhere";
 			).toEqual([
 				["afterMaybe", [dom("circle", "svg"), dom("circle")], false],
 				["afterEither", [dom("circle"), dom("circle", "svg")], false],
-				["repeated", [dom("g", "svg"), dom("g")], true],
+				// `xs.map(…)` is not known: HTML not known may leave any namespace open before it.
+				["repeated", [dom("g"), dom("g", "svg"), dom("g", "mathml")], true],
 				// An HTML <title> holds text: the <b> is there only when the SVG is open.
 				["inTitle", [dom("b")], true],
 			]);
 		});
 	});
 
-	describe("what renders whenever the template does", () => {
-		test("the ids, components and slots a template always renders, the markup passed to each component's slots, and the module of the component a tag names", () => {
-			// An `.astro` module's default export is its component; a module may re-export it.
-			const LAYOUT = { id: "/layouts/Layout.astro", source: "<slot />" };
-			const CARD = { id: "/card.astro", source: "<b></b>" };
-			const ALL = { id: "/all.astro", source: "" };
-			const modules: Record<string, { id: string; source: string }> = {
-				"../layouts/Layout.astro": LAYOUT,
-				"./ui.ts": {
-					id: "/ui.ts",
-					source: `export { default as Card } from "./card.astro";`,
-				},
-				"./card.astro": CARD,
-				"./all.astro": ALL,
-			};
-			const read: ModuleReader = (specifier) => modules[specifier] ?? null;
-			const parsed = parseAstroBindings(
-				`---
-import Layout from "../layouts/Layout.astro";
-import { Card as Named, "a-b" as Quoted, type T } from "./ui.ts";
-import * as All from "./all.astro";
-import type { U } from "./u.ts";
+	describe("conditions", () => {
+		test("content a test known at build time renders, or not, as if written alone; a test of the props, as content that may not render", async () => {
+			const parsed = await parse(`---
+const { show, label } = Astro.props;
+const ON = true; const OFF = 0; const NONE = null;
 ---
-<Layout>
-	<h1 id="in-default"></h1>
-	<footer slot="footer" id="in-footer"></footer>
-	{a ? <b id="in-ternary"></b> : null}
-	<slot name="passed" />
-</Layout>
-<p id="own"></p>
-{a && <i id="maybe"></i>}
-{a ? <slot /> : null}
-<slot name="side"><b id="fallback"></b></slot>
-<Card title={<b id="prop"></b>} />
-<tr id="row"></tr>
-<div><Raw is:raw><p id="open"></Raw></div>
-{a && <Maybe />}`,
-				read,
-			);
-			expect(parsed.rendered).toEqual({
-				ids: [{ id: "own", tagName: "p", line: 13 }],
-				components: [
-					{
-						name: "Layout",
-						line: 7,
-						slots: new Map([
-							[
-								"default",
-								{
-									...nothing(),
-									ids: [{ id: "in-default", tagName: "h1", line: 8 }],
-									slots: [{ name: "passed", line: 11 }],
-								},
-							],
-							[
-								"footer",
-								{
-									...nothing(),
-									ids: [{ id: "in-footer", tagName: "footer", line: 9 }],
-								},
-							],
-						]),
-					},
-					{ name: "Card", line: 17, slots: new Map() },
-					{
-						name: "Raw",
-						line: 19,
-						slots: new Map([
-							[
-								"default",
-								{
-									...nothing(),
-									ids: [{ id: "open", tagName: "p", line: 19 }],
-								},
-							],
-						]),
-					},
-				],
-				slots: [{ name: "side", line: 16 }],
-			});
-			expect(
-				[
-					"Layout",
-					"Named",
-					"All.default",
-					"All",
-					"Quoted",
-					"Layout.x",
-					"Card",
-					"Card.x",
-				].map(parsed.componentOf),
-			).toEqual([LAYOUT, CARD, ALL, null, null, null, null, null]);
+{show && <p id="shown"></p>}
+{show ? <i id="yes"></i> : <s id="no"></s>}
+{show && (label && <u id="both"></u>)}
+{unknown && <em id="unknown"></em>}
+{ON && <p id="on"></p>}
+{OFF && <p id="off"></p>}
+{NONE ?? <p id="none"></p>}
+{OFF ? <p id="t"></p> : <p id="f"></p>}
+{OFF || <p id="or-on"></p>}
+{ON || <p id="or-off"></p>}
+{ON ?? <p id="nn-off"></p>}
+{a && (show && <p id="deep"></p>)}
+{ON ? <p id="t2"></p> : <p id="f2"></p>}
+{label || <span id="no-label"></span>}
+{label ?? <b id="no-label-b"></b>}
+<svg><Box>{show && <p id="breakout"></p>}</Box></svg>`);
+			expect(parsed.diagnostics).toEqual([]);
+			// Content that never renders is not bound; content that always does is required. A
+			// falsy value `&&` renders is not HTML; `label`, which `||` and `??` may render, may be.
+			expect(parsed.bindings.map((b) => [b.propName, b.isNullable])).toEqual([
+				["shown", true],
+				["yes", true],
+				["no", true],
+				["both", true],
+				["unknown", true],
+				["on", false],
+				["none", false],
+				["f", false],
+				["orOn", false],
+				["deep", true],
+				["t2", false],
+				["noLabel", true],
+				["noLabelB", true],
+				["breakout", true],
+			]);
 		});
 
-		test("a slot named at run time is none known: the markup passed to it, and a <slot> of that name, render nowhere certain", () => {
-			const parsed = parseAstroBindings(`<Layout>
-	<div slot={where} id="anywhere"></div>
-	<div slot={null} id="null-slot"></div>
-	<div slot id="valueless"></div>
-	<div slot={"side"} id="side"></div>
-</Layout>
-<slot name={which} />
-<slot name />
-<slot name={undefined} />`);
-			expect(parsed.rendered).toEqual({
-				ids: [],
-				components: [
-					{
-						name: "Layout",
-						line: 1,
-						slots: new Map([
-							[
-								"default",
-								{
-									...nothing(),
-									ids: [{ id: "valueless", tagName: "div", line: 4 }],
-								},
-							],
-							[
-								"side",
-								{
-									...nothing(),
-									ids: [{ id: "side", tagName: "div", line: 5 }],
-								},
-							],
-						]),
-					},
-				],
-				// `slot` and `name` without a value are the default slot's.
-				slots: [{ name: "default", line: 8 }],
-			});
+		test("a test that each way of another reaches renders, each way, what it renders: an id both of its ways render is required", async () => {
+			const parsed = await parse(
+				`{(a ? "1" : "2") && (b ? <p id="z"></p> : <i id="z"></i>)}{(a ? "1" : "") && (b ? <p id="w"></p> : <i id="w"></i>)}`,
+			);
+			expect(parsed.bindings.map((b) => [b.propName, b.isNullable])).toEqual([
+				["z", false],
+				["w", true],
+			]);
+		});
+
+		test("a value a `{…}` awaits is the request's: what it may render, and what follows it, is nullable", async () => {
+			const parsed = await parse(
+				`<p>{await Promise.resolve(<i id="awaited"></i>)}</p><b id="after"></b>`,
+			);
+			expect(parsed.bindings.map((b) => [b.propName, b.isNullable])).toEqual([
+				["awaited", true],
+				["after", true],
+			]);
+		});
+
+		test("operators evaluate as JavaScript evaluates them, and a test of any value picks its side", async () => {
+			const parsed = await parse(`---
+const N = -2;
+const ITEMS = ["a", "b"] as const;
+enum Kind { A, B = "bee", C = A + 5 }
+const enum Flag { On = 1 }
+const OPT = { a: { b: "ab" } } as const;
+---
+<p id={\`n\${N * 3 + 1}\`}></p>
+<p id={\`i-\${ITEMS[1]}-\${ITEMS.length}\`}></p>
+<p id={\`k-\${Kind.A}-\${Kind.B}-\${Kind.C}-\${Kind[0]}\`}></p>
+<p id={\`f\${Flag.On}\`}></p>
+<p id={OPT?.a?.b}></p>
+<p id={OPT.x?.b}></p>
+<p id={\`t-\${typeof N}-\${-N}-\${+"3"}-\${!N}-\${void 0}\`}></p>
+<p id={\`c-\${1 == "1"}-\${1 === "1"}-\${null == undefined}-\${N < 0}\`}></p>
+<p id={\`x-\${0 / 0}-\${1 / 0}-\${-0}\`}></p>
+<p id={N > 0 ? "pos" : "neg"}></p>
+{N < 0 && <i id="negative"></i>}
+{ITEMS.includes("c") && <i id="never"></i>}
+{Kind.B === "bee" ? <i id="bee"></i> : <i id="not-bee"></i>}`);
+			expect(parsed.diagnostics).toEqual([]);
+			expect(
+				parsed.bindings.map((b) => [b.propName, idOf(b), b.isNullable]),
+			).toEqual([
+				["n5", "n-5", false],
+				["iB2", "i-b-2", false],
+				["k0Bee5A", "k-0-bee-5-A", false],
+				["f1", "f1", false],
+				["ab", "ab", false],
+				["tNumber23FalseUndefined", "t-number-2-3-false-undefined", false],
+				["cTrueFalseTrueTrue", "c-true-false-true-true", false],
+				["xNaNInfinity0", "x-NaN-Infinity-0", false],
+				["neg", "neg", false],
+				["negative", "negative", false],
+				["bee", "bee", false],
+			]);
+		});
+
+		test("an HTML tag that never renders closes no SVG, and one that always does closes it", async () => {
+			const parsed = await parse(`---
+const OFF = false;
+const ON = true;
+---
+<svg>{OFF && <p></p>}<circle id="kept"></circle></svg>
+<svg>{ON && <p></p>}<circle id="closed"></circle></svg>`);
+			expect(
+				parsed.bindings.map((b) => [b.propName, b.domTypes, b.isNullable]),
+			).toEqual([
+				["kept", [dom("circle", "svg")], false],
+				["closed", [dom("circle")], false],
+			]);
+		});
+
+		test("a test in an attribute value, a prop default or a slot name is evaluated where it is", async () => {
+			const parsed = await parse(`---
+const ON = true;
+const { show = ON } = Astro.props;
+---
+<p id={ON ? "on" : "off"}></p>
+{show && <i id="by-default"></i>}
+<math><annotation-xml encoding={ON ? "text/html" : "x"}><div id="html"></div></annotation-xml></math>`);
+			expect(parsed.diagnostics).toEqual([]);
+			expect(
+				parsed.bindings.map((b) => [b.propName, b.domTypes, b.isNullable]),
+			).toEqual([
+				["on", [dom("p")], false],
+				// The default is a prop's value only where nothing is passed.
+				["byDefault", [dom("i")], true],
+				["html", [dom("div")], false],
+			]);
+		});
+
+		test("import.meta.env and Astro.site and Astro.generator are what the build sets", async () => {
+			const built = await project(
+				{ site: "https://example.com/docs/" },
+				{ PUBLIC_ID: "pub" },
+			);
+			try {
+				const parsed =
+					await built.parse(`{import.meta.env.DEV && <p id="dev"></p>}
+{import.meta.env.PROD && <p id="prod"></p>}
+{import.meta.env.SSR && <p id={import.meta.env.MODE}></p>}
+<p id={import.meta.env.PUBLIC_ID}></p>
+<p id={import.meta.env.PUBLIC_MISSING}></p>
+<p id={Astro.site.hostname}></p><p id={Astro.site?.pathname}></p><p id={Astro.generator}></p>`);
+				expect(
+					parsed.bindings.map((b) => [b.propName, idOf(b), b.isNullable]),
+				).toEqual([
+					["dev", "dev", false],
+					// The variables of the process, among them the `MODE` Vitest sets.
+					["test", "test", false],
+					["pub", "pub", false],
+					["exampleCom", "example.com", false],
+					["docs", "/docs/", false],
+					[
+						toCamelCaseIdentifier(`Astro v${ASTRO_VERSION}`),
+						`Astro v${ASTRO_VERSION}`,
+						false,
+					],
+				]);
+			} finally {
+				await built.close();
+			}
+		});
+
+		test("a string a tag names renders an element of that name", async () => {
+			const parsed = await parse(`---
+const Tag = "h1";
+const Heading = { level: "h2" } as const;
+---
+<Tag id="title"></Tag>
+<Heading.level id="sub"></Heading.level>
+<Tag id="title"></Tag>`);
+			expect(
+				parsed.bindings.map((b) => [b.propName, b.tagNames, b.isNullable]),
+			).toEqual([
+				["title", ["h1"], false],
+				["sub", ["h2"], false],
+			]);
+			expect(parsed.diagnostics.map((d) => d.message)).toEqual([
+				'`id="title"` on <h1> repeats the id of <h1> on line 5: both always render, and an id must be unique.',
+			]);
 		});
 	});
 
 	describe("is:raw", () => {
-		test("Astro renders the markup as written, and the browser reads it as HTML", () => {
-			const parsed = parseAstroBindings(`<div is:raw>
+		test("Astro renders the markup as written, and the browser reads it as HTML", async () => {
+			const parsed = await parse(`<div is:raw>
 	<p id="raw-p">{a && <i id="raw-i"></i>}</p>
 	<Card id="raw-card"></Card>
 	<svg><circle id=raw-circle /><p id='raw-out'></p></svg>
@@ -1215,8 +2437,8 @@ import type { U } from "./u.ts";
 			]);
 		});
 
-		test("an element left open closes as the browser closes it", () => {
-			const parsed = parseAstroBindings(
+		test("an element left open closes as the browser closes it", async () => {
+			const parsed = await parse(
 				`<div is:raw><svg><g></div><circle id="after"></circle><div is:raw />`,
 			);
 			expect(parsed.bindings.map((b) => [b.propName, b.domTypes])).toEqual([
@@ -1224,8 +2446,26 @@ import type { U } from "./u.ts";
 			]);
 		});
 
-		test("void elements, and SVG and MathML elements written self-closing, close as they open", () => {
-			const parsed = parseAstroBindings(
+		test("in a `<Fragment is:raw>`, after text, a line end of any kind, or a character the compiler escapes, an element is where its source writes it", async () => {
+			const parsed = await parse(
+				'<Fragment is:raw>`text` <p id="a"></p>\n<i id="a"></i></Fragment>\r\n<div is:raw>\r\n<b id="b"></b>\r<s id="b"></s></div>',
+			);
+			expect(parsed.diagnostics).toEqual([
+				{
+					message:
+						'`id="a"` on <i> repeats the id of <p> on line 1: both always render, and an id must be unique.',
+					line: 2,
+				},
+				{
+					message:
+						'`id="b"` on <s> repeats the id of <b> on line 4: both always render, and an id must be unique.',
+					line: 5,
+				},
+			]);
+		});
+
+		test("void elements, and SVG and MathML elements written self-closing, close as they open", async () => {
+			const parsed = await parse(
 				`<div is:raw><svg><foreignObject><img></foreignObject><circle id="after-void"></circle></svg><svg/><circle id="after-svg"></circle><svg><foreignObject/><circle id="after-foreign-object"></circle></svg></div>`,
 			);
 			expect(parsed.bindings.map((b) => [b.propName, b.domTypes])).toEqual([
@@ -1235,8 +2475,8 @@ import type { U } from "./u.ts";
 			]);
 		});
 
-		test("an end tag with no HTML element of its name open after the nearest HTML element is ignored", () => {
-			const parsed = parseAstroBindings(
+		test("an end tag with no HTML element of its name open after the nearest HTML element is ignored", async () => {
+			const parsed = await parse(
 				`<div is:raw><svg><g><foreignObject><p></g><a id="after-g"></a></p></foreignObject></g></svg><svg><a><foreignObject><p></a><circle id="after-a"></circle></p></foreignObject></a></svg></div>`,
 			);
 			expect(parsed.bindings.map((b) => [b.propName, b.domTypes])).toEqual([
@@ -1245,15 +2485,15 @@ import type { U } from "./u.ts";
 			]);
 		});
 
-		test("a CDATA section is skipped in SVG and MathML; in HTML, `<![CDATA[` starts a comment up to `>`", () => {
-			const parsed = parseAstroBindings(
+		test("a CDATA section is skipped in SVG and MathML; in HTML, `<![CDATA[` starts a comment up to `>`", async () => {
+			const parsed = await parse(
 				`<div is:raw><p><svg><![CDATA[a>b<i id="in-cdata"></i>]]></svg></p><![CDATA[a>b<i id="after-comment"></i>]]></div>`,
 			);
 			expect(parsed.bindings.map((b) => b.propName)).toEqual(["afterComment"]);
 		});
 
-		test("ids in markup read in more than one way are in the order of the template", () => {
-			const parsed = parseAstroBindings(
+		test("ids in markup read in more than one way are in the order of the template", async () => {
+			const parsed = await parse(
 				`<svg>{c ? <p></p> : <g></g>}<g is:raw><textarea><b id="in-textarea"></b></textarea><b id="after-textarea"></b></g></svg>`,
 			);
 			expect(
@@ -1264,8 +2504,8 @@ import type { U } from "./u.ts";
 			]);
 		});
 
-		test("markup in conditional content, or that the browser reads only when SVG is open, is nullable", () => {
-			const parsed = parseAstroBindings(`<div>
+		test("markup in conditional content, or that the browser reads only when SVG is open, is nullable", async () => {
+			const parsed = await parse(`<div>
 	{c && <div is:raw><p id="conditional"></p></div>}
 	<svg>{c && <p></p>}<g is:raw><textarea><b id="breaks-out"></b></textarea></g></svg>
 </div>
@@ -1279,13 +2519,39 @@ import type { U } from "./u.ts";
 			]);
 		});
 
-		test("markup that leaves an element open each time it renders ends", () => {
-			const parsed = parseAstroBindings(
+		test("markup that leaves an element open each time it renders ends", async () => {
+			const parsed = await parse(
 				`{xs.map(() => <div is:raw><div></div>)}<p id="after"></p>`,
 			);
+			// After the value of `xs.map(…)`, not known.
 			expect(parsed.bindings.map((b) => [b.propName, b.isNullable])).toEqual([
-				["after", false],
+				["after", true],
 			]);
 		});
 	});
+});
+
+test("the runtime Astro's compile imports exports the functions templates call, which starbind passes on, some through what records their arguments: a change of them is a change here", async () => {
+	const runtime = await import("astro/compiler-runtime");
+	expect(Object.keys(runtime).sort()).toEqual([
+		"Fragment",
+		"addAttribute",
+		"createAstro",
+		"createComponent",
+		"createTransitionScope",
+		"defineScriptVars",
+		"defineStyleVars",
+		"maybeRenderHead",
+		"mergeSlots",
+		"render",
+		"renderComponent",
+		"renderHead",
+		"renderScript",
+		"renderSlot",
+		"renderTransition",
+		"spreadAttributes",
+		"templateEnter",
+		"templateExit",
+		"unescapeHTML",
+	]);
 });

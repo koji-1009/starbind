@@ -2,6 +2,55 @@
 
 Exact rules for how starbind reads a `.astro` template and types its `Refs`. For an overview and usage, see [README.md](../README.md).
 
+Terms used throughout:
+
+- A **build-time constant** is an expression whose value the source and the build alone decide. starbind evaluates it as JavaScript would ([Build-time constants](#build-time-constants)).
+- A value that is not a build-time constant is **not known**: starbind leaves it to run time.
+- **Unknown HTML** is HTML the build does not decide, such as what `{content}` renders ([Unknown HTML](#unknown-html)).
+- An object or array **written `as const`** is one asserted `as const` or `<const>`, which TypeScript reads the same.
+## Which elements are bound
+
+An `id` is bound when it is on an element this template renders, written in HTML (`id="x"`, `id=x`) or as an expression ([Ids from expressions](#ids-from-expressions)).
+
+- Attribute names are not case-sensitive: `ID="x"` is an `id`.
+- Of two `id`s on one element, the browser keeps the first.
+- A `<script>` with an `id` is rendered as written (Astro processes only a `<script>` with no attribute but `src`), and so is a `<style is:inline>`: their `id`s are bound.
+
+A component tag whose value is a build-time constant string (`const Tag = "h2";` and `<Tag id="x" />`) renders an element of that name, as Astro renders it:
+
+- Its props are its attributes, in the order of their keys. Of two with one name, the last gives the value: `<Tag {...rest} id="x">` renders the keys of `rest`, then `id`.
+- The browser keeps the first of them named `id`, in any letter case, whose value is not `null` or `undefined`: `<Tag {...{ id: null, ID: "x" }}>` is `x`.
+- The children of all its slots are its content.
+- A spread whose properties are not known, before the last `id` written or after it, may give an `id` the browser keeps in its place (`<Tag {...rest} id="x">`, `<Tag id="x" {...rest}>`): the last `id` written is nullable.
+
+Not bound:
+
+- An `id` that renders none: `id={}`, or one whose value is `null` or `undefined` (`id={undefined}`, or a constant that is).
+- An `id` after a spread on an element (`<div {...rest} id="x">`): the spread may give an earlier `id`, which the browser keeps. Write the `id` first.
+- A component's `id` prop (`<Card id="x" />`), and an `id` on `<slot>` (but `<slot is:inline>` is an element, and is bound).
+- Anything inside `<template>`, `<noscript>`, `<textarea>`, `<title>`, `<iframe>`, `<xmp>`, `<noembed>`, `<noframes>` or `<plaintext>`, as HTML elements (not inside SVG or MathML): the browser makes no elements of their content.
+- Anything inside an element, a component or a `<Fragment>` with `set:html` or `set:text`, which Astro renders in place of the children (a `<slot>` renders its own children either way).
+- What `set:html` renders, even when its value is a build-time constant ([Markup left unfinished](#markup-left-unfinished)).
+- A `<style>` without `is:inline`, which Astro processes itself, except inside `is:raw` (below); the content of a `<script>` or `<style>`; and the frontmatter.
+- What never renders: content whose condition is a build-time constant that does not render it ([Conditions that are build-time constants](#conditions-that-are-build-time-constants)).
+
+### `is:raw`
+
+Markup inside an element with `is:raw`, which Astro renders as written, is read as the browser reads it: its elements with an `id` are bound as well, `<script>` and `<style>` included.
+
+### Ids from expressions
+
+An `id={…}` that is a build-time constant renders its text, as Astro renders it (`String(value)`): `id={1}` → `1`, `id={true}` → `true`, ``id={`step-${N * 2}`}`` → `step-4`. Astro escapes it, so the browser reads it as evaluated. One that is not, in whole or in part, is set at run time ([Ids set at run time](#ids-set-at-run-time)).
+
+### Ids set at run time
+
+An `id` with values that are not known is a function of them: `ui.row(item.id)` finds the element whose id is `row-${item.id}`.
+
+- The text that is a build-time constant stays in the function. Each value that is not known is a parameter, typed `string | number`, and joins the id as its text (`String(value)`).
+- In a template literal, each `${…}` is a value. `+` joins a value when a string is on its other side (`"row-" + item.id`). `+` between values that may both be numbers may add them, so the whole is one value (`1 + count`). Any other expression is one value.
+- A parameter is named for its expression's words (`item.id` → `itemId`, `getId(item)` → `getId`, `item["kind"]` → `itemKind`), else `value`. A name a module cannot declare, as Vite's parser reads it (a reserved word, one reserved in strict code, `eval`, `arguments`), gets `Value` after it: `this.default` → `defaultValue`, `this.yield` → `yieldValue`. A repeated name gets a number: `a`, `a2`, `a3`.
+- The function finds the element on each call, so it returns `T | null`. For an empty id, which no element has, it returns `null`.
+
 ## Identifiers
 
 Ids, as the browser reads them, become camelCase identifiers:
@@ -9,60 +58,58 @@ Ids, as the browser reads them, become camelCase identifiers:
 - Any character an identifier cannot hold, and `_`, separates words: `plan-type`, `plan_type` and `plan.type` are all `planType` (and so cannot be used together in one template).
 - A character an identifier cannot start with, such as a digit, gets `_` before it (`2nd-step` → `_2ndStep`).
 - An `id` must have at least one letter or digit.
-- An `id` written in HTML (`id="…"`, `id=…`) has no `&`, which may start a character reference: write an id with `&` as an expression (`id={"a&b"}`), which Astro escapes, so the browser reads `a&b` (the reference `aB`).
-- An `id` set at run time is named for its text, the values in it read as separators (`row-${item.id}` → `row`, `${a}-label` → `label`); with no letter or digit in its text, for its values (`${item.slug}` → `itemSlug`).
+- An `id` written in HTML (`id="…"`, `id=…`) must not have `&`, which may start a character reference. Write an id with `&` as an expression (`id={"a&b"}`): Astro escapes it, so the browser reads `a&b`, named `aB`.
+- An `id` set at run time is named for its text, the values in it read as separators (`row-${item.id}` → `row`, `${a}-label` → `label`). With no letter or digit in its text, it is named for its values (`${item.slug}` → `itemSlug`).
 
-## Which elements are bound
+## Required and nullable references
 
-An `id` is bound when it is on an element this template renders: written in HTML (`id="x"`, `id=x`), or as an expression ([Ids from expressions](#ids-from-expressions)). Attribute names are not case-sensitive (`ID="x"` is an `id`), and of two `id`s on an element the first is the one the browser keeps.
+- **Required** (looked up once when `bind(root)` runs; throws if missing): an element that always renders, with no unknown HTML before it. An element always renders when it is in the markup, the whole of a `{…}` (`{<p id="x" />}`), or in every branch of a ternary (`{a ? <input id="x" /> : <textarea id="x" />}` is `HTMLInputElement | HTMLTextAreaElement`), even if it also appears elsewhere where it may not. `<Fragment>`, by any name, always renders its default slot: its children but those with a `slot` ([Slots](#slots) says which children pass which slot).
+- **Nullable** (looked up on every access via a live getter; `T | null`): an element that may be absent. That is an element:
+  - in any other expression (`{a && …}`, `{a ?? …}`, a function, a variable);
+  - among a component's children, which the component renders only through a `<slot>`;
+  - in a component's props (`<Layout sidebar={<nav id="side-nav" />} />`), which the component renders where and if it chooses;
+  - in a `<slot>`'s fallback content;
+  - after unknown HTML ([Unknown HTML](#unknown-html)).
+- **Live getters.** An element rendered after `bind` is found on access, and no reference to a removed one is kept.
+- **Functions** (looked up on each call; `T | null`): an id set at run time ([Ids set at run time](#ids-set-at-run-time)).
 
-Not bound:
+### Unknown HTML
 
-- An `id` that renders none: `id={}`, `id={null}`, `id={undefined}`, or a constant whose value is `null` or `undefined`.
-- An `id` after a spread (`<div {...rest} id="x">`), where the spread may supply an earlier `id` that the browser keeps: write the `id` first.
-- A component's `id` prop (`<Card id="x" />`), or an `id` on `<slot>` (`<slot is:inline>` is an element and is bound).
-- Anything inside `<template>`, `<noscript>`, `<textarea>`, `<title>`, `<iframe>`, `<xmp>`, `<noembed>`, `<noframes>`, or `<plaintext>` (as HTML elements, not inside SVG or MathML), whose content the browser does not make elements.
-- Anything inside an element, a component, or `<Fragment>` with `set:html` or `set:text`, which Astro renders in place of the children (a `<slot>` renders its own children either way).
-- A `<style>` without `is:inline`, which Astro processes itself; the content of a `<script>` or `<style>`; and the frontmatter (except inside `is:raw`, below).
+Unknown HTML is:
 
-A `<script>` with an `id` is rendered as written (Astro processes only a `<script>` with no attribute but `src`), and so is a `<style is:inline>`: their `id`s are bound.
+- what a `{…}` renders whose value is not a build-time constant (`{content}`, `{f()}`, `{items.map(…)}`, `{label || …}` where it renders `label`);
+- what `set:html` renders of such a value;
+- a `<slot>`;
+- a component, whose template the types do not read.
 
-### `is:raw`
+It may be any HTML, so it may leave markup unfinished: a comment, an element whose content is text, a tag, `<svg>` or `<math>`. Whether the browser makes an element of what follows, and in which namespace, is then not known. So every element after it is nullable, typed in each namespace it may be made in ([Tag types and namespaces](#tag-types-and-namespaces)), and renders for certain nowhere ([Ids rendered twice](#ids-rendered-twice)).
 
-Markup inside an element with `is:raw`, which Astro renders as written, is read as the browser reads it: its elements with an `id`, `<script>` and `<style>` included, are bound as well.
+Not unknown HTML: a falsy value `&&` renders (`{a && …}`), which is no HTML; an element with an attribute whose value is not known (`<my-el data-kind={kind}>`), which Astro escapes; a ternary, whose sides are known.
 
-### Ids from expressions
+### Markup left unfinished
 
-starbind evaluates what an `id={…}` renders at build time, as far as it can; Astro escapes the text, so the browser reads it as evaluated. What it cannot evaluate is left to run time ([Ids set at run time](#ids-set-at-run-time)). starbind evaluates:
+What `set:html` renders when its value is a build-time constant binds nothing, but is read as the browser reads it. Markup it leaves unfinished (an element whose content is text, such as `<textarea>`; a comment; a tag; an end tag) is finished by what follows it, and the browser makes no elements of what follows until then: after `<Fragment set:html="<!--" />`, the markup up to a `-->` is a comment.
 
-- Literals, as the text Astro renders for them (`String(value)`): `"x"`, `1`, `true` → `true`, `/re/g` → `/re/g`, `/re/yg` → `/re/gy` (its flags in their own order), `1n` → `1`; template literals (`` `step-${"one"}` ``, `` `x-${null}` `` → `x-null`), `+` (two numbers add; with a string or an object, it joins their text; between other values it is left to run time, as they may add or throw), `( )`.
-- `undefined`, unless a function or class around the element declares it.
-- Constants: a name the frontmatter declares at its top level with `const`, or imports, whose value starbind evaluates in turn (`const PREFIX = "order"; const PLAN = PREFIX + "-plan";`).
-- Readonly objects: the properties of an object literal written `as const`, and of the objects in it, read with `.key` or `["key"]` (`IDS.plan`, `IDS["plan-type"]`). An object without `as const` may be changed, so its properties are not read; nor are those of an object with a spread, a computed key or a getter. Of two values for one key, the last is the object's. `__proto__: …` (also `"__proto__": …`) sets the object's prototype, not a property of its own, so `.__proto__` and the properties it may give are left to run time; a shorthand `{ __proto__ }` is a property. Such an object renders `[object Object]`, unless it has a `toString`, `valueOf` or `__proto__` key, by which it may render anything: then it is left to run time.
-- `as`, `satisfies` and `!` around any of these.
+What may render any number of times (`{items.map(() => …)}`, markup passed to a function) is read as the browser reads it rendered any number of times:
 
-Imports are followed into the modules they name:
+- Markup it leaves unfinished across itself (`{items.map(() => <Fragment set:html="<!--" />)}`) reads differently with the number of times it renders, which is not known: the elements after it are nullable.
+- Each time it renders, it may close one more of the elements open before it, so it is read up to as many times as elements are open before it, and once more. If it still leaves the browser somewhere new then, other than deeper inside the elements it left open (`<div>{f(<Fragment set:html="</div><span><div>" />) && …}</div>`), the elements after it are as after unknown HTML.
 
-- Named imports (`import { PLAN, "plan-id" as PLAN_ID }`), default imports, and namespace imports (`import * as ids`), whose properties are read; a namespace itself has no `toString`, so it renders no text (`String` throws) and is left to run time.
-- A module's constants are its top-level `const`s and imports, and its exports are `export const`, `export { a as b }`, `export { a } from`, `export * from` (all but `default`, after the module's own), `export * as ns from` and `export default`.
-- A specifier is followed to the file Vite resolves it to, from the file that imports it: relative paths, aliases (tsconfig `paths`, `vite.resolve.alias`) and packages, with the extensions and `index` files Vite looks for. The frontmatter runs on the server, so it is resolved as the server resolves it (a package's `node` condition, not `browser`), in the declarations and in the module a client script imports alike: in `astro dev` by the dev server's SSR environment, in a build by the SSR environment of the server Astro starts first to sync content, or without one by the environment that starts first, which Astro builds before the client. A build has the `.astro` files that are there as it starts, and finds no other. An `.astro` module's default export is its component, which renders no text known at build time.
-- `astro dev` rereads a template's bindings when such a module is edited, or when a file is created, which may be one an import could not find before; a component's module that failed to load on a diagnostic, or whose import found no file, is reloaded as well.
+### Conditions that are build-time constants
 
-Not evaluated, so left to run time:
+In `{test && …}`, `{test || …}` and `{test ?? …}`, the content renders when the test is, respectively, truthy, falsy, or `null` or `undefined`. In `{test ? a : b}`, `a` renders when the test is truthy, else `b`. This holds wherever they are: in the markup, nested, in an attribute's value, in a prop's default. The other side of `&&`, `||` and `??` renders the test's value.
 
-- Any other value: a prop, a `let`, a function call (`id={make()}`), an object without `as const`, a property not in its object.
-- A name that a function or class around the element declares, which hides the frontmatter's: `{items.map((PLAN) => <p id={PLAN} />)}`. A function or class declares its name (a declaration's, also in the function around it), its parameters, and the variables, function and class declarations and `catch` parameters in it; not those of the functions and classes in it.
-- Type-only imports and exports (`import type`, `{ type X }`, `export type`).
-- A specifier Vite resolves to no file that can be read (a virtual module, one not found), and a module that cannot be parsed.
+A test that is a build-time constant (`const SHOW = true;` and `{SHOW && <p id="x" />}`, `{import.meta.env.PROD ? … : …}`, `{Kind.B === "bee" && …}`) either renders the content, or the branch, as if written alone, so that it is required where that would be; or never renders it, so that it is not bound at all.
 
-### Ids set at run time
+A test made of the props is not a build-time constant in the types, which hold for every page ([Build-time constants](#build-time-constants)): its content is nullable.
 
-An `id` with values only known at run time is a function of them: `ui.row(item.id)` finds the element whose id is `row-${item.id}`.
+### A frontmatter `return`
 
-- The text starbind evaluates stays in the function. Each value it cannot evaluate is a parameter, typed `string | number`, and joins the id as its text (`String(value)`).
-- In a template literal, each `${…}` is a value. `+` joins a value when a string is on its other side (`"row-" + item.id`); `+` between values that may both be numbers may add them, so the whole is one value (`1 + count`). Any other expression is one value.
-- A parameter is named for its expression's words (`item.id` → `itemId`, `getId(item)` → `getId`, `item["kind"]` → `itemKind`), else `value`; a reserved word gets `Value` (`this.default` → `defaultValue`), and a repeated name a number (`a`, `a2`, `a3`).
-- The function finds the element on each call, so it returns `T | null`; for an empty id, which no element has, `null`.
+A frontmatter `return` ends the component's function before its template, which Astro then does not render, whatever it returns (a `Response` such as `Astro.redirect(…)`, or a value Astro refuses).
+
+- It returns for certain when what is known reaches it, and it returns whatever its value is (`return Astro.redirect("/");`, `if (!LOGGED_IN) return …;` with a constant `LOGGED_IN` that is false, `try { return …; } finally {}`): nothing is bound, and nothing renders for certain.
+- It may return when a test not known may reach it (`if (!user) return …;`), or when it is inside a `try` whose `catch` may catch what its value throws (`try { return JSON.parse(input); } catch {}`): every element is nullable, and nothing renders for certain.
+- A `return` in a function the frontmatter declares is that function's.
 
 ## Tag types and namespaces
 
@@ -79,22 +126,242 @@ Each tag is typed by your project's `lib.dom`, in the namespace the browser pars
 - HTML again where the browser parses HTML:
   - Inside SVG's `<foreignObject>`, `<desc>` and `<title>`.
   - Inside MathML's `<mi>`, `<mo>`, `<mn>`, `<ms>` and `<mtext>` (but `<mglyph>` and `<malignmark>`, which stay MathML).
-  - Inside MathML's `<annotation-xml encoding="text/html">` (or `application/xhtml+xml`).
-- An HTML breakout tag inside SVG or MathML (`<p>`, `<span>`, `<div>`, `<font>` with `color`, `face` or `size`, and the like) closes the SVG and MathML elements it is in, up to one whose content is HTML. Where such a tag may or may not render (`{a && <p />}`), the elements after it are typed by both namespaces.
+  - Inside MathML's `<annotation-xml>` whose `encoding` is `text/html` or `application/xhtml+xml`, written or as a build-time constant (`encoding={HTML ? "text/html" : "x"}`).
+- An HTML breakout tag inside SVG or MathML (`<p>`, `<span>`, `<div>`, `<font>` with `color`, `face` or `size`, and the like) closes the SVG and MathML elements it is in, up to one whose content is HTML. Where such a tag may or may not render (`{a && <p />}`), the elements after it are typed by both namespaces; one that never renders closes nothing.
 - Consequently, `<a>` is `HTMLAnchorElement` in HTML and `SVGAElement` inside `<svg>`.
-
-## Required and nullable references
-
-- **Required** (looked up once when `bind(root)` runs; throws if missing): when the element is always rendered — in the markup, as the whole of a `{…}` (`{<p id="x" />}`), or in every branch of a ternary (`{a ? <input id="x" /> : <textarea id="x" />}` is `HTMLInputElement | HTMLTextAreaElement`), even if it also appears elsewhere where it may not. `<Fragment>` always renders its children.
-- **Nullable** (looked up on every access via a live getter; `T | null`): when the element may be absent — in any other expression (`{a && …}`, `{a ?? …}`, a function, a variable), among a component's children (the component renders them only through a `<slot>`), in a component's props (`<Layout sidebar={<nav id="side-nav" />} />`, which the component renders where and if it chooses), or in a `<slot>`'s fallback content.
-- **Live getters.** An element rendered after `bind` is found on access, and no reference to a removed one is kept.
-- **Functions** (looked up on each call; `T | null`): an id set at run time ([Ids set at run time](#ids-set-at-run-time)).
+- After unknown HTML, which may leave `<svg>` or `<math>` open ([Unknown HTML](#unknown-html)), an element is typed in each namespace the browser may make it in: `<button>` is `HTMLButtonElement | SVGElement | MathMLElement`, and a breakout tag stays HTML.
 
 ## Unions and repeated ids
 
 - An element bound in several places with different tags is typed by the union of their interfaces.
-- An id set at run time is the same id wherever its text and values fall in the same places (`row-${a}` and `row-${b}`): one function, named for the values of the first.
-- A function is typed by every element whose id its values may make, since `bind` finds the first: `row-${id}` by the element of `id="row-head"` as well, and `${slug}` by every element of the template. An id known at build time is typed by its own elements only.
-- An `id` known at build time that every render of the template renders twice is a diagnostic, as HTML requires an id to be unique. What always renders the id is an element outside any ternary that is always rendered (not nullable, see [Required and nullable references](#required-and-nullable-references)), or a ternary each of whose branches always renders it, which counts once however many of its elements have it; two of these are a diagnostic. `<p id="x" /><b id="x" />`, `<p id="x" /><b id={"x"} />`, `<p id="x" />{a ? <b id="x" /> : <i id="x" />}` and two such ternaries are; `{a ? <p id="x" /> : <b id="x" />}`, `{a ? <i id="x" /> : <><i id="x" /><s id="x" /></>}` (twice only when `a` is false), `<p id="x" />{a && <b id="x" />}` and `{items.map(() => <li id="x" />)}` are not, since whether the id renders twice is decided at run time. Nor are ids set at run time, whose values are known only then, nor the elements the browser may drop or merge into another depending on what is open around them, which includes the page the component is placed in: `<html>`, `<head>`, `<body>`, `<form>`, `<select>`, `<frame>`, `<frameset>`, and the parts of a table (`<caption>`, `<col>`, `<colgroup>`, `<tbody>`, `<thead>`, `<tfoot>`, `<tr>`, `<td>`, `<th>`).
-- A page (the `.astro` template of a page route Astro resolves, in `src/pages` or added by an integration) is checked with the components it renders. What a template always renders is its elements with an `id` known at build time that are always rendered and that the browser keeps wherever it is placed, as above but outside any ternary (an id that each branch of a ternary renders is not counted here), its components always rendered so, and its `<slot>`s always rendered so, whose `name` is known at build time (`<slot name>` without a value is the default one). A component's tag names an import of the frontmatter (`<Card />`), or a member of one (`<UI.Card />`, `<UI.nested.Card />`, through `import * as` and `export * as`); its template is the `.astro` file that import names, found with Vite's resolution (relative paths, aliases, packages) and through the modules that re-export it (`export { default as Card } from`, `export *`, `export default` of an import); a component's children go to the slot their `slot` attribute names, known at build time, else (no `slot`, or `slot` without a value) to the default one, and so does an element that is all of `{…}` (`{<p slot="aside" />}`); a child whose `slot` is set at run time (`slot={name}`, also `slot={null}`, which names the slot `null`) may go to any, so it renders nothing the check counts. A component renders what its template always renders, and in each of its `<slot>`s the markup passed to that slot, in the template that passed it, each time. An id that the page renders this way twice, from two templates or from two places a component renders, is a diagnostic at the second, in the page's lines: `<Layout><h1 id="site-title" /></Layout>` where the layout renders `<h1 id="site-title" />`, or `<Card /><Card />` where the card renders `<h2 id="title" />`, or `<Layout><h1 id="x" /><h2 id="x" /></Layout>`, or a layout that renders its `<slot />` twice. Two elements of one template's own, rendered once, are that template's own diagnostic when it is under `srcDir`, and only the first of them counts here; the markup passed to a slot is not that template's own, and is checked here. A template outside `srcDir` (a page an integration adds, a package's component) has no check of its own, whose identifiers and collisions are only for the `Refs` starbind types: the ids it renders twice are checked here (`<i id="x" /><b id="x" />` in a package's component the page renders). A component that renders itself renders nothing more within itself; one whose file is not found this way, such as a virtual module or a value chosen at run time, renders nothing the check counts. A build fails on the first; `astro dev` logs them, and checks the pages again when a file changes or the routes do.
-- Otherwise an `id` is one reference however many times it renders (in elements that may be absent, or inside `.map`): it is typed by all its elements, and `bind` finds the first. To reach elements that render many times, give the element that holds them an `id`, and reach them through it (`ui.photoCards.children`), or give each its own id from its item, set at run time (``id={`photo-${photo.id}`}`` → `ui.photo(photoId)`).
+- Ids set at run time whose text and values fall in the same places (`row-${a}` and `row-${b}`) are one id: one function, named for the values of the first.
+- A function is typed by every element whose id its values may make, since `bind` finds the first: `row-${id}` also by the element of `id="row-head"`, and `${slug}` by every element of the template. An id that is a build-time constant is typed by its own elements only.
+- Otherwise an `id` is one reference however many times it renders (in elements that may be absent, or inside `.map`): it is typed by all its elements, and `bind` finds the first. To reach elements that render many times, give the element that holds them an `id` and reach them through it (`ui.photoCards.children`), or give each its own id from its item, set at run time (``id={`photo-${photo.id}`}`` → `ui.photo(photoId)`).
+
+## Ids rendered twice
+
+HTML requires an id to be unique. An id that is a build-time constant and renders twice for certain is a diagnostic, at the second. Each time its owner renders, these render for certain:
+
+- An element that always renders (not nullable, see [Required and nullable references](#required-and-nullable-references)) and that the browser keeps wherever the component is placed. Not so `<html>`, `<head>`, `<body>`, `<form>`, `<select>`, `<frame>`, `<frameset>`, and the parts of a table (`<caption>`, `<col>`, `<colgroup>`, `<tbody>`, `<thead>`, `<tfoot>`, `<tr>`, `<td>`, `<th>`): the browser may drop them, or merge them into another, depending on what is open around them, the page's elements included. The elements the template opens around one keep it, wherever the component is placed:
+  - a part of a table, in a `<table>`;
+  - a `<select>`, in an `<applet>`, `<marquee>`, `<object>` or `<table>`, SVG's `<foreignObject>`, `<desc>` or `<title>`, or MathML's `<mi>`, `<mo>`, `<mn>`, `<ms>`, `<mtext>` or `<annotation-xml>`, nearer than any `<select>` it opens: a `<select>` the page opens is not reached.
+- Content whose condition is a build-time constant, on the side it renders, as if written alone.
+- Of a ternary whose test is not a build-time constant, the ids each of its branches renders for certain, counted once however many of its elements have them.
+
+Diagnostics:
+
+- `<p id="x" /><b id="x" />`
+- `<p id="x" /><b id={"x"} />`
+- `<p id="x" />{a ? <b id="x" /> : <i id="x" />}`
+- `{SHOW && <b id="x" />}` beside `<p id="x" />`, with `const SHOW = true;`
+- `<table><tr id="x" /><tr id="x" /></table>`
+
+Not diagnostics, since whether the id renders twice is decided at run time or by where the component is placed:
+
+- `{a ? <p id="x" /> : <b id="x" />}`
+- `{a ? <i id="x" /> : <><i id="x" /><s id="x" /></>}` (twice only when `a` is false)
+- `<p id="x" />{a && <b id="x" />}`
+- `{items.map(() => <li id="x" />)}`
+- `{content}<p id="x" /><b id="x" />` (`content` may leave a comment open)
+- `<tr id="x" /><tr id="x" />` (outside a table, the browser drops them), `<form id="x" /><form id="x" />` (in the page's `<form>`, it drops the first)
+- Ids set at run time, or made of props, in the template's own check.
+- Elements that scripts or other components add.
+
+### Pages
+
+A page (the `.astro` template of a page route Astro resolves, in `src/pages` or added by an integration) is checked with the components it renders, each in its frame: the props and slots the tag that renders it passes, which are build-time constants there ([Build-time constants](#build-time-constants)). A page itself is passed props not known, and no slot. What renders for certain is as above, each value and test evaluated in the frame it is written in, with the rules below.
+
+#### Components
+
+A component tag's value, in its frame, is one of:
+
+- a component: `<Card />`, `<UI.Card />`, `<UI.nested.Card />` through `import * as` and `export * as`, or one a constant chooses (`const Comp = WIDE ? Wide : Narrow;`);
+- a string, which renders an element of that name, with its props as its attributes and the children of every slot in it as its content ([Which elements are bound](#which-elements-are-bound)): `const { as: Tag = "div" } = Astro.props;` and `<Tag id={…}>`;
+- `Fragment`, which renders its default slot.
+
+A component's template is the `.astro` file its import names, found with Vite's resolution (relative paths, aliases, packages) and through the modules that re-export it (`export { default as Card } from`, `export *`, `export default` of an import).
+
+- A component renders, each time, what its template renders for certain, in a frame of its own.
+- A component that renders itself renders nothing more within itself.
+- A component whose file is not found this way, such as a virtual module, renders nothing the check counts.
+- A component whose value is not known, or that is passed a slot named at run time, renders unknown HTML ([Unknown HTML](#unknown-html)).
+
+#### Props
+
+A component's tag passes each attribute as Astro does:
+
+- without a value, `true`;
+- a string, as written (`id="x"`), without reading character references;
+- markup not in `{…}` (`a=<b />`), as the string `[JSX]`;
+- an expression, as its value in the frame of the template that writes it (`id={Ids.toast}`, `id={null}`, `opts={{ id: "o" }}`, `id={Astro.props.target}`); `id={}` passes `undefined`;
+- of two with one name, the last.
+
+The objects it passes are known in the component as they are, also through the names the component destructures (`const { opts } = Astro.props;`). But an object that may change, bound to a name, passes known only as an object (`links={LINKS}` with `const LINKS = [{ id: "a" }];`).
+
+A spread passes the properties of its value, over the props before it:
+
+- the props of the template that writes it (`{...Astro.props}`), or their rest, without those its pattern reads (`const { skip, ...rest } = Astro.props;` and `{...rest}`);
+- an object's (`{...DEFAULTS}` with `DEFAULTS` written `as const`);
+- an array's items, and a string's characters;
+- from a value whose properties are not known, any prop.
+
+A prop not passed is `undefined`, and a destructured one takes its default.
+
+#### Markup in props
+
+Markup passed as a prop (`<Layout sidebar={<nav id="side-nav" />} />`) renders where the component renders that prop for certain (`{Astro.props.sidebar}`), in the frame of the template that wrote it. Where the component gives it to what is not known (`{f(sidebar)}`), it may render, in unknown HTML.
+
+#### Slots
+
+A tag's children pass slots as Astro's compiler passes them:
+
+- An element passes the slot its first `slot` with a value names. With no `slot`, or a `slot` without a value, it passes the default slot.
+- A `slot={…}` names the slot its value's text names: `slot={null}` names `null`.
+- White space, comments and `{}` pass none.
+- Children that name one slot as text fill it together.
+- A `{…}` passes slots by the elements with a `slot` that the compiler finds in it. The compiler looks in the element the `{…}` is; both sides of a ternary; the right side of `&&`, `||` and `??`; inside `( )`; what an arrow returns, and what a function a call is passed returns; a call's other arguments and its receiver; an array's items. It does not look inside a fragment, nor in a function called where it is written. By what it finds, the `{…}` passes:
+  - with none, the default slot;
+  - with one, that element's slot, for all of the `{…}` (`{SHOW && <p slot="aside" />}` passes `aside`);
+  - with more, with an array of them, or with one named by what a function in it declares (`{items.map((i) => <p slot={i.slot} />)}`), the slots its value gives as it renders. A ternary gives the side its test takes (either, for a test not known). `&&`, `||` and `??` give their right side where it renders, else their left side, which may pass any slot if it is an object or not known. An array gives each of its items'. Any other value may pass any slot.
+
+The passes are made in this order: the default slot, the slots named as text, those named by an expression, then those a `{…}` gives as it renders. A pass replaces any earlier one of its name. A pass not known may replace any, and one that a test not known may make may replace the one of its name.
+
+A `<slot>` renders for certain, each time:
+
+- the children passed to it, in the frame of the template that passed them;
+- its fallback, when nothing is passed to it;
+- neither, when a pass not known may be it.
+
+A `<slot>` whose name is not known renders unknown HTML. `Astro.slots.has(name)` is whether the tag passes that slot.
+
+#### What the page check reports
+
+When a template under `srcDir` renders one id twice in its own elements, rendered once, that is the template's own diagnostic, and the page check counts only the first of the two. What a template renders from its props or its slots, or as markup another passed it, is no template's own, and the page check checks it. A template outside `srcDir` (a page an integration adds, a package's component) has no check of its own: the page check checks the ids it renders twice (`<i id="x" /><b id="x" />` in a package's component the page renders).
+
+Each is reported in the page's lines, for example:
+
+- `<Layout><h1 id="site-title" /></Layout>`, where the layout renders `<h1 id="site-title" />`;
+- `<Card /><Card />`, where the card renders `<h2 id="title" />`;
+- `<Toast id={Ids.toast} />` beside `<p id="toast" />`;
+- `<Cond open />` beside `<dialog id="dlg" />`, where `Cond` renders `{Astro.props.open && <dialog id="dlg" />}`.
+
+A build fails on the first. `astro dev` logs them, and checks the pages again when a file or the routes change.
+
+## Build-time constants
+
+starbind evaluates every expression the build decides, and leaves to run time only what it does not. A build-time constant is an expression whose value these alone decide, as JavaScript would compute it:
+
+- **The source**:
+  - literals; `undefined`, `NaN` and `Infinity`;
+  - the names the frontmatter declares at its top level with `const`, and its imports, each evaluated in turn (`const PREFIX = "order"; const PLAN = PREFIX + "-plan";`);
+  - what the modules it imports export ([Imports](#imports));
+  - objects and arrays written `as const`, and those in them;
+  - `enum`s and `const enum`s ([Enums](#enums)), TypeScript `namespace`s ([Namespaces](#namespaces)), and the `static readonly` properties of classes ([Classes](#classes));
+  - `Fragment`, also through a name (`const Wrap = Fragment;`).
+- **The standard library**, called with `new` or without ([The standard library](#the-standard-library)).
+- **The build**:
+  - `import.meta.env` as the server's modules read it: Vite's `MODE`, `DEV`, `PROD`, `BASE_URL` and the variables of its `envPrefix`; `SSR` (`true`); what `define` sets in `import.meta.env` (Astro's `SITE`, `BASE_URL`, `ASSETS_PREFIX`); and, over them, the other variables of the env files and of the process (those without the prefixes), which Astro sets for the server, loading them with its Vite's `loadEnv` from `vite.envDir`, else the root. A variable none of these sets is `undefined`.
+  - A `define` that sets one key of `import.meta.env` to what is not known (`"import.meta.env.CODE": "globalThis.code"`, a global of the server) makes all of `import.meta.env` not known, since Vite writes it as one object at the start of each module. The keys Astro writes in place (`SITE`) stay known.
+  - `Astro.site`: the configured `site` as a `URL` (`Astro.site.hostname`), else `undefined`. `Astro.generator`: `Astro v7.5.2`.
+  - Astro's config, as every integration's setup leaves it.
+- **The frame**, where a template renders:
+  - the props it is passed: `Astro.props`, also through a name (`const props = Astro.props;`), and the names its frontmatter destructures from it, with their defaults;
+  - the slots it is passed: `Astro.slots.has(name)`;
+  - in a page and the components it renders, what the route that renders the page decides: `Astro.routePattern` (`/blog/[slug]`), `Astro.isPrerendered`, and `Astro.params`, which is `{}` for a route with no parameter. For a page that two routes render, none of these is known.
+
+  A template's types cannot know the frame, as they hold for every page it renders in; the page check knows it ([Pages](#pages)). `Astro.url`, `Astro.request` and the rest, which are the request's and which a rewrite may change, are not known.
+- **Operators**, as JavaScript evaluates them:
+  - arithmetic, bitwise and comparison operators (`==` and `!=` converting as JavaScript does), `in`, `!`, `-`, `+`, `~`, `typeof` and `void`;
+  - `?:`, `&&`, `||` and `??`, each decided by its test, or left side, when that is a constant; otherwise the whole is not a constant;
+  - `?.`, `( )`, `,`, `new` of the standard library, and `=`, whose value is the value it assigns (`(Astro.extra = "e")` is `"e"`);
+  - template literals, also tagged with `String.raw`; spreads into arrays, objects and calls;
+  - destructuring (nested, of arrays, with defaults, a property `undefined` taking its default) of any value, each name bound only to the part it destructures (`const [first] = ["a", "b"];`, `const [, b] = "a-b".split("-");`);
+  - `as`, `satisfies`, `!` and `<T>`, which change nothing.
+
+An object renders its text as `String` gives it: `[object Object]`; an array, its items joined by `,`; a regular expression, its pattern and its flags in their own order (`/re/yg` → `/re/gy`).
+
+`import.meta.env` follows each start: `astro dev` and `astro build` may type a component differently (`{import.meta.env.DEV && <p id="debug" />}` is required in dev, and never renders in a build).
+
+### The standard library
+
+These are evaluated, called with `new` or without:
+
+- the globals `String`, `Number`, `Boolean`, `BigInt`, `Array`, `Object`, `Math`, `JSON`, `Reflect`, `RegExp`, `Map`, `Set`, `WeakMap`, `WeakSet`, `ArrayBuffer`, `DataView`, the typed arrays, `URL`, `URLSearchParams`, `parseInt`, `parseFloat`, `isNaN`, `isFinite`, `encodeURI`, `encodeURIComponent`, `decodeURI`, `decodeURIComponent`, `escape`, `unescape`, `atob`, `btoa` and `structuredClone`, with their properties and functions (`Number.parseInt`, `Object.keys`, `String.raw`);
+- the methods strings, numbers, bigints, booleans, arrays, regular expressions and objects inherit (`"a".toUpperCase()`, `[…].join()`, `"abc".match(/b/)`).
+
+Left out, as what may not return the same for the same arguments:
+
+- what returns another value each time: `Math.random`;
+- what changes what it is passed, which a template may read again: `Object.assign`, `Object.defineProperty`, `Object.defineProperties`, `Object.setPrototypeOf`, `Object.preventExtensions`, `Object.seal`, `Reflect.set`, `Reflect.defineProperty`, `Reflect.deleteProperty`, `Reflect.setPrototypeOf`, `Reflect.preventExtensions`, and the array methods `copyWithin`, `fill`, `pop`, `push`, `reverse`, `shift`, `sort`, `splice` and `unshift`;
+- what reads the locale: `localeCompare` and the `toLocale…` methods;
+- `exec` and `test` of a global or sticky regular expression, which read where it last matched;
+- `Date` and `Intl`, whose values depend on the clock, the time zone and the locale of the machine that renders, which the build does not decide.
+
+What they return:
+
+- `Object.freeze` fixes what it returns.
+- An object passed twice is one object (`L.includes(A)`), and an object returned from those passed is that object.
+- What else they return is read as JavaScript reads it: an array with the other properties it has (`"abc".match(/b/).index`, `.groups`, `.input`), a plain object, a regular expression, or an object of its own kind, with its properties and those it inherits (`new URL(…).pathname`, `new Map(…).get(k)`, `[...new Set(…)]`). It is a new object, which may change once bound to a name ([Left to run time](#left-to-run-time)).
+- A regular expression's properties, but `lastIndex`, are what its pattern and flags decide (`/re/g.source`, `.flags`, `.global`).
+- A function the template declares, passed to one of them (`map`), is called, so what it returns is not known.
+
+### Left to run time
+
+These are not build-time constants:
+
+- A call of a function the template or a module declares (`id={make()}`), whatever it does; a tagged template other than `String.raw`.
+- A `let`, a `var`, and what is `declare`d, which is defined elsewhere.
+- An object or array not written `as const`, once bound to a name, since its properties may change: it is known only as an object, and its text and properties are not (`const IDS = { a: "a" }; IDS.a`). The same holds for the rest of a destructuring (`const [a, ...others] = …;`), the default export of a JSON module, and an object the standard library returns, once bound to a name.
+- The properties of an object with a getter, or with a spread or computed key that is not known.
+- The text of an object with its own `toString` or `valueOf`, or with `__proto__: …`, which sets its prototype.
+- A property an object may have without listing it: of `Astro`, of an import namespace, of a function. A property that an object written `as const` does not list, and that not every object has, is `undefined`.
+- `this` (but in a class's static initializer), a `#private` member, `instanceof`, `delete`, and `new` of anything but the standard library.
+- A name that a function or class around the expression declares, which hides the frontmatter's: `{items.map((PLAN) => <p id={PLAN} />)}`. A function or class declares its name (a declaration's, also in the function around it), its parameters, and the variables, function and class declarations and `catch` parameters in it; not those of the functions and classes in it.
+
+What throws, as JavaScript would (reading a property of `null`, `2n + 1`, `"a" in "b"`), fails the render.
+
+### Classes
+
+A class the frontmatter or a module declares (`class Ids {}`, `export class`, `const Ids = class {}`) renders its code, which is not a constant. Its `static readonly` properties, read as an object's (`Ids.toast`), are its values, fixed as the class is defined. In a static initializer, the class's name and `this` have the static properties defined before it, readonly or not, with the values they were defined with (``static readonly toast = `${Ids.prefix}-toast` ``, `this.prefix`).
+
+Not read:
+
+- a property that is not both `static` and `readonly`;
+- one with a computed key, a `#private` one, a `declare`d one, and one with a decorator;
+- every property of a class with a decorator, which may replace the class, or with a `static {}` block, which may assign them.
+
+A property's object is readonly only if it is itself written `as const`.
+
+### Enums
+
+An `enum` or `const enum` is an object of its members:
+
+- A member without a value is the one before plus one, from `0`.
+- A member may use those before it (`B = A * 2`, `C = E.A`).
+- A member that is a number also names its member (`E[0]` → `"A"`).
+- An enum declared again adds to the one before.
+- A member whose value is not a number or a string is not known, and so is every member after it without a value.
+- A `declare`d enum is defined elsewhere.
+
+### Namespaces
+
+A `namespace` (or `module` with a name) a module declares is an object of what its statements export (`namespace Ids { export const card = "card"; }` and `Ids.card`). What it does not export is no property, so `undefined`.
+
+- One declared again adds to the one before. A dotted name nests them (`namespace A.B {}` is `A.B`).
+- In one declared again, an export of the one before is no name: after `namespace Ids { export const card = "card"; }`, `namespace Ids { export const again = card; }` has no `card` (TypeScript reads it as `Ids.card`; Vite's transform does not). A statement that reads one fails, and the namespace is not known.
+- One merged with what is not an object, and a `declare`d one, which is defined elsewhere, are not known. `declare module "m"` declares nothing the template reads.
+- A namespace in the frontmatter, which TypeScript allows only at the top of a module, is Astro's to report.
+
+### Imports
+
+Imports are followed into the modules they name:
+
+- Named imports (`import { PLAN, "plan-id" as PLAN_ID }`), default imports, and namespace imports (`import * as ids`), whose properties are read. A namespace itself has no `toString`, so it renders no text (`String` throws).
+- A module's constants are as a frontmatter's. Its exports are `export const`, `export { a as b }`, `export { a } from`, `export * from` (all but `default`, after the module's own), `export * as ns from` and `export default`, of a value or of a named class or function.
+- A specifier is followed to the file Vite resolves it to, from the file that imports it: relative paths, aliases (tsconfig `paths`, `vite.resolve.alias`) and packages, with the extensions and `index` files Vite looks for. The frontmatter runs on the server, so a specifier is resolved as the server resolves it (a package's `node` condition, not `browser`), for the declarations and for the module a client script imports alike. A build has the `.astro` files that are there as it starts, and finds no other.
+- An `.astro` module's default export is its component, whose text is no build-time constant. Its other exports are what its frontmatter exports (`export const`), which Astro's compiler hoists into the module.
+- A JSON module is as Vite gives it: its whole as `default`, and, of an object, each top-level key that is a JavaScript name, but a reserved word, `arguments`, `eval`, `undefined`, `NaN`, `Infinity` or `globalThis`, by its name (`import { card } from "./ids.json"`), unless Vite's `json.namedExports` is `false`.
+- A module whose name has no JavaScript or TypeScript extension (a virtual module a plugin loads, `virtual:ids`) runs as Vite gives it, and what it imports is its own. Of what it exports, a primitive or a frozen value is known; an object, which may change, is known only as an object.
+- `astro dev` reads a template's bindings again when a module it imports is edited, and reloads a component's module that failed to load on a diagnostic.
+- A component whose import finds no file is Astro's to report, and binds nothing until the file is created and the component is edited: Vite then transforms it again, and starbind reads it.
+- Not followed: type-only imports and exports (`import type`, `{ type X }`, `export type`); a module not found, or one that cannot be parsed, which Astro reports.

@@ -1,0 +1,1190 @@
+// What a template renders, rendered by Astro's runtime: each `{…}` runs on its own, in each way
+// its tests not known at build time may go, and what renders is marked with where it comes
+// from and with what is not known (README, "Required vs. nullable").
+
+import { AsyncLocalStorage } from "node:async_hooks";
+import { createRequire } from "node:module";
+import { pathToFileURL } from "node:url";
+import type { AstroConfig } from "astro";
+import type { Plugin, ViteDevServer } from "vite";
+import type { ModuleRunner } from "vite/module-runner";
+import {
+	type Compile,
+	type Dependencies,
+	FUNCTIONS,
+	inOrder,
+	isNode,
+	type Module,
+	type Node,
+	opaque,
+	patternNames,
+	Realm,
+	runnerImport,
+	strip,
+	tracked,
+	UNKNOWN_HANDLER,
+	unknown,
+} from "./realm.ts";
+
+/** A mark in rendered HTML: a kind, and the number of what it is in a table. */
+export const MARK = /\uE000([a-zA-Z])(\d*)\uE001/g;
+const mark = (kind: string, n: number | "" = "") => `\uE000${kind}${n}\uE001`;
+/** A value not known in an id's text, which a binding's function is passed: its piece. */
+export const PARAM = /\uE000p(\d+)\uE001/;
+const BARE_PARAM = new RegExp(`^${PARAM.source}$`);
+/** Whether a value is text with a value not known in it. */
+const hasParam = (x: unknown) => typeof x === "string" && x.includes("\uE000p");
+/**
+ * The key each spread whose properties are not known gives, which renders as an attribute: an
+ * object keeps its keys in the order they are set, so those set after it are known.
+ */
+const SPREAD = "\uE000s";
+/** The key each slot named by what is not known gives. */
+const UNNAMED = "\uE000n";
+/** A prop whose value is not known: reading it is not known. */
+const NOT_KNOWN = opaque({});
+
+/** What the route that renders a page decides of `Astro`. */
+export interface Route {
+	routePattern: string;
+	isPrerendered: boolean;
+	params?: Record<string, never>;
+}
+
+/**
+ * How a template renders: on its own, in the types of its file, where its props and slots are
+ * not known and components render only what it passes them; or as a page, with every component
+ * it renders.
+ */
+interface Context {
+	page: boolean;
+	/** The files of the components rendering, outermost first. */
+	ancestry: string[];
+	/** What renders it and each value in it: Astro's container keeps a route for each render. */
+	container: Container;
+	route: Route | null;
+}
+const context = new AsyncLocalStorage<Context>();
+
+/** Where something of a template comes from: an offset of the code Astro's compile wrote. */
+export interface Site {
+	module: Module;
+	at: number;
+}
+
+/** A template in a `{…}`, and the names the functions around it declare. */
+interface Template {
+	node: Node;
+	shadowed: string[];
+}
+
+/** A `{…}` of a template, with what renders where it is not known. */
+export interface Hole extends Site {
+	/** The templates in it, and the names the functions around each declare. */
+	nested: Template[];
+	/**
+	 * The tests of its `?:`, `&&`, `||` and `??`, by where they end (`a && b`, the test of
+	 * `a && b && c`, starts where `a` does): the templates in each, and the value of the test
+	 * whose way renders what the template writes first.
+	 */
+	tests: Map<number, { templates: Template[]; first: boolean }>;
+	/** The names it reads, which may be markup the frontmatter writes. */
+	names: Set<string>;
+	/** For an attribute: its name; null for a spread, which may set an id. */
+	attribute: string | null;
+	/** For an `id`: the expression the template writes, which a diagnostic quotes. */
+	expression: Node | null;
+}
+
+/** A component a page renders: its file, its tag's name, and the `{…}` that renders it. */
+export interface Instance {
+	file: string;
+	name: string;
+	hole: number;
+}
+
+/** An id rendered from a value: its text, values not known marked; the `{…}` of the `id`. */
+export interface RenderedId {
+	value: string;
+	hole: number | null;
+}
+
+/** A component's function: the statements of its body, run in a scope of its own. */
+interface Body {
+	module: Module;
+	params: string[];
+	statements: Node[];
+}
+
+/** A `{…}` running: the way each test not known goes, and the test to fork on. */
+interface Frame {
+	hole: number;
+	assignment: Map<number, boolean>;
+	used: Set<number>;
+	fork: number | undefined;
+}
+
+type Call = (...args: never[]) => unknown;
+
+/** What the renderer calls of Astro's runtime (`astro/compiler-runtime`). */
+interface Runtime {
+	render: Call;
+	createComponent: Call;
+	addAttribute: Call;
+	unescapeHTML: Call;
+	renderComponent: Call;
+	renderSlot: Call;
+	Fragment: unknown;
+}
+
+/** What renders a component to a string: Astro's container. */
+interface Container {
+	renderToString(component: unknown, options: object): Promise<string>;
+}
+
+/**
+ * The nodes of a type in code, not in the functions it writes; with `caught` false, not in a
+ * `try` block whose `catch` may go on past them.
+ */
+function ownNodes(node: unknown, type: string, caught = true): Node[] {
+	if (Array.isArray(node))
+		return node.flatMap((n) => ownNodes(n, type, caught));
+	if (!isNode(node) || FUNCTIONS.has(node.type)) return [];
+	if (node.type === type) return [node];
+	return Object.entries(node).flatMap(([key, value]) =>
+		!caught && node.type === "TryStatement" && node.handler && key === "block"
+			? []
+			: ownNodes(value, type, caught),
+	);
+}
+
+/** The names a function declares for the code in it: its name, parameters and declarations. */
+function namesDeclaredBy(fn: Node): string[] {
+	const names = (fn.params as Node[]).flatMap(patternNames);
+	if (fn.id) names.push((fn.id as Node).name as string);
+	const visit = (node: unknown): void => {
+		if (Array.isArray(node)) node.forEach(visit);
+		if (!isNode(node)) return;
+		if (node.type === "VariableDeclaration")
+			for (const d of node.declarations as Node[])
+				names.push(...patternNames(d.id as Node));
+		if (node.type === "CatchClause")
+			names.push(...patternNames(node.param as Node | null));
+		if (FUNCTIONS.has(node.type) || node.type.startsWith("Class")) {
+			if (node.type.endsWith("Declaration") && node.id)
+				names.push((node.id as Node).name as string);
+			return;
+		}
+		Object.values(node).forEach(visit);
+	};
+	visit(fn.body);
+	return names;
+}
+
+/** The nodes of a tree, by type, in the order they start. */
+const nodesByType = new WeakMap<Node, Map<string, Node[]>>();
+
+/** The nodes of a type in a tree, which has some, in the order they start. */
+function nodesOf(root: Node, type: string): Node[] {
+	let nodes = nodesByType.get(root);
+	if (nodes === undefined) {
+		const all: Node[] = [];
+		const visit = (node: unknown): void => {
+			if (Array.isArray(node)) node.forEach(visit);
+			if (!isNode(node)) return;
+			all.push(node);
+			Object.values(node).forEach(visit);
+		};
+		visit(root);
+		all.sort((a, b) => a.start - b.start);
+		nodes = Map.groupBy(all, (node) => node.type);
+		nodesByType.set(root, nodes);
+	}
+	return nodes.get(type) as Node[];
+}
+
+/** The code Astro's compile wrote for a template's module, and where it is in the source. */
+export const compiledOf = (module: Module) =>
+	module.compiled as NonNullable<Module["compiled"]>;
+
+/**
+ * The node of a type in the template that an offset of the code Astro's compile wrote was
+ * compiled from: the one that starts where the map's segment at or before the offset points,
+ * or after only the HTML whitespace there, which the compiler leaves out before an element.
+ * The offset is of a `{…}` or in one, whose `${` has a segment.
+ */
+export function sourceNode(
+	module: Module,
+	codeAt: number,
+	type: string,
+): Node | null {
+	const { positions } = compiledOf(module);
+	const at = afterSpace(
+		positions.source,
+		positions.sourceOf(codeAt, false) as number,
+	);
+	return (
+		nodesOf(module.template as Node, type).find((n) => n.start === at) ?? null
+	);
+}
+
+/** Where the HTML whitespace at `from` ends: the compiler leaves it out before an element. */
+function afterSpace(source: string, from: number): number {
+	const space = /[ \t\n\f\r]*/y;
+	space.lastIndex = from;
+	space.exec(source);
+	return space.lastIndex;
+}
+
+/**
+ * Where a source opens an element with `open` (`<` and its name): at `from`, or after the
+ * HTML whitespace there; else null, as for no `from`.
+ */
+function opensAt(
+	source: string,
+	from: number | null | undefined,
+	open: string,
+): number | null {
+	if (from == null) return null;
+	const at = afterSpace(source, from);
+	const end = at + open.length;
+	// The source writes `{` after a name for an attribute.
+	return source.startsWith(open, at) &&
+		/^[\s/>{]/.test(source.slice(end, end + 1))
+		? at
+		: null;
+}
+
+/**
+ * Where an element the code Astro's compile wrote writes starts in the source, by the map:
+ * where the segment on its line at or before its `<` points; null if the source does not open
+ * it there.
+ */
+export function sourceElement({ module, at }: Site): number | null {
+	const { code, positions } = compiledOf(module);
+	const { source } = positions;
+	// The code writes `${` after a name for an attribute.
+	const name = /<[^\s/>$]*/y;
+	name.lastIndex = at;
+	const open = (name.exec(code) as RegExpExecArray)[0];
+	/**
+	 * Markup Astro renders as written (`is:raw`), which the map does not place, is the text of
+	 * the source but for line ends, which the compiler makes LF, and the characters it escapes
+	 * (`` ` ``, `${`, `\`): the element is as many tags after where the segment before it points.
+	 */
+	const copied = () => {
+		const segment = positions.segmentBefore(at);
+		const tag = /<[A-Za-z]/g;
+		const before = [...code.slice(segment.code, at).matchAll(tag)].length;
+		return [...source.matchAll(tag)].filter((m) => m.index >= segment.source)[
+			before
+		]?.index;
+	};
+	// For the first element of a slot's function, the segment is the slot's object before it,
+	// which only its own code follows.
+	return (
+		opensAt(source, positions.sourceOf(at, false), open) ??
+		opensAt(source, copied(), open)
+	);
+}
+
+/** What a template renders, rendered by Astro's runtime and marked. */
+export class Renderer {
+	readonly realm: Realm;
+	/** The elements the templates write. */
+	readonly sites: Site[] = [];
+	readonly holes: Hole[] = [];
+	readonly ids: RenderedId[] = [];
+	/** The source expressions the values of ids are named for, which may be parameters. */
+	readonly pieces: Node[] = [];
+	readonly instances: Instance[] = [];
+	readonly #bodies: Body[] = [];
+	readonly #scopes = new Map<Module, object>();
+	readonly #components = new WeakMap<object, string>();
+	/** What is known as it is, once bound to a name: components, markup, a page's props. */
+	readonly #known = new WeakSet<object>();
+	readonly #frames: Frame[] = [];
+	// Set by `start`, from the module runner the templates run in.
+	runtime!: Runtime;
+	#container!: () => Promise<Container>;
+	#valueComponent: unknown;
+
+	constructor(dependencies: Dependencies) {
+		this.realm = new Realm(
+			{
+				instrument: (module, scope) => this.#instrument(module, scope),
+				external: (namespace) => this.#external(namespace),
+				isKnown: (value) => this.#known.has(value as object),
+			},
+			dependencies,
+		);
+		Object.assign(this.realm.helpers, this.#helpers);
+	}
+
+	/**
+	 * Loads Astro's runtime and container through the module runner, as Vite runs them: the
+	 * templates the runner runs then import that runtime.
+	 */
+	async start(runner: ModuleRunner, astroConfig: AstroConfig) {
+		const [runtime, { experimental_AstroContainer }] =
+			await this.realm.natively(() =>
+				Promise.all([
+					runner.import("astro/compiler-runtime"),
+					runner.import("astro/container"),
+				]),
+			);
+		this.runtime = runtime;
+		this.#container = () => experimental_AstroContainer.create({ astroConfig });
+		this.#valueComponent = runtime.createComponent(((
+			_: unknown,
+			props: { value: unknown },
+		) => runtime.render(["", ""], props.value)) as never);
+	}
+
+	/** Renders a component: its HTML, marked. */
+	async render(component: unknown, page: boolean, route: Route | null) {
+		const container = await this.#container();
+		return context.run({ page, ancestry: [], route, container }, () =>
+			container.renderToString(component, {}),
+		);
+	}
+
+	/**
+	 * Renders a value as a child of a template: its HTML, or null if it is not known, which Astro
+	 * reads (`renderChild`), and so throws.
+	 */
+	async #renderValue(value: unknown): Promise<string | null> {
+		const { container } = context.getStore() as Context;
+		try {
+			return await container.renderToString(this.#valueComponent, {
+				props: { value },
+			});
+		} catch {
+			return null;
+		}
+	}
+
+	#html(text: string) {
+		return this.runtime.unescapeHTML(text as never);
+	}
+
+	/** The numbers of the keys spreads and slot names not known give. */
+	#unnamed = 0;
+	/** The props given Astro, and how the templates passed them read them. */
+	readonly #views = new WeakMap<object, object>();
+
+	/**
+	 * The props a component is passed as Astro is given them, the keys known for certain: Astro
+	 * lists them (`validateComponentProps`). Its template reads them through a view where a prop
+	 * not known, and after a spread not known any prop and the list of them, are not known.
+	 */
+	#passed(props: Record<string, unknown>): object {
+		const entries = Object.entries(props);
+		const after = entries.findLastIndex(([key]) => key.startsWith(SPREAD)) + 1;
+		if (after === 0 && !entries.some(([, value]) => value === NOT_KNOWN)) {
+			this.#known.add(props);
+			return props;
+		}
+		const known = Object.fromEntries(
+			entries.slice(after).filter(([, value]) => value !== NOT_KNOWN),
+		);
+		// With no spread not known, a prop not passed is `undefined`.
+		const isKnown = (key: PropertyKey) =>
+			Object.hasOwn(known, key) || (after === 0 && !Object.hasOwn(props, key));
+		const view = new Proxy(known, {
+			...UNKNOWN_HANDLER,
+			get: (target, key) =>
+				isKnown(key) ? Reflect.get(target, key) : unknown(),
+			has: (target, key) =>
+				isKnown(key) ? Reflect.has(target, key) : unknown(),
+			getOwnPropertyDescriptor: (target, key) =>
+				isKnown(key)
+					? Reflect.getOwnPropertyDescriptor(target, key)
+					: unknown(),
+		});
+		this.#views.set(known, view);
+		this.#known.add(view);
+		return known;
+	}
+
+	/** Runs `run`: its value, or `fallback` when it throws or reads what is not known. */
+	#attempt<T>(run: () => T, fallback: () => T): T {
+		try {
+			const [value, store] = tracked(run);
+			if (!store.unknown) return value;
+		} catch {}
+		return fallback();
+	}
+
+	/** A value read as text (an id's, a slot's name): its own, or `otherwise` if not known. */
+	#text(fn: () => unknown, otherwise: () => string) {
+		return this.#attempt(() => {
+			const value = fn();
+			String(value);
+			return value;
+		}, otherwise);
+	}
+
+	/**
+	 * The values each way the tests not known of a hole may go gives, or null where not known;
+	 * and those tests, by where they end.
+	 */
+	#worlds(k: number, fn: () => unknown) {
+		const worlds: ({ value: unknown } | null)[] = [];
+		const forked: number[] = [];
+		const visit = (assignment: Map<number, boolean>) => {
+			const frame: Frame = {
+				hole: k,
+				assignment,
+				used: new Set(),
+				fork: undefined,
+			};
+			this.#frames.push(frame);
+			const outcome = this.#attempt(
+				() => ({ value: fn() }),
+				() => null,
+			);
+			this.#frames.pop();
+			const t = frame.fork;
+			if (t === undefined) return void worlds.push(outcome);
+			if (!forked.includes(t)) forked.push(t);
+			const { first } = (this.holes[k] as Hole).tests.get(t) as {
+				first: boolean;
+			};
+			visit(new Map(assignment).set(t, first));
+			visit(new Map(assignment).set(t, !first));
+		};
+		visit(new Map());
+		return { worlds, forked };
+	}
+
+	/**
+	 * What may render where a hole is: each of its templates, the names the functions around it
+	 * declare not known, and the markup the names it reads are bound to.
+	 */
+	async #maybe(
+		{ module }: Hole,
+		scope: object,
+		templates: Template[],
+		names: Set<string>,
+	) {
+		const parts = await Promise.all([
+			...templates.map(async ({ node, shadowed }) => {
+				const inner = Object.create(scope);
+				Object.defineProperty(inner, "$$scope", { value: inner });
+				for (const name of shadowed)
+					Object.defineProperty(inner, name, { get: unknown, set: unknown });
+				// Each `{…}` of the template is wrapped: it is known.
+				const { value } = await this.realm.run(
+					inner,
+					`return ${module.edits.slice(node.start, node.end, true)}`,
+				);
+				return this.#renderValue(value);
+			}),
+			...[...names].map(async (name) => {
+				const result = await this.realm.run(scope, `return ${name}`);
+				return result.known && this.#known.has(result.value as object)
+					? this.#renderValue(result.value)
+					: null;
+			}),
+		]);
+		return mark("m") + parts.map((p) => p ?? "").join("") + mark("M");
+	}
+
+	readonly #helpers = {
+		hole: (k: number, fn: (() => unknown) | null, scope: object) => {
+			const hole = this.holes[k] as Hole;
+			const { worlds, forked } =
+				fn === null ? { worlds: [null], forked: [] } : this.#worlds(k, fn);
+			const rendered = worlds.map((w) => w && this.#renderValue(w.value));
+			return (async () => {
+				const html = await Promise.all(rendered);
+				// A value not known may be HTML, which may leave markup unfinished.
+				const maybe = html.includes(null)
+					? mark("x") +
+						(await this.#maybe(hole, scope, hole.nested, hole.names))
+					: "";
+				// A test not known is not rendered, but a call in it may render its markup.
+				const tested = forked.flatMap(
+					(t) => (hole.tests.get(t) as { templates: Template[] }).templates,
+				);
+				const before =
+					tested.length > 0
+						? await this.#maybe(hole, scope, tested, new Set())
+						: "";
+				const parts = html.map((h) => h ?? maybe);
+				const body =
+					parts.length === 1
+						? parts[0]
+						: mark("f") + parts.join(mark("w")) + mark("F");
+				return this.#html(mark("h", k) + before + body + mark("H"));
+			})();
+		},
+		test: (t: number, fn: () => unknown) => {
+			const frame = this.#frames.at(-1) as Frame;
+			return this.#attempt(fn, () => {
+				if (frame.used.has(t) || frame.fork !== undefined) unknown();
+				const forced = frame.assignment.get(t);
+				if (forced === undefined) {
+					frame.fork = t;
+					unknown();
+				}
+				frame.used.add(t);
+				return forced ? opaque({}) : null;
+			});
+		},
+		attr: (k: number, fn: () => unknown) =>
+			this.#attempt(fn, () => this.#html(mark("u", k))),
+		/** The `id` attribute Astro renders for a value: its text in the table, marked. */
+		id: (k: number, whole: number, fn: () => unknown) => {
+			const value = this.#text(fn, () => mark("p", whole));
+			return this.runtime.addAttribute(
+				(this.#idMark(value, k) ?? value) as never,
+				"id" as never,
+			);
+		},
+		piece: (p: number, fn: () => unknown) => this.#text(fn, () => mark("p", p)),
+		plus: (p: number, left: () => unknown, right: () => unknown) => {
+			const a = left();
+			const b = right();
+			// `+` joins strings; a value not known may be a number, which it would add.
+			const isString = (x: unknown) =>
+				typeof x === "string" && !BARE_PARAM.test(x);
+			if (!hasParam(a) && !hasParam(b)) return (a as number) + (b as number);
+			return isString(a) || isString(b) ? `${a}${b}` : mark("p", p);
+		},
+		prop: (fn: () => unknown) =>
+			this.#attempt(
+				() => {
+					const value = fn();
+					// A page renders only what its ids are: one made of values not known is not known.
+					if ((context.getStore() as Context).page && hasParam(value))
+						unknown();
+					return value;
+				},
+				() => NOT_KNOWN,
+			),
+		spread: (fn: () => unknown) =>
+			this.#attempt(
+				() => ({ ...(fn() as object) }),
+				() => ({ [mark("s", this.#unnamed++)]: true }),
+			),
+		slot: (fn: () => unknown) =>
+			this.#text(fn, () => mark("n", this.#unnamed++)),
+		body: async (k: number, ...values: unknown[]) => {
+			const ctx = context.getStore() as Context;
+			const { module, params, statements } = this.#bodies[k] as Body;
+			const scope = Object.create(this.#scopes.get(module) as object);
+			Object.defineProperty(scope, "$$scope", { value: scope });
+			for (const [i, name] of params.entries())
+				Object.defineProperty(scope, name, {
+					value: this.#views.get(values[i] as object) ?? values[i],
+				});
+			this.#patch(values[0] as Record<string, unknown>);
+			if (ctx.page && ctx.ancestry.length > 0)
+				for (const prop of Object.values(values[1] as object))
+					this.#knowAll(prop);
+			const inner = { ...ctx, ancestry: [...ctx.ancestry, module.file] };
+			return context.run(inner, async () => {
+				const last = statements.at(-1) as Node;
+				let mayReturn = false;
+				for (const statement of inOrder(statements.slice(0, -1))) {
+					const ran = await this.realm.declare(module, scope, statement);
+					// A `return` ends the function before its template, which Astro then does not render.
+					if (ran.returned) return this.runtime.render([""] as never);
+					mayReturn ||=
+						!ran.known && ownNodes(statement, "ReturnStatement").length > 0;
+				}
+				// It returns the template, each `{…}` of which is wrapped: it is known.
+				const { value } = await this.realm.run(
+					scope,
+					module.edits.slice(last.start, last.end),
+				);
+				// Rendered, or not.
+				return mayReturn
+					? this.runtime.render(
+							[mark("f"), mark("w") + mark("F")] as never,
+							value as never,
+						)
+					: value;
+			});
+		},
+	};
+
+	/**
+	 * The mark of an id Astro renders with a value, which the browser keeps: its text in the
+	 * table; null for one it renders without.
+	 */
+	#idMark(value: unknown, hole: number | null): string | null {
+		const rendered = this.runtime.addAttribute(value as never, "id" as never);
+		return String(rendered).endsWith('"')
+			? mark("v", this.ids.push({ value: String(value), hole }) - 1)
+			: null;
+	}
+
+	/**
+	 * The objects in the props a page passes are known as they are, but those known only as
+	 * themselves (an object that may change, bound to a name; `Astro`), whose properties are not.
+	 */
+	#knowAll(value: unknown) {
+		if (typeof value !== "object" || value === null || this.#known.has(value))
+			return;
+		let items: unknown[];
+		try {
+			// What it reads, not known, marks no evaluation but this one.
+			[items] = tracked(() => Object.values(value));
+		} catch {
+			return;
+		}
+		this.#known.add(value);
+		for (const item of items) this.#knowAll(item);
+	}
+
+	/**
+	 * `Astro` as the build knows it: `site`, `generator`, the props and slots of a component a
+	 * page renders, and the route of the page; anything else is not known.
+	 */
+	#patch(result: Record<string, unknown>) {
+		// A result is one request's: each `{…}`, where a component's tag is, renders in its own.
+		const create = result.createAstro as (...args: unknown[]) => object;
+		result.createAstro = (...args: unknown[]) => {
+			const astro = create.apply(result, args);
+			const ctx = context.getStore() as Context;
+			const known: Record<PropertyKey, unknown> = {
+				...(ctx.page ? ctx.route : {}),
+				...(ctx.ancestry.length === 1 ? { props: opaque({}) } : {}),
+				...(ctx.page ? {} : { slots: opaque({}) }),
+			};
+			const own = (key: PropertyKey) =>
+				["props", "slots", "site", "generator", "self"].includes(key as string);
+			return new Proxy(astro, {
+				get: (target, key) =>
+					key in known
+						? known[key]
+						: own(key)
+							? Reflect.get(target, key)
+							: unknown(),
+				has: (target, key) =>
+					key in known || (own(key) ? Reflect.has(target, key) : unknown()),
+			});
+		};
+	}
+
+	/** Astro's runtime as compiled templates import it, what renders components, slots and HTML wrapped. */
+	#external(namespace: Record<string, unknown>) {
+		const real = this.runtime;
+		if (namespace !== (real as object)) return null;
+		const maybe = (...content: unknown[]) => [mark("m"), ...content, mark("M")];
+		/** HTML not known, which may leave markup unfinished, around what may render in it. */
+		const unknownHTML = (...content: unknown[]) => [
+			mark("x"),
+			...maybe(...content),
+		];
+		return {
+			...namespace,
+			render: (...args: never[]) => {
+				const template = real.render(...args) as object;
+				this.#known.add(template);
+				return template;
+			},
+			createComponent: (...args: never[]) => {
+				const component = real.createComponent(...args) as object;
+				// Its text is the runtime's code, as a function's is the compiler's: not known.
+				Object.defineProperty(component, "toString", { value: unknown });
+				this.#components.set(component, args[1] as unknown as string);
+				this.#known.add(component);
+				return component;
+			},
+			unescapeHTML: (...args: never[]) => [
+				mark("r"),
+				real.unescapeHTML(...args),
+				mark("R"),
+			],
+			renderSlot: (...args: never[]) => {
+				const ctx = context.getStore() as Context;
+				if (ctx.page) return real.renderSlot(...args);
+				// A slot in the types: what is passed to it is not known, and its fallback may render.
+				return unknownHTML(args[2]);
+			},
+			renderComponent: (...args: never[]) => {
+				const [result, name, component, props, given = {}] = args as unknown[];
+				const ctx = context.getStore() as Context;
+				const names = Object.keys(given as object);
+				const unnamed = names.findLastIndex((n) => n.startsWith(UNNAMED));
+				// A slot named by what is not known may replace a pass before it, or be replaced.
+				const slots = Object.fromEntries(
+					names.map((n, i) => {
+						const slot = (given as Record<string, (r: unknown) => unknown>)[
+							n
+						] as (r: unknown) => unknown;
+						return [
+							n,
+							i > unnamed || i === names.length - 1
+								? slot
+								: (r: unknown) => maybe(slot(r)),
+						];
+					}),
+				);
+				if (typeof component === "string" || component === real.Fragment) {
+					// The browser keeps the first `id` Astro renders: its value is in the table. An
+					// attribute not known, whose value Astro escapes, is left out, as the parser reads
+					// one set at run time (`start`); a Fragment renders none.
+					const attributes = Object.fromEntries(
+						Object.entries(props as object)
+							.filter(([, value]) => value !== NOT_KNOWN)
+							.map(([key, value]) => [
+								key,
+								key.toLowerCase() === "id"
+									? (this.#idMark(value, null) ?? value)
+									: value,
+							]),
+					);
+					return real.renderComponent(
+						...([result, name, component, attributes, slots] as never[]),
+					);
+				}
+				// A component in the types: its own HTML, which is not read, is not known.
+				if (!ctx.page)
+					return unknownHTML(
+						...Object.values(slots).map((slot) => slot(result)),
+						...Object.values(props as object).map(async (value) =>
+							this.#html((await this.#renderValue(value)) ?? ""),
+						),
+					);
+				if (unnamed !== -1) unknown();
+				const file = this.#components.get(component as object);
+				if (file !== undefined && ctx.ancestry.includes(file)) return "";
+				const n =
+					this.instances.push({
+						file: file as string,
+						name: name as string,
+						hole: (this.#frames.at(-1) as Frame).hole,
+					}) - 1;
+				return [
+					mark("c", n),
+					real.renderComponent(
+						...([
+							result,
+							name,
+							component,
+							this.#passed(props as Record<string, unknown>),
+							slots,
+						] as never[]),
+					),
+					mark("C"),
+				];
+			},
+		};
+	}
+
+	/** Puts the marks and the helpers into the code of an `.astro` module. */
+	#instrument(module: Module, scope: object) {
+		Object.defineProperty(scope, "$$scope", { value: scope });
+		this.#scopes.set(module, scope);
+		if (module.template === null) return;
+		const { edits } = module;
+		// The names the runtime is imported as: those of the import of `createComponent`.
+		const runtime = new Set(
+			(module.program.body as Node[]).flatMap((s) => {
+				const [d] = (s.declarations ?? []) as Node[];
+				const call = runnerImport(module, d);
+				const options = (call?.arguments as Node[] | undefined)?.[1];
+				const names = (options?.properties as Node[] | undefined)?.find(
+					(p) => (p.key as Node).value === "importedNames",
+				)?.value as Node | undefined;
+				const imported = (names?.elements as Node[] | undefined)?.some(
+					(e) => e.value === "createComponent",
+				);
+				return imported ? patternNames(d?.id as Node) : [];
+			}),
+		);
+		/** The runtime function a callee names (`X.render`, `(0, X.render)`). */
+		const runtimeName = (callee: unknown) => {
+			let node = strip(callee as Node | undefined);
+			if (node?.type === "SequenceExpression")
+				node = (node.expressions as Node[]).at(-1) as Node;
+			return node?.type === "MemberExpression" &&
+				runtime.has((node.object as Node).name as string)
+				? ((node.property as Node).name as string)
+				: undefined;
+		};
+		// The templates that run, with those Astro's compile wrote, in the order they start: the
+		// map Vite passes on may place no element of them, as when `vite:define` prints the
+		// module again.
+		// It may write TypeScript: read it into the AST the code that runs is read into.
+		const { parseSync } = this.realm.dependencies;
+		const compiled = parseSync(module.id, compiledOf(module).code, {
+			lang: "ts",
+			astType: "js",
+		}).program as unknown as Node;
+		// Its first statement imports the runtime.
+		const runtimeImport = (compiled.body as Node[])[0] as Node;
+		const render = (
+			(runtimeImport.specifiers as Node[]).find(
+				(x) => (x.imported as Node).name === "render",
+			) as Node
+		).local as Node;
+		const written = nodesOf(compiled, "TaggedTemplateExpression").filter(
+			(t) => (t.tag as Node).name === render.name,
+		);
+		const run = nodesOf(module.program, "TaggedTemplateExpression").filter(
+			(t) => runtimeName(t.tag) === "render",
+		);
+		const raws = (templates: Node[]) =>
+			JSON.stringify(
+				templates.map((t) =>
+					((t.quasi as Node).quasis as Node[]).map(
+						(q) => (q.value as { raw: string }).raw,
+					),
+				),
+			);
+		if (raws(run) !== raws(written))
+			throw new Error(
+				`[starbind] ${module.file}: a Vite plugin after Astro's compile changed the markup its templates write.`,
+			);
+		const twins = new Map<Node, Node>();
+		for (const [i, t] of run.entries())
+			for (const key of ["quasis", "expressions"])
+				for (const [j, node] of ((t.quasi as Node)[key] as Node[]).entries())
+					twins.set(
+						node,
+						(((written[i] as Node).quasi as Node)[key] as Node[])[j] as Node,
+					);
+		/** Where a quasi or `{…}` of a template that runs is in the code Astro's compile wrote. */
+		const twin = (node: Node) => twins.get(node) as Node;
+		const site = (at: number) => this.sites.push({ module, at }) - 1;
+		const piece = (source: Node) => this.pieces.push(source) - 1;
+
+		/**
+		 * Wraps the values of an id's expression, each of which may be a parameter: the source
+		 * writes the same expression.
+		 */
+		const pieces = (code: Node, source: Node): void => {
+			const node = strip(code) as Node;
+			const src = strip(source) as Node;
+			if (node.type === "TemplateLiteral")
+				for (const [i, e] of (node.expressions as Node[]).entries())
+					pieces(e, (src.expressions as Node[])[i] as Node);
+			else if (node.type === "BinaryExpression" && node.operator === "+") {
+				const left = node.left as Node;
+				const right = node.right as Node;
+				const p = piece(src);
+				edits.wrap(node.start, node.end, `$sb.plus(${p},()=>(`, "))");
+				edits.replace(left.end, right.start, "),()=>(");
+				pieces(left, src.left as Node);
+				pieces(right, src.right as Node);
+			} else
+				edits.wrap(node.start, node.end, `$sb.piece(${piece(src)},()=>(`, "))");
+		};
+
+		/** Whether code writes markup: a `render` template in it. */
+		const writesMarkup = (node: Node) =>
+			run.some((t) => t.start >= node.start && t.end <= node.end);
+		/**
+		 * Passes on a value a tag gives (a prop, a spread, a slot's name), marked if not known; one
+		 * that writes markup it may render is not known as the hole it is in.
+		 */
+		const known = (value: Node, helper: string) => {
+			if (!writesMarkup(value))
+				edits.wrap(value.start, value.end, `$sb.${helper}(()=>(`, "))");
+		};
+
+		/**
+		 * The props of a component's tag: props and spreads not known marked, ids made of their
+		 * values.
+		 */
+		const componentProps = (call: Node, props: Node) => {
+			const element = sourceNode(module, twin(call).start, "JSXOpeningElement");
+			const sources = ((element?.attributes ?? []) as Node[]).filter(
+				(a) =>
+					a.type === "JSXAttribute" &&
+					((a.name as Node).name as string).toLowerCase() === "id",
+			);
+			let i = 0;
+			for (const p of props.properties as Node[]) {
+				const value = (p.argument ?? p.value) as Node;
+				known(value, p.type === "SpreadElement" ? "spread" : "prop");
+				// The compiler writes each key a tag gives as a string.
+				const key = p.key as Node | undefined;
+				if (
+					key === undefined ||
+					p.computed ||
+					String(key.value).toLowerCase() !== "id"
+				)
+					continue;
+				const source = (sources[i++]?.value as Node | null | undefined)
+					?.expression as Node | undefined;
+				// A value written in HTML, a string or none, is known.
+				if (source !== undefined) pieces(value, source);
+			}
+		};
+
+		const visit = (
+			node: unknown,
+			inHole: Hole | null,
+			shadowed: string[],
+		): undefined => {
+			if (Array.isArray(node)) {
+				for (const item of node) visit(item, inHole, shadowed);
+				return;
+			}
+			if (!isNode(node)) return;
+			if (run.includes(node)) {
+				inHole?.nested.push({ node, shadowed });
+				const quasi = node.quasi as Node;
+				for (const q of quasi.quasis as Node[])
+					for (const m of edits.code
+						.slice(q.start, q.end)
+						.matchAll(/<[A-Za-z]/g)) {
+						const at = q.start + m.index;
+						edits.replace(at, at, mark("e", site(twin(q).start + m.index)));
+					}
+				for (const e of quasi.expressions as Node[]) visitHole(e, shadowed);
+				return;
+			}
+			if (node.type === "Identifier" && !shadowed.includes(node.name as string))
+				inHole?.names.add(node.name as string);
+			if (node.type === "MemberExpression" && !node.computed)
+				return visit(node.object, inHole, shadowed);
+			if (node.type === "Property" && !node.computed)
+				return visit(node.value, inHole, shadowed);
+			// A slot named by an expression: `{ [name]: ($$result) => … }`.
+			const slot = node.value as Node | undefined;
+			if (
+				node.type === "Property" &&
+				FUNCTIONS.has(slot?.type as string) &&
+				(((slot as Node).params as Node[])[0]?.name as string) === "$$result"
+			)
+				known(node.key as Node, "slot");
+			if (node.type === "CallExpression") {
+				const name = runtimeName(node.callee);
+				const [fn, , , props] = node.arguments as Node[];
+				if (
+					name === "createComponent" &&
+					fn?.type === "ArrowFunctionExpression"
+				) {
+					const body = fn.body as Node;
+					const params = (fn.params as Node[]).flatMap(patternNames);
+					const statements = body.body as Node[];
+					const k = this.#bodies.push({ module, params, statements }) - 1;
+					// A `return` before the template's, unless a `catch` may go on past it, returns
+					// for certain once reached by what is known.
+					for (const r of ownNodes(
+						statements.slice(0, -1),
+						"ReturnStatement",
+						false,
+					))
+						edits.wrap(r.start, r.end, "{$sb.returns();", "}");
+					edits.replace(
+						body.start,
+						body.end,
+						`{return $sb.body(${k},${params.join()})}`,
+					);
+					return visit(body.body, null, []);
+				}
+				if (name === "renderComponent" && props?.type === "ObjectExpression")
+					componentProps(node, props);
+			}
+			if (
+				inHole &&
+				(node.type === "ConditionalExpression" ||
+					node.type === "LogicalExpression")
+			) {
+				const test = (node.test ?? node.left) as Node;
+				edits.wrap(test.start, test.end, `$sb.test(${test.end},()=>(`, "))");
+				const from = inHole.nested.length;
+				visit(test, inHole, shadowed);
+				inHole.tests.set(test.end, {
+					templates: inHole.nested.slice(from),
+					// `a && X` renders `a` when `a` is falsy; `a || X`, `a ?? X` and `a ? X : Y`
+					// render what they write first when it is truthy.
+					first: node.operator !== "&&",
+				});
+				for (const value of Object.values(node))
+					if (value !== test) visit(value, inHole, shadowed);
+				return;
+			}
+			// A class expression's name is declared inside it.
+			const inner = FUNCTIONS.has(node.type)
+				? [...shadowed, ...namesDeclaredBy(node)]
+				: node.type === "ClassExpression" && node.id
+					? [...shadowed, (node.id as Node).name as string]
+					: shadowed;
+			for (const value of Object.values(node)) visit(value, inHole, inner);
+		};
+
+		const visitHole = (e: Node, shadowed: string[]) => {
+			const name = runtimeName((e as { callee?: unknown }).callee);
+			const [value, attribute] = (e.arguments ?? []) as Node[];
+			const hole = (attributeName: string | null, expression?: Node | null) =>
+				this.holes.push({
+					module,
+					at: twin(e).start,
+					nested: [],
+					tests: new Map(),
+					names: new Set(),
+					attribute: attributeName,
+					expression: expression ?? null,
+				}) - 1;
+			const named =
+				name === "addAttribute" && typeof attribute?.value === "string"
+					? attribute.value
+					: undefined;
+			if (named?.toLowerCase() === "id") {
+				const v = value as Node;
+				// The source writes the id's expression in `{…}`.
+				const source = sourceNode(module, twin(e).start, "JSXAttribute");
+				const expression = ((source as Node).value as Node).expression as Node;
+				const k = hole("id", expression);
+				const whole = piece(expression);
+				edits.replace(e.start, v.start, `$sb.id(${k},${whole},()=>(`);
+				edits.replace(v.end, e.end, "))");
+				pieces(v, expression);
+				return visit(v, null, shadowed);
+			}
+			if (named !== undefined || name === "spreadAttributes") {
+				const k = hole(named ?? null);
+				edits.wrap(e.start, e.end, `$sb.attr(${k},()=>(`, "))");
+				return visit(e, null, shadowed);
+			}
+			const k = hole("");
+			// A value a hole awaits is the request's: the hole is not known.
+			if (ownNodes(e, "AwaitExpression").length > 0)
+				edits.replace(e.start, e.end, `$sb.hole(${k},null,$$scope)`);
+			else edits.wrap(e.start, e.end, `$sb.hole(${k},()=>(`, "),$$scope)");
+			visit(e, this.holes[k] as Hole, shadowed);
+		};
+
+		visit(module.program.body, null, []);
+	}
+}
+
+/** What a template rendered: its HTML, marked, by the renderer that marked it. */
+export interface Rendered {
+	html: string;
+	renderer: Renderer;
+	module: Module;
+	/** The files it reads, as the module runner ran it: its own, and its imports'. */
+	files: Set<string>;
+}
+
+/** A template Astro cannot build, which it reports: its file, and the module that failed. */
+interface Reported {
+	html: null;
+	files: Set<string>;
+}
+
+/** The templates of a Vite server's SSR environment, run by one module runner. */
+interface Templates {
+	/** A template's component, rendered on its own or as a page. */
+	render(
+		file: string,
+		page: boolean,
+		route: Route | null,
+	): Promise<Rendered | Reported>;
+	/** The files of the templates' modules run, as Vite names them. */
+	files(): string[];
+	close(): Promise<void>;
+}
+
+/** What Astro's compile wrote for each `.astro` module the templates run, by the module's id. */
+export type Compiled = Map<string, Compile>;
+
+/**
+ * Keeps the code and map of each `.astro` module as Astro's compile wrote it in `ssr`, the
+ * environment the templates run in: Vite passes on only the map of all its plugins, in which
+ * one that prints the module again (`vite:define`) may place no element of a template.
+ */
+export function compiledTemplates(
+	compiled: Compiled,
+	ssr: () => object | undefined,
+): Plugin {
+	return {
+		name: "vite-plugin-starbind-compiled",
+		transform: {
+			filter: { id: /\.astro$/ },
+			handler(code, id) {
+				if (this.environment !== ssr()) return;
+				compiled.set(id, {
+					code,
+					map: this.getCombinedSourcemap() as unknown as Compile["map"],
+				});
+			},
+		},
+	};
+}
+
+/** A module as the app's Astro resolves it: its Vite, its compiler. */
+export function fromAstro(specifier: string) {
+	const astro = createRequire(import.meta.resolve("astro"));
+	return import(pathToFileURL(astro.resolve(specifier)).href);
+}
+
+/**
+ * Runs the templates of a server's SSR environment with the Vite and compiler of the app's
+ * Astro, in a container made with its config; `compiled` holds what Astro's compile wrote for
+ * them (`compiledTemplates`).
+ */
+export async function openTemplates(
+	server: ViteDevServer,
+	astroConfig: AstroConfig,
+	compiled: Compiled,
+): Promise<Templates> {
+	const vite: typeof import("vite") = await fromAstro("vite");
+	const compiler = await fromAstro("@astrojs/compiler-rs");
+	const ssr = server.environments.ssr;
+	const renderer = new Renderer({
+		parseSync: vite.parseSync,
+		parseAstro: (source) => compiler.parse(source),
+		moduleRunner: await fromAstro("vite/module-runner"),
+		compiled: (id) => compiled.get(id) as Compile,
+	});
+	const runner: ModuleRunner = vite.createServerModuleRunner(ssr, {
+		hmr: false,
+		evaluator: renderer.realm.evaluator(() => runner) as never,
+	});
+	await renderer.start(runner, astroConfig);
+	const { modules } = renderer.realm;
+	// The files of the modules the realm ran, the template's own: not Astro's runtime.
+	const filesOf = (id: string, files = new Set<string>()) => {
+		const module = modules.get(id);
+		if (module === undefined || files.has(module.file)) return files;
+		files.add(module.file);
+		const node = runner.evaluatedModules.getModuleById(id) as {
+			imports: Set<string>;
+		};
+		for (const imported of node.imports) filesOf(imported, files);
+		return files;
+	};
+	return {
+		async render(file, page, route) {
+			// What the server could not transform, which Vite's runner marks, is Astro's to report;
+			// any other error is ours.
+			const imported = await runner.import(file).then(
+				(exports) => ({ exports }),
+				(err: { runnerError?: Error; id?: unknown }) => {
+					if (err.runnerError === undefined) throw err;
+					return { failed: err.id };
+				},
+			);
+			if (!("exports" in imported)) {
+				const { failed } = imported;
+				return {
+					html: null,
+					files: new Set(typeof failed === "string" ? [file, failed] : [file]),
+				};
+			}
+			const { exports } = imported;
+			const [node] = runner.evaluatedModules.getModulesByFile(file) as Set<{
+				id: string;
+			}>;
+			const { id } = node as { id: string };
+			// What a `{…}` renders that fails is not known (`#renderValue`).
+			const html = await renderer.render(exports.default, page, route);
+			const module = renderer.realm.modules.get(id) as Module;
+			return { html, renderer, module, files: filesOf(id) };
+		},
+		files: () => [...modules.values()].map((m) => m.file),
+		close: () => runner.close(),
+	};
+}
