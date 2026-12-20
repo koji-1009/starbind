@@ -3,13 +3,8 @@
 
 import type { Namespace } from "./dom-types.ts";
 
-/**
- * HTML elements whose start tag the browser's parser may make no element of, by the elements
- * open around it (the HTML standard's "in body" and "in select" insertion modes), which include
- * those of the page a component is placed in: an id on one renders twice for certain nowhere.
- */
-const DROPPABLE: ReadonlySet<string> = new Set([
-	// Ignored outside a table.
+/** The parts of a table, which the parser ignores outside one. */
+const TABLE_PARTS = [
 	"caption",
 	"col",
 	"colgroup",
@@ -19,6 +14,16 @@ const DROPPABLE: ReadonlySet<string> = new Set([
 	"tr",
 	"td",
 	"th",
+];
+
+/**
+ * HTML elements whose start tag the browser's parser may make no element of, by the elements
+ * open around it (the HTML standard's "in body" insertion mode), which include those of the page
+ * a component is placed in: an id on one renders twice for certain only where the elements the
+ * template opens around it keep it (`keeps`).
+ */
+const DROPPABLE: ReadonlySet<string> = new Set([
+	...TABLE_PARTS,
 	// Ignored in the body.
 	"head",
 	"frame",
@@ -27,11 +32,41 @@ const DROPPABLE: ReadonlySet<string> = new Set([
 	// A second one makes no element: it gives the first the attributes it lacks.
 	"html",
 	"body",
-	// Ignored while a form is open.
+	// Ignored while a form is open: one the page opens may be, around anything the template opens.
 	"form",
 	// Closes the select it is in, and makes no element.
 	"select",
 ]);
+
+/**
+ * Elements that end the scope the parser looks for a `<select>` in, as Chromium does (the HTML
+ * standard's "has an element in scope"), but those in a table and those whose content is not in
+ * the document (`<html>`, `<template>`): a `<select>` the page opens is not found past one.
+ */
+const SCOPE_ENDS: Readonly<Record<Namespace, ReadonlySet<string>>> = {
+	html: new Set(["applet", "marquee", "object", "table"]),
+	mathml: new Set(["mi", "mo", "mn", "ms", "mtext", "annotation-xml"]),
+	svg: new Set(["foreignObject", "desc", "title"]),
+};
+
+/**
+ * Whether the elements the template opens around a droppable element keep it wherever the
+ * component is placed: a part of a table, a `<table>` (which the parser always makes); a
+ * `<select>`, an element nearer than any `<select>` that ends the scope it is looked for in.
+ */
+function keeps(around: OpenElements, tag: string): boolean {
+	if (tag === "select") {
+		const nearest = around.findLast(
+			(e) =>
+				SCOPE_ENDS[e.ns].has(e.tag) || (e.ns === "html" && e.tag === "select"),
+		);
+		return nearest !== undefined && nearest.tag !== "select";
+	}
+	return (
+		TABLE_PARTS.includes(tag) &&
+		around.some((e) => e.ns === "html" && e.tag === "table")
+	);
+}
 
 /** The browser's input stream reads CR and CRLF as LF, and NUL in an attribute as U+FFFD. */
 export function asRead(text: string): string {
@@ -54,11 +89,15 @@ interface OpenElement {
 /** The open elements, outermost first. Below them is the HTML element the template is in. */
 export type OpenElements = readonly OpenElement[];
 
-/** What a start tag makes: the element's tag name and namespace, and the open elements after it. */
+/**
+ * What a start tag makes: the element's tag name and namespace, the open elements after it, and
+ * whether the parser may make no element of it, as the page it is placed in decides.
+ */
 export interface Placed {
 	tag: string;
 	ns: Namespace;
 	open: OpenElements;
+	droppable: boolean;
 }
 
 /** SVG tag names the parser gives their case, by their lower case. */
@@ -100,11 +139,6 @@ const TEXT_CONTENT = new Set([
 /** Whether the element's content is text. */
 export function holdsText(element: Placed): boolean {
 	return element.ns === "html" && TEXT_CONTENT.has(element.tag);
-}
-
-/** Whether the browser's parser may make no element of the tag, by where it is (`DROPPABLE`). */
-export function isDroppable(element: Placed): boolean {
-	return element.ns === "html" && DROPPABLE.has(element.tag);
 }
 
 /** Whether the element is a `<template>`, whose content is not in the document. */
@@ -164,7 +198,12 @@ export function start(
 		) {
 			const name = ns === "svg" ? (SVG_TAG_NAMES.get(tag) ?? tag) : tag;
 			const element = { tag: name, ns, takes: takes(name, ns, attrs) };
-			return { tag: name, ns, open: selfClosing ? open : [...open, element] };
+			return {
+				tag: name,
+				ns,
+				open: selfClosing ? open : [...open, element],
+				droppable: false,
+			};
 		}
 		// An HTML tag closes SVG and MathML elements up to one whose content is HTML.
 		const kept = open.findLastIndex(
@@ -176,7 +215,12 @@ export function start(
 		tag === "svg" ? "svg" : tag === "math" ? "mathml" : "html";
 	const closed = ns === "html" ? VOID_ELEMENTS.has(tag) : selfClosing;
 	const element = { tag, ns, takes: null };
-	return { tag, ns, open: closed ? rest : [...rest, element] };
+	return {
+		tag,
+		ns,
+		open: closed ? rest : [...rest, element],
+		droppable: DROPPABLE.has(tag) && !keeps(rest, tag),
+	};
 }
 
 /**

@@ -7,7 +7,6 @@ import {
 	end,
 	endTagStart,
 	holdsText,
-	isDroppable,
 	isTemplate,
 	markupAt,
 	nextTag,
@@ -190,6 +189,7 @@ interface Occurrence {
 	lines: number;
 	/** The components it renders in, outermost first. */
 	instances: number[];
+	/** Whether the browser may make no element of it in any of the ways it is read (`Placed`). */
 	droppable: boolean;
 }
 
@@ -383,7 +383,7 @@ function read(rendered: Rendered) {
 			at,
 			lines,
 			instances: ctx.instances,
-			droppable: isDroppable(placed),
+			droppable: false,
 		};
 	};
 
@@ -500,6 +500,7 @@ function read(rendered: Rendered) {
 			}
 			read.add(o);
 			o.partial ||= lost;
+			o.droppable ||= placed.droppable;
 			if (!o.domTypes.includes(domType)) o.domTypes.push(domType);
 		}
 	};

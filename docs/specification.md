@@ -7,7 +7,6 @@ Terms used throughout:
 - A **build-time constant** is an expression whose value the source and the build alone decide. starbind evaluates it as JavaScript would ([Build-time constants](#build-time-constants)).
 - A value that is not a build-time constant is **not known**: starbind leaves it to run time.
 - **Unknown HTML** is HTML the build does not decide, such as what `{content}` renders ([Unknown HTML](#unknown-html)).
-
 ## Which elements are bound
 
 An `id` is bound when it is on an element this template renders, written in HTML (`id="x"`, `id=x`) or as an expression ([Ids from expressions](#ids-from-expressions)).
@@ -142,7 +141,9 @@ Each tag is typed by your project's `lib.dom`, in the namespace the browser pars
 
 HTML requires an id to be unique. An id that is a build-time constant and renders twice for certain is a diagnostic, at the second. Each time its owner renders, these render for certain:
 
-- An element that always renders (not nullable, see [Required and nullable references](#required-and-nullable-references)) and that the browser keeps wherever the component is placed. Not so `<html>`, `<head>`, `<body>`, `<form>`, `<select>`, `<frame>`, `<frameset>`, and the parts of a table (`<caption>`, `<col>`, `<colgroup>`, `<tbody>`, `<thead>`, `<tfoot>`, `<tr>`, `<td>`, `<th>`): the browser may drop them, or merge them into another, depending on what is open around them.
+- An element that always renders (not nullable, see [Required and nullable references](#required-and-nullable-references)) and that the browser keeps wherever the component is placed. Not so `<html>`, `<head>`, `<body>`, `<form>`, `<select>`, `<frame>`, `<frameset>`, and the parts of a table (`<caption>`, `<col>`, `<colgroup>`, `<tbody>`, `<thead>`, `<tfoot>`, `<tr>`, `<td>`, `<th>`): the browser may drop them, or merge them into another, depending on what is open around them, the page's elements included. The elements the template opens around one keep it, wherever the component is placed:
+  - a part of a table, in a `<table>`;
+  - a `<select>`, in an `<applet>`, `<marquee>`, `<object>` or `<table>`, SVG's `<foreignObject>`, `<desc>` or `<title>`, or MathML's `<mi>`, `<mo>`, `<mn>`, `<ms>`, `<mtext>` or `<annotation-xml>`, nearer than any `<select>` it opens: a `<select>` the page opens is not reached.
 - Content whose condition is a build-time constant, on the side it renders, as if written alone.
 - Of a ternary whose test is not a build-time constant, the ids each of its branches renders for certain, counted once however many of its elements have them.
 
@@ -152,14 +153,16 @@ Diagnostics:
 - `<p id="x" /><b id={"x"} />`
 - `<p id="x" />{a ? <b id="x" /> : <i id="x" />}`
 - `{SHOW && <b id="x" />}` beside `<p id="x" />`, with `const SHOW = true;`
+- `<table><tr id="x" /><tr id="x" /></table>`
 
-Not diagnostics, since whether the id renders twice is decided at run time:
+Not diagnostics, since whether the id renders twice is decided at run time or by where the component is placed:
 
 - `{a ? <p id="x" /> : <b id="x" />}`
 - `{a ? <i id="x" /> : <><i id="x" /><s id="x" /></>}` (twice only when `a` is false)
 - `<p id="x" />{a && <b id="x" />}`
 - `{items.map(() => <li id="x" />)}`
 - `{content}<p id="x" /><b id="x" />` (`content` may leave a comment open)
+- `<tr id="x" /><tr id="x" />` (outside a table, the browser drops them), `<form id="x" /><form id="x" />` (in the page's `<form>`, it drops the first)
 - Ids set at run time, or made of props, in the template's own check.
 - Elements that scripts or other components add.
 

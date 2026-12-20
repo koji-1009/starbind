@@ -1832,6 +1832,29 @@ const { items } = Astro.props;
 			]);
 		});
 
+		test("parts of a table in a `<table>` the template opens, and `<select>`s in an element it opens that a `<select>` the page opens does not reach, render wherever the component is placed: an id on two is a diagnostic", async () => {
+			const parsed =
+				await parse(`<table><tr id="row"></tr><tr id="row"></tr></table>
+<table><caption id="caption"></caption><tbody><tr><td id="cell"></td><th id="cell"></th></tr></tbody></table><p id="caption"></p>
+<object><select id="in-object"></select><select id="in-object"></select></object>
+<table><tr><td><select id="in-table"></select><select id="in-table"></select></td></tr></table>
+<svg><foreignObject><select id="in-svg"></select><select id="in-svg"></select></foreignObject></svg>
+<math><mi><select id="in-math"></select><select id="in-math"></select></mi></math>`);
+			const twice = (id: string, tag: string, first: string, line: number) => ({
+				message: `\`id="${id}"\` on <${tag}> repeats the id of <${first}> on line ${line}: both always render, and an id must be unique.`,
+				line,
+			});
+			expect(parsed.diagnostics).toEqual([
+				twice("row", "tr", "tr", 1),
+				twice("cell", "th", "td", 2),
+				twice("caption", "p", "caption", 2),
+				twice("in-object", "select", "select", 3),
+				twice("in-table", "select", "select", 4),
+				twice("in-svg", "select", "select", 5),
+				twice("in-math", "select", "select", 6),
+			]);
+		});
+
 		test("an id rendered twice only by one branch of a ternary, or by elements the browser may drop or merge as the component's place decides, is not a diagnostic", async () => {
 			const parsed =
 				await parse(`{a ? <i id="branch"></i> : <><i id="branch"></i><s id="branch"></s></>}
@@ -1841,7 +1864,10 @@ const { items } = Astro.props;
 <td id="cell"></td><th id="cell"></th>
 <caption id="caption"></caption><p id="caption"></p>
 <body id="body"></body><body id="body"></body>
-<div><frameset id="frameset"></frameset></div><p id="frameset"></p>`);
+<div><frameset id="frameset"></frameset></div><p id="frameset"></p>
+<table><form id="table-form"></form><form id="table-form"></form></table>
+<td><select id="cell-select"></select><select id="cell-select"></select></td>
+{a ? <Fragment set:html={"<table>"} /> : null}<tr id="maybe-table"></tr><tr id="maybe-table"></tr>`);
 			expect(parsed.diagnostics).toEqual([]);
 		});
 
