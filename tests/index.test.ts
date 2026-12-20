@@ -75,7 +75,9 @@ afterEach(async () => {
 	for (const key of Object.keys(process.env))
 		if (!(key in processEnv)) delete process.env[key];
 	Object.assign(process.env, processEnv);
-	await rm(root, { recursive: true, force: true });
+	// After a dev server stops, Vite's dependency optimizer may still write in the project, and a
+	// check of a change made before it, the types file.
+	await rm(root, { recursive: true, force: true, maxRetries: 10 });
 });
 
 /** Writes files, by their paths from the root. */

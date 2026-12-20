@@ -187,7 +187,8 @@ export async function project(
 		},
 		close: async () => {
 			await astro.stop();
-			await rm(root, { recursive: true, force: true });
+			// Vite's dependency optimizer may still write in the project after its server stops.
+			await rm(root, { recursive: true, force: true, maxRetries: 10 });
 		},
 	};
 }
