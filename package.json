@@ -1,6 +1,6 @@
 {
 	"name": "starbind",
-	"version": "0.3.0",
+	"version": "0.3.1",
 	"description": "Typed references to the elements of an Astro component, generated from its template",
 	"keywords": [
 		"astro",
