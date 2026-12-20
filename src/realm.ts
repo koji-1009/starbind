@@ -135,6 +135,39 @@ function lineStarts(text: string, breaks: RegExp): number[] {
 	return [0, ...[...text.matchAll(breaks)].map((m) => m.index + m[0].length)];
 }
 
+/**
+ * What ends a line of a source in a source map, which ECMA-426 leaves to the tool that writes
+ * it: CR LF, CR or LF, as compiler-rs ends one; those and U+2028 and U+2029, ECMAScript's line
+ * terminators, as oxc does; LF alone, as Vite does in a module of JavaScript it does not compile.
+ */
+const LINE_ENDS = [/\r\n?|\n/g, /\r\n?|\n|\u2028|\u2029/g, /\n/g];
+
+/**
+ * Of the positions of a module's code by each way of ending a line of its source, those by which
+ * the most identifiers of the code map to their own name in the source: by the way the tool that
+ * wrote the map ends one.
+ */
+function byNames(candidates: Positions[], program: Node): Positions {
+	if (candidates.length === 1) return candidates[0] as Positions;
+	const names: Node[] = [];
+	const visit = (node: unknown): void => {
+		if (Array.isArray(node)) for (const item of node) visit(item);
+		else if (isNode(node)) {
+			if (node.type === "Identifier") names.push(node);
+			for (const value of Object.values(node)) visit(value);
+		}
+	};
+	visit(program);
+	const scores = candidates.map(
+		(positions) =>
+			names.filter((n) => {
+				const at = positions.sourceOf(n.start);
+				return at !== null && positions.source.startsWith(n.name as string, at);
+			}).length,
+	);
+	return candidates[scores.indexOf(Math.max(...scores))] as Positions;
+}
+
 /** The index of the last line that starts at or before `at`. */
 function lineOf(starts: number[], at: number): number {
 	let low = 0;
@@ -155,13 +188,21 @@ class Positions {
 	readonly map: SourceMap;
 	readonly source: string;
 
-	/** `lines`: the lines the map counts before the code, the runner's `startOffset`. */
-	constructor(code: string, map: SourceMap, source: string, lines: number) {
+	/**
+	 * `lines`: the lines the map counts before the code, the runner's `startOffset`; `starts`:
+	 * where each line of the source starts, as the tool that wrote the map ends lines.
+	 */
+	constructor(
+		code: string,
+		map: SourceMap,
+		source: string,
+		lines: number,
+		starts: number[],
+	) {
 		this.map = map;
 		this.source = source;
 		this.#code = lineStarts(code, /\n/g);
-		// compiler-rs ends a line of the source at CR LF, CR or LF.
-		this.#source = lineStarts(source, /\r\n?|\n/g);
+		this.#source = starts;
 		this.#lines = lines;
 	}
 
@@ -767,17 +808,31 @@ export class Realm {
 			| SourceMapPayload
 			| undefined;
 		const source = (raw?.sourcesContent as (string | null)[] | undefined)?.[0];
+		const program = this.dependencies.parseSync(id, code, { lang: "js" })
+			.program as unknown as Node;
 		let positions: Positions | null = null;
 		let declarations: Map<number, Node> | null = null;
 		let template: Node | null = null;
 		let compiled: Module["compiled"] = null;
 		if (typeof source === "string") {
-			positions = new Positions(
-				code,
-				new SourceMap(raw as SourceMapPayload),
-				source,
-				// The realm's evaluator passes on Vite's.
-				runner.evaluator.startOffset as number,
+			const map = new SourceMap(raw as SourceMapPayload);
+			// Of two ways, one ends a line wherever the other does: ending as many, they end the same.
+			const starts = LINE_ENDS.map((ends) => lineStarts(source, ends)).filter(
+				(s, i, all) => all.findIndex((t) => t.length === s.length) === i,
+			);
+			positions = byNames(
+				starts.map(
+					(s) =>
+						// The realm's evaluator passes on Vite's.
+						new Positions(
+							code,
+							map,
+							source,
+							runner.evaluator.startOffset as number,
+							s,
+						),
+				),
+				program,
 			);
 			if (file.endsWith(".astro")) {
 				template = this.dependencies.parseAstro(source).ast;
@@ -789,6 +844,8 @@ export class Realm {
 						new SourceMap(written.map),
 						source,
 						0,
+						// compiler-rs writes the map of Astro's compile.
+						lineStarts(source, LINE_ENDS[0] as RegExp),
 					),
 				};
 				// compiler-rs gives a template with none an empty frontmatter.
@@ -804,8 +861,7 @@ export class Realm {
 		return {
 			id,
 			file,
-			program: this.dependencies.parseSync(id, code, { lang: "js" })
-				.program as unknown as Node,
+			program,
 			edits: new Edits(code),
 			positions,
 			declarations,

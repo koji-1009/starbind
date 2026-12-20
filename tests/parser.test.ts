@@ -1100,6 +1100,60 @@ import { A } from "./cycle-a";
 				]);
 			});
 
+			test("after a line end not every tool counts as one (CR alone, U+2028, U+2029), a module's declarations and a frontmatter's are read as written", async () => {
+				const parsed = await parse(
+					`---
+// a\r// b\u2028// c\u2029
+import { late, LATE_OBJECT, LATE, NS, K, R } from "./breaks";
+import { lateJs, LATE_JS_OBJECT, LATE_JS } from "./plain.js";
+let local = "local";
+const LOCAL_OBJECT = { id: "local-object" };
+const LOCAL = "local-const";
+---
+<p id={late}></p>
+<p id={LATE_OBJECT.id}></p>
+<p id={LATE}></p>
+<p id={NS.n}></p>
+<p id={K.k}></p>
+<p id={R}></p>
+<p id={lateJs}></p>
+<p id={LATE_JS_OBJECT.id}></p>
+<p id={LATE_JS}></p>
+<p id={local}></p>
+<p id={LOCAL_OBJECT.id}></p>
+<p id={LOCAL}></p>`,
+					{
+						"breaks.ts": `// a\r// b\u2028// c\u2029
+export let late = "late";
+export const LATE_OBJECT = { id: "late-object" };
+export const LATE = "late-const";
+export namespace NS { export const n = "in-namespace"; }
+export class K { static readonly k = "in-class"; }
+export const R = (() => "run")();
+`,
+						"plain.js": `// a\r// b\u2028// c\u2029
+export let lateJs = "late-js";
+export const LATE_JS_OBJECT = { id: "late-js-object" };
+export const LATE_JS = "late-js-const";
+`,
+					},
+				);
+				expect(ids(parsed)).toEqual([
+					["late", "{late}"],
+					["LATEOBJECTId", "{LATEOBJECTId}"],
+					["lateConst", "late-const"],
+					["inNamespace", "in-namespace"],
+					["inClass", "in-class"],
+					["R", "{R}"],
+					["lateJs", "{lateJs}"],
+					["LATEJSOBJECTId", "{LATEJSOBJECTId}"],
+					["lateJsConst", "late-js-const"],
+					["local", "{local}"],
+					["LOCALOBJECTId", "{LOCALOBJECTId}"],
+					["localConst", "local-const"],
+				]);
+			});
+
 			test("TypeScript namespaces a module declares: their exports, merged with one declared again, through a dotted name; a `declare`d one is defined elsewhere", async () => {
 				const parsed = await parse(
 					`---
