@@ -1,25 +1,29 @@
-// A generated module run in a browser against the markup its template renders:
-// tests/fixtures/components/OrderForm.astro, served by vitest.config.ts as Vite serves it.
+// Generated modules run in a browser against the HTML Astro renders for their templates,
+// tests/fixtures/components/*.astro: vitest.config.ts serves both, as Vite and Astro serve them.
 
 import { bind as bindCard } from "starbind:components/Card";
 import { bind as bindEscapes } from "starbind:components/Escapes";
 import { bind } from "starbind:components/OrderForm";
 import { bind as bindRows } from "starbind:components/Rows";
 import { describe, expect, test } from "vitest";
+import { commands } from "vitest/browser";
 
-const MARKUP = (photos: string[], promo: boolean) => `
-<form>
-	${promo ? `<div id="promo-banner">promo</div>` : ""}
-	<select id="plan-type"><option value="a">a</option></select>
-	<div id="photo-cards">${photos.map((p) => `<button type="button">${p}</button>`).join("")}</div>
-	<output id="selected-count">0</output>
-</form>`;
+declare module "vitest/browser" {
+	interface BrowserCommands {
+		/** tests/fixtures/<path>.astro's HTML, as Astro renders it with `props`. */
+		fixtureHtml(path: string, props?: Record<string, unknown>): Promise<string>;
+	}
+}
 
-const form = () => document.body.firstElementChild as HTMLFormElement;
+/** tests/fixtures/components/OrderForm.astro's HTML. */
+const orderForm = (photos: string[], showPromo: boolean) =>
+	commands.fixtureHtml("components/OrderForm", { photos, showPromo });
+
+const form = () => document.querySelector("form") as HTMLFormElement;
 
 describe("the generated module", () => {
-	test("binds required elements now, conditional ones live", () => {
-		document.body.innerHTML = MARKUP(["a", "b"], false);
+	test("binds required elements now, conditional ones live", async () => {
+		document.body.innerHTML = await orderForm(["a", "b"], false);
 		const refs = bind(form());
 		expect((refs.planType as HTMLSelectElement).value).toBe("a");
 		expect((refs.photoCards as HTMLDivElement).children).toHaveLength(2);
@@ -30,33 +34,29 @@ describe("the generated module", () => {
 		expect(Object.keys(refs)).toEqual([
 			"promoBanner",
 			"planType",
-			"photoCards",
 			"selectedCount",
+			"photoCards",
 		]);
 	});
 
-	test("finds only the elements inside the root, not another component's with the same id", () => {
-		document.body.innerHTML = `<input id="plan-type" />${MARKUP([], false)}`;
-		const refs = bind(document.querySelector("form") as HTMLFormElement);
+	test("finds only the elements inside the root, not another component's with the same id", async () => {
+		document.body.innerHTML = `<input id="plan-type" />${await orderForm([], false)}`;
+		const refs = bind(form());
 		expect((refs.planType as Element).tagName).toBe("SELECT");
 	});
 
-	test("finds the root itself when it is one of the elements: tests/fixtures/components/Card.astro, bound to each card", () => {
-		document.body.innerHTML = `<article id="card"><h2 id="card-title">a</h2></article><article id="card"><h2 id="card-title">b</h2></article>`;
+	test("finds the root itself when it is one of the elements: tests/fixtures/components/Card.astro, bound to each card", async () => {
+		const card = await commands.fixtureHtml("components/Card");
+		document.body.innerHTML = card + card;
 		const [first, second] = document.querySelectorAll("article");
 		const refs = bindCard(second as HTMLElement);
 		expect(refs.card).toBe(second);
-		expect((refs.cardTitle as Element).textContent).toBe("b");
+		expect(refs.cardTitle).toBe((second as HTMLElement).querySelector("h2"));
 		expect(bindCard(document).card).toBe(first);
 	});
 
-	test("finds elements by the id the browser reads: tests/fixtures/components/Escapes.astro as Astro renders it", () => {
-		document.body.innerHTML = `<div>
-	<i id="a&amp;b"></i>
-	<i id="line
-feed"></i>
-	<i id="quote&quot;back\\slash"></i>
-</div>`;
+	test("finds elements by the id the browser reads: tests/fixtures/components/Escapes.astro", async () => {
+		document.body.innerHTML = await commands.fixtureHtml("components/Escapes");
 		const refs = bindEscapes(document.body.firstElementChild as HTMLDivElement);
 		expect(
 			Object.entries(refs).map(([name, e]) => [name, (e as Element).id]),
@@ -67,11 +67,14 @@ feed"></i>
 		]);
 	});
 
-	test("finds an element by the id the values passed make, on each call: tests/fixtures/components/Rows.astro", () => {
-		document.body.innerHTML = `<div>
-	<ul><li id="row-1">one</li><li id="row-two words">two</li></ul>
-	<p id="a.b"></p>
-</div>`;
+	test("finds an element by the id the values passed make, on each call: tests/fixtures/components/Rows.astro", async () => {
+		document.body.innerHTML = await commands.fixtureHtml("components/Rows", {
+			items: [
+				{ id: 1, label: "one" },
+				{ id: "two words", label: "two" },
+			],
+			slug: "a.b",
+		});
 		const root = document.body.firstElementChild as HTMLDivElement;
 		const refs = bindRows(root) as {
 			row: (id: string | number) => Element | null;

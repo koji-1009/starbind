@@ -10,7 +10,8 @@ export class OrderFormController {
 		ui.selectedCount.value = String(ui.photoCards.children.length); // HTMLOutputElement, HTMLDivElement
 		if (ui.promoBanner) ui.promoBanner.hidden = false; // HTMLDivElement | null
 		// An id set at run time: `photo-${photo}` may also be "photo-cards", an HTMLDivElement.
-		const photo = ui.photo("b"); // HTMLButtonElement | HTMLDivElement | null
-		if (photo) photo.title = "found";
+		// What `photos.map(…)` renders is not known: the button may be made in any namespace.
+		const photo = ui.photo("b"); // HTMLButtonElement | SVGElement | MathMLElement | HTMLDivElement | null
+		photo?.setAttribute("title", "found");
 	}
 }

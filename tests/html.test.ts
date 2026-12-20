@@ -1,7 +1,7 @@
 // The tags of markup as the browser reads them (each case as Chromium reads it).
 
 import { describe, expect, test } from "vitest";
-import { nextTag, textEnd } from "../src/html.ts";
+import { endTagStart, markupAt, nextTag, textEnd } from "../src/html.ts";
 
 /** The tags of a text: names, end tags with a leading `/`. */
 function tags(text: string, cdata = false): string[] {
@@ -9,7 +9,7 @@ function tags(text: string, cdata = false): string[] {
 	let at = 0;
 	for (;;) {
 		const tag = nextTag(text, at, cdata);
-		if (tag === null) return found;
+		if (tag === null || typeof tag === "number") return found;
 		found.push(tag.isEnd ? `/${tag.name}` : tag.name);
 		at = tag.next;
 	}
@@ -50,6 +50,7 @@ describe("nextTag", () => {
 		expect(
 			nextTag(`<a b=1 c='2'\td="3" e = "4" f g/ ID=5 id=6 =i h=>`, 0, false),
 		).toEqual({
+			start: 0,
 			name: "a",
 			isEnd: false,
 			attrs: [
@@ -67,14 +68,16 @@ describe("nextTag", () => {
 			next: 48,
 		});
 		// Spaces after `=` come before the value.
-		expect(nextTag("<a h= b>", 0, false)?.attrs).toEqual([
-			{ name: "h", text: "b", start: 6 },
-		]);
+		expect(nextTag("<a h= b>", 0, false)).toMatchObject({
+			attrs: [{ name: "h", text: "b", start: 6 }],
+		});
 		// A quoted value ends at its quote, spaces included.
-		expect(nextTag(`<a b='c d' e="f g">`, 0, false)?.attrs).toEqual([
-			{ name: "b", text: "'c d'", start: 5 },
-			{ name: "e", text: '"f g"', start: 13 },
-		]);
+		expect(nextTag(`<a b='c d' e="f g">`, 0, false)).toMatchObject({
+			attrs: [
+				{ name: "b", text: "'c d'", start: 5 },
+				{ name: "e", text: '"f g"', start: 13 },
+			],
+		});
 	});
 
 	test("space, LF, tab, FF and CR separate a tag's name and attributes", () => {
@@ -91,15 +94,40 @@ describe("nextTag", () => {
 	});
 
 	test("a tag is self-closing when `/` is right before `>`", () => {
-		expect(nextTag("<a/>", 0, false)?.selfClosing).toBe(true);
-		expect(nextTag("<a / b>", 0, false)?.selfClosing).toBe(false);
+		expect(nextTag("<a/>", 0, false)).toMatchObject({ selfClosing: true });
+		expect(nextTag("<a / b>", 0, false)).toMatchObject({ selfClosing: false });
 	});
 
-	test("a tag the text ends in is no tag", () => {
-		expect(tags("<a")).toEqual([]);
-		expect(tags("<a b")).toEqual([]);
-		expect(tags(`<a b="c>`)).toEqual([]);
-		expect(tags("<a b=c")).toEqual([]);
+	test("markup the text ends in, which what follows it may finish, is where it starts: a tag, a comment, a declaration, `<` and `</`", () => {
+		expect(nextTag("a<b", 0, false)).toBe(1);
+		expect(nextTag("<i><a b", 0, false)).toMatchObject({ name: "i" });
+		expect(nextTag("<i><a b", 3, false)).toBe(3);
+		expect(nextTag(`<a b="c>`, 0, false)).toBe(0);
+		expect(nextTag("<a b=c", 0, false)).toBe(0);
+		expect(nextTag("a<!-- <i>", 0, false)).toBe(1);
+		expect(nextTag("<!---->a<!--", 0, false)).toBe(8);
+		expect(nextTag("a<!x", 0, false)).toBe(1);
+		expect(nextTag("a<!", 0, false)).toBe(1);
+		expect(nextTag("a<?x", 0, false)).toBe(1);
+		expect(nextTag("a</ x", 0, false)).toBe(1);
+		expect(nextTag("a</", 0, false)).toBe(1);
+		expect(nextTag("a<", 0, false)).toBe(1);
+		expect(nextTag("a<![CDATA[<p>", 0, true)).toBe(1);
+		// `<` before anything but a letter is text, which ends nothing.
+		expect(nextTag("a<3", 0, false)).toBe(null);
+	});
+});
+
+describe("markupAt", () => {
+	test("the markup at a `<`: a tag; else where the text after it starts; null when the text ends in it", () => {
+		expect(markupAt("<a b>c", 0, false)).toMatchObject({ name: "a", next: 5 });
+		expect(markupAt("<!-->c", 0, false)).toBe(5);
+		expect(markupAt("<!-- a -->c", 0, false)).toBe(10);
+		expect(markupAt("<?x>c", 0, false)).toBe(4);
+		expect(markupAt("</ x>c", 0, false)).toBe(5);
+		expect(markupAt("<3", 0, false)).toBe(1);
+		expect(markupAt("<!-- a", 0, false)).toBe(null);
+		expect(markupAt("<a b='>", 0, false)).toBe(null);
 	});
 });
 
@@ -111,5 +139,19 @@ describe("textEnd", () => {
 
 	test("<plaintext> has no end tag", () => {
 		expect(textEnd("a</plaintext>", 0, "plaintext")).toBe(13);
+	});
+});
+
+describe("endTagStart", () => {
+	test("where an end tag the text ends in may start, which what follows it may finish", () => {
+		expect(endTagStart("a<", 0, "textarea")).toBe(1);
+		expect(endTagStart("a</TEXT", 0, "textarea")).toBe(1);
+		expect(endTagStart("a</textarea", 0, "textarea")).toBe(1);
+		expect(endTagStart("a</textx", 0, "textarea")).toBe(null);
+		expect(endTagStart("a</textarea ", 0, "textarea")).toBe(null);
+		expect(endTagStart("a", 0, "textarea")).toBe(null);
+		// Before where the text starts, none.
+		expect(endTagStart("</te", 1, "textarea")).toBe(null);
+		expect(endTagStart("a</plaintext", 0, "plaintext")).toBe(null);
 	});
 });

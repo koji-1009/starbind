@@ -1,0 +1,187 @@
+// An Astro project in a temporary folder and its dev server: templates written into it are run
+// and rendered as the integration runs them (src/render.ts, `openTemplates`), then read.
+
+import {
+	mkdir,
+	mkdtemp,
+	realpath,
+	rm,
+	symlink,
+	writeFile,
+} from "node:fs/promises";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { type AstroConfig, type AstroInlineConfig, dev } from "astro";
+import { normalizePath, type ViteDevServer } from "vite";
+import {
+	type BindingDiagnostic,
+	type ParsedAstroBindings,
+	pageDiagnostics,
+	parseAstroBindings,
+} from "../src/parser.ts";
+import {
+	type Compiled,
+	compiledTemplates,
+	openTemplates,
+	type Route,
+} from "../src/render.ts";
+
+const modules = fileURLToPath(new URL("../node_modules", import.meta.url));
+
+export interface Project {
+	/** The project's folder. */
+	root: string;
+	/** Writes files, by their paths in a folder of src/ of their own, which it returns. */
+	write(files: Record<string, string>): Promise<string>;
+	/** A template, rendered on its own and read; `files` are written beside it, as `T.astro`. */
+	parse(
+		source: string,
+		files?: Record<string, string>,
+	): Promise<ParsedAstroBindings>;
+	/**
+	 * The diagnostics of the page `page.astro` among `files`, `line: message`: each template
+	 * checked on its own, then the page rendered with the components it renders.
+	 */
+	page(files: Record<string, string>, route?: Route | null): Promise<string[]>;
+	/** A template's HTML, as Astro's container renders it in the server with `props`. */
+	html(source: string, props?: Record<string, unknown>): Promise<string>;
+	close(): Promise<void>;
+}
+
+/**
+ * Starts the project's dev server: `config` is Astro's, beside the root and the server; `env`
+ * the variables of its `.env` file.
+ */
+export async function project(
+	config: AstroInlineConfig = {},
+	env: Record<string, string> = {},
+): Promise<Project> {
+	const root = await realpath(await mkdtemp(path.join(tmpdir(), "starbind-")));
+	await mkdir(path.join(root, "src/pages"), { recursive: true });
+	await symlink(modules, path.join(root, "node_modules"), "junction");
+	await writeFile(
+		path.join(root, ".env"),
+		Object.entries(env)
+			.map(([name, value]) => `${name}=${value}\n`)
+			.join(""),
+	);
+	let server: ViteDevServer | undefined;
+	let astroConfig: AstroConfig | undefined;
+	const compiled: Compiled = new WeakMap();
+	const astro = await dev({
+		...config,
+		root,
+		configFile: false,
+		logLevel: "silent",
+		server: { port: 0 },
+		integrations: [
+			{
+				name: "server",
+				hooks: {
+					"astro:config:setup": ({ updateConfig }) => {
+						updateConfig({ vite: { plugins: [compiledTemplates(compiled)] } });
+					},
+					"astro:config:done": ({ config: c }) => {
+						astroConfig = c;
+					},
+					"astro:server:setup": ({ server: s }) => {
+						server = s;
+					},
+				},
+			},
+		],
+	});
+	let folders = 0;
+	/** A folder's files are named with `/`, as Vite names files. */
+	const write = async (files: Record<string, string>) => {
+		const folder = path.posix.join(
+			normalizePath(root),
+			"src",
+			`case${++folders}`,
+		);
+		for (const [name, source] of Object.entries(files)) {
+			const file = path.posix.join(folder, name);
+			await mkdir(path.dirname(file), { recursive: true });
+			await writeFile(file, source);
+		}
+		return folder;
+	};
+	/** Runs `use` with the templates of the server, as one check runs them. */
+	const withTemplates = async <T>(
+		use: (templates: Awaited<ReturnType<typeof openTemplates>>) => Promise<T>,
+	) => {
+		const templates = await openTemplates(
+			server as ViteDevServer,
+			astroConfig as AstroConfig,
+			compiled,
+		);
+		try {
+			return await use(templates);
+		} finally {
+			await templates.close();
+		}
+	};
+	const own = async (
+		templates: Awaited<ReturnType<typeof openTemplates>>,
+		file: string,
+	): Promise<ParsedAstroBindings> => {
+		const rendered = await templates.render(file, false, null);
+		return rendered.html === null
+			? { bindings: [], diagnostics: [], counted: [] }
+			: parseAstroBindings(rendered);
+	};
+	return {
+		root,
+		write,
+		parse: async (source, files = {}) => {
+			const folder = await write({ ...files, "T.astro": source });
+			return withTemplates((templates) =>
+				own(templates, path.posix.join(folder, "T.astro")),
+			);
+		},
+		page: async (files, route = null) => {
+			const folder = await write(files);
+			return withTemplates(async (templates) => {
+				const counted = new Map<string, Set<number>>();
+				for (const name of Object.keys(files).filter((f) =>
+					f.endsWith(".astro"),
+				)) {
+					const file = path.posix.join(folder, name);
+					counted.set(file, new Set((await own(templates, file)).counted));
+				}
+				const rendered = await templates.render(
+					path.posix.join(folder, "page.astro"),
+					true,
+					route,
+				);
+				const diagnostics: BindingDiagnostic[] =
+					rendered.html === null
+						? []
+						: pageDiagnostics(
+								rendered,
+								(file, at) => counted.get(file)?.has(at) ?? false,
+								(file) => path.posix.relative(folder, file),
+							);
+				return diagnostics.map((d) => `${d.line}: ${d.message}`);
+			});
+		},
+		html: async (source, props = {}) => {
+			const folder = await write({ "T.astro": source });
+			const vite = server as ViteDevServer;
+			const [{ experimental_AstroContainer }, { default: component }] =
+				await Promise.all([
+					vite.ssrLoadModule("astro/container"),
+					vite.ssrLoadModule(path.posix.join(folder, "T.astro")),
+				]);
+			const container = await experimental_AstroContainer.create({
+				astroConfig,
+			});
+			return container.renderToString(component, { props });
+		},
+		close: async () => {
+			await astro.stop();
+			await rm(root, { recursive: true, force: true });
+		},
+	};
+}

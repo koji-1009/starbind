@@ -35,9 +35,6 @@
 		"test": "pnpm typecheck && pnpm lint && pnpm test:unit",
 		"test:unit": "pnpm build && vitest run --coverage"
 	},
-	"dependencies": {
-		"@astrojs/compiler-rs": "^0.6.0"
-	},
 	"peerDependencies": {
 		"astro": "^7.0.0"
 	},

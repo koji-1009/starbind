@@ -1,0 +1,878 @@
+// The server's modules as Vite's module runner gives them, run one statement at a time in one
+// node:vm realm: what a statement declares is a build-time constant unless the statement
+// failed or read what the build does not decide (README, "Build-time constants").
+
+import { AsyncLocalStorage } from "node:async_hooks";
+import {
+	SourceMap,
+	type SourceMapPayload,
+	type SourceMapping,
+} from "node:module";
+import vm from "node:vm";
+import type { ModuleRunner } from "vite/module-runner";
+
+/** A node of the ESTree ASTs Vite's `parseSync` and compiler-rs give. */
+export interface Node {
+	type: string;
+	start: number;
+	end: number;
+	[key: string]: unknown;
+}
+
+/**
+ * What the evaluation running did: read what the build does not decide; reach, before that, a
+ * `return` of a component's function; reach the end of the code run.
+ */
+interface Evaluation {
+	unknown: boolean;
+	returned: boolean;
+	ended: boolean;
+}
+const evaluation = new AsyncLocalStorage<Evaluation>();
+
+/** What reading a value the build does not decide does: it marks the evaluation, and throws. */
+export function unknown(): never {
+	const store = evaluation.getStore();
+	if (store !== undefined) store.unknown = true;
+	throw new Error("[starbind] not known at build time");
+}
+
+/**
+ * Runs `run`, and gives what it returns with what it read: `unknown` is set once it reads what
+ * is not known, even if it catches what that throws, and in what it runs after an `await`.
+ */
+export function tracked<T>(run: () => T): [T, Evaluation] {
+	const store = { unknown: false, returned: false, ended: false };
+	return [evaluation.run(store, run), store];
+}
+
+/** What code run gives: its value, if known, and whether it returned for certain. */
+export interface Ran {
+	value: unknown;
+	known: boolean;
+	returned: boolean;
+}
+
+const opaques = new WeakMap<object, object>();
+/** The views binding a value makes, which binding again leaves as they are. */
+const views = new WeakSet<object>();
+/** A proxy's traps that each read what is not known. */
+export const UNKNOWN_HANDLER = Object.fromEntries(
+	Object.getOwnPropertyNames(Reflect).map((trap) => [trap, unknown]),
+);
+
+/** A value known only as itself: reading, calling or changing it is not known. */
+export function opaque(value: object): object {
+	let view = opaques.get(value);
+	if (view === undefined) {
+		view = new Proxy(value, UNKNOWN_HANDLER);
+		opaques.set(value, view);
+		views.add(view);
+	}
+	return view;
+}
+
+/** Text put into a module's code, read back by range: edits inside the range only. */
+export class Edits {
+	readonly #edits: {
+		from: number;
+		to: number;
+		rank: number;
+		text: string;
+		/** The code the edit's wrap is around. */
+		span: [number, number];
+	}[] = [];
+	#count = 0;
+	readonly code: string;
+
+	constructor(code: string) {
+		this.code = code;
+	}
+
+	/** Puts `before` and `after` around the code from `from` to `to`, in place of it with `text`. */
+	wrap(from: number, to: number, before: string, after: string, text?: string) {
+		const rank = ++this.#count;
+		const span: [number, number] = [from, to];
+		if (text === undefined) {
+			this.#edits.push({ from, to: from, rank, text: before, span });
+			this.#edits.push({ from: to, to, rank: -rank, text: after, span });
+		} else
+			this.#edits.push({ from, to, rank, text: before + text + after, span });
+	}
+
+	/**
+	 * The code from `from` to `to` with the wraps in it; `inside`: without those around
+	 * exactly that code, which are its parents'.
+	 */
+	slice(from: number, to: number, inside = false): string {
+		let text = "";
+		let at = from;
+		// At one offset an inner node's end comes first, then an outer node's start.
+		const edits = this.#edits
+			.filter(
+				({ span: [start, end] }) =>
+					start >= from &&
+					end <= to &&
+					!(inside && start === from && end === to),
+			)
+			.sort((a, b) => a.from - b.from || a.rank - b.rank);
+		for (const edit of edits) {
+			if (edit.from < at) continue;
+			text += this.code.slice(at, edit.from) + edit.text;
+			at = edit.to;
+		}
+		return text + this.code.slice(at, to);
+	}
+}
+
+function lineStarts(text: string, breaks: RegExp): number[] {
+	return [0, ...[...text.matchAll(breaks)].map((m) => m.index + m[0].length)];
+}
+
+/** The index of the last line that starts at or before `at`. */
+function lineOf(starts: number[], at: number): number {
+	let low = 0;
+	let high = starts.length - 1;
+	while (low < high) {
+		const mid = (low + high + 1) >> 1;
+		if ((starts[mid] as number) <= at) low = mid;
+		else high = mid - 1;
+	}
+	return low;
+}
+
+/** Where offsets of a module's code are in its source, by its source map. */
+export class Positions {
+	readonly #code: number[];
+	readonly #source: number[];
+	readonly #lines: number;
+	readonly map: SourceMap;
+	readonly source: string;
+
+	/** `lines`: the lines the map counts before the code, the runner's `startOffset`. */
+	constructor(code: string, map: SourceMap, source: string, lines: number) {
+		this.map = map;
+		this.source = source;
+		this.#code = lineStarts(code, /\n/g);
+		// compiler-rs ends a line of the source at CR LF, CR or LF.
+		this.#source = lineStarts(source, /\r\n?|\n/g);
+		this.#lines = lines;
+	}
+
+	/**
+	 * The offset in the source that `at` maps to: by a segment that starts at `at`, or with
+	 * `exact` false, by the segment at or before it on its line; else null.
+	 */
+	sourceOf(at: number, exact = true): number | null {
+		const codeLine = lineOf(this.#code, at);
+		const column = at - (this.#code[codeLine] as number);
+		const line = codeLine + this.#lines;
+		const entry = this.map.findEntry(line, column);
+		return "originalLine" in entry &&
+			entry.generatedLine === line &&
+			(!exact || entry.generatedColumn === column)
+			? (this.#source[entry.originalLine] as number) + entry.originalColumn
+			: null;
+	}
+
+	/**
+	 * The segment at or before `at`, on any line: where it starts in the code, and where it
+	 * points in the source.
+	 */
+	segmentBefore(at: number): { code: number; source: number } {
+		const line = lineOf(this.#code, at);
+		const entry = this.map.findEntry(
+			line + this.#lines,
+			at - (this.#code[line] as number),
+		) as SourceMapping;
+		return {
+			code:
+				(this.#code[entry.generatedLine - this.#lines] as number) +
+				entry.generatedColumn,
+			source:
+				(this.#source[entry.originalLine] as number) + entry.originalColumn,
+		};
+	}
+
+	/** The line of an offset in the source, from 1. */
+	lineOf(offset: number): number {
+		return lineOf(this.#source, offset) + 1;
+	}
+}
+
+/** A module the realm runs: its code, the statements in it, and what its source says. */
+export interface Module {
+	id: string;
+	/** Its file, as the module runner names it. */
+	file: string;
+	program: Node;
+	edits: Edits;
+	positions: Positions | null;
+	/** The declarations of the source by where they start; null for a source not JavaScript. */
+	declarations: Map<number, Node> | null;
+	/** The template of an `.astro` source, as compiler-rs parses it. */
+	template: Node | null;
+	/** For an `.astro` source: the code Astro's compile wrote, and where it is in the source. */
+	compiled: { code: string; positions: Positions } | null;
+	/** The names the module runner gives the module. */
+	keys: string[];
+}
+
+/** The names a binding pattern declares. */
+export function patternNames(node: Node | null): string[] {
+	if (node === null) return [];
+	if (node.type === "Identifier") return [node.name as string];
+	const parts = (node.properties ??
+		node.elements ?? [node.argument ?? node.left ?? node.value]) as Node[];
+	return parts.flatMap(patternNames);
+}
+
+function declaredNames(statement: Node): string[] {
+	if (statement.type === "VariableDeclaration")
+		return (statement.declarations as Node[]).flatMap((d) =>
+			patternNames(d.id as Node),
+		);
+	const id = statement.id as Node | null | undefined;
+	return id ? [id.name as string] : [];
+}
+
+/** A value written `as const`, in `( )`, or before `satisfies` or `!`, which leave it so. */
+function isAsConst(node: unknown): boolean {
+	let n = node as Node | null | undefined;
+	while (
+		n?.type === "TSSatisfiesExpression" ||
+		n?.type === "ParenthesizedExpression" ||
+		n?.type === "TSNonNullExpression"
+	)
+		n = n.expression as Node;
+	const type = n?.typeAnnotation as Node | undefined;
+	return (
+		n?.type === "TSAsExpression" &&
+		type?.type === "TSTypeReference" &&
+		(type.typeName as Node).name === "const"
+	);
+}
+
+/** The declarations a program's statements make, and the statements, by where they start. */
+function declarationsOf(program: Node): Map<number, Node> {
+	const found = new Map<number, Node>();
+	for (const statement of program.body as Node[]) {
+		found.set(statement.start, statement);
+		const declaration = statement.declaration as Node | null | undefined;
+		if (declaration) found.set(declaration.start, declaration);
+	}
+	return found;
+}
+
+/** What a name is bound to: its value as the build knows it, or `NOT_KNOWN`. */
+type Binder = (value: unknown) => unknown;
+const NOT_KNOWN = Symbol("not known");
+const plain: Binder = (value) => value;
+const notKnown: Binder = () => NOT_KNOWN;
+
+/** How the runtime marks what it renders, and what a statement's names are bound to. */
+export interface Hooks {
+	/** Edits an `.astro` module's code before it runs. */
+	instrument(module: Module, scope: object): void;
+	/**
+	 * The exports of a module that runs outside the realm, as a module of it imports them:
+	 * Astro's runtime, wrapped; null for any other, whose exports are bound as the template's
+	 * own values are.
+	 */
+	external(namespace: Record<string, unknown>): Record<string, unknown> | null;
+	/** Whether an object is known as it is: a component, markup, the props a page passes. */
+	isKnown(value: unknown): boolean;
+}
+
+export const FUNCTIONS = new Set([
+	"FunctionExpression",
+	"ArrowFunctionExpression",
+	"FunctionDeclaration",
+]);
+const TS_DECLARATIONS = new Set(["TSEnumDeclaration", "TSModuleDeclaration"]);
+
+const unparenthesized = (node: Node) =>
+	node.type === "ParenthesizedExpression" ? (node.expression as Node) : node;
+
+/**
+ * The enum or namespace of the source a statement oxc writes for it runs: by the segment on
+ * the statement's line, or at the function it calls (`(function(_A) { … })(A || (A = {}))`).
+ */
+function typeScriptDeclaration(
+	module: Module,
+	statement: Node,
+	fn: Node | undefined,
+): Node | undefined {
+	for (const [node, exact] of [
+		[statement, false],
+		[fn, true],
+	] as const) {
+		const at = node && (module.positions?.sourceOf(node.start, exact) ?? null);
+		const source = at == null ? undefined : module.declarations?.get(at);
+		if (TS_DECLARATIONS.has(source?.type as string)) return source;
+	}
+	return undefined;
+}
+
+/** Statements in the order they run: function declarations first. */
+export function inOrder(statements: Node[]): Node[] {
+	const hoisted = (s: Node) => s.type === "FunctionDeclaration";
+	return [
+		...statements.filter(hoisted),
+		...statements.filter((s) => !hoisted(s)),
+	];
+}
+
+/**
+ * Makes a call of a function the source declares not known (README, "Build-time constants"):
+ * every function in the code but those Vite (the getters of exports), Astro (a component's and
+ * its slots', passed `$$result`) and TypeScript (the function that makes an enum or a namespace)
+ * write.
+ */
+function instrumentFunctions(module: Module) {
+	const visit = (
+		node: unknown,
+		statement: Node,
+		written: boolean,
+		inTypeScript: boolean,
+	): void => {
+		if (Array.isArray(node)) {
+			for (const item of node) visit(item, statement, true, inTypeScript);
+			return;
+		}
+		if (typeof (node as Node | null)?.type !== "string") return;
+		const n = node as Node;
+		// The compiler's own functions, named `$$` as its names are, hold only its code.
+		if (
+			FUNCTIONS.has(n.type) &&
+			((n.id as Node | null)?.name as string | undefined)?.startsWith("$$")
+		)
+			return;
+		// The innermost statement: a frontmatter's are in its component's function.
+		if (/(Statement|Declaration)$/.test(n.type)) statement = n;
+		if (n.type === "CallExpression") {
+			const callee = n.callee as Node;
+			const keyed = module.keys.includes(callee.name as string);
+			const fn = unparenthesized(callee);
+			// In a function TypeScript makes, a statement with no segment on its line is its
+			// own too: the inner namespace of `namespace A.B`.
+			const madeByTypeScript =
+				typeScriptDeclaration(module, statement, fn) !== undefined ||
+				(inTypeScript &&
+					module.positions?.sourceOf(statement.start, false) === null);
+			visit(fn, statement, !madeByTypeScript, madeByTypeScript);
+			for (const argument of n.arguments as Node[])
+				visit(argument, statement, !keyed, inTypeScript);
+			return;
+		}
+		if (
+			FUNCTIONS.has(n.type) &&
+			written &&
+			((n.params as Node[])[0]?.name as string) !== "$$result"
+		) {
+			const body = n.body as Node;
+			if (body.type === "BlockStatement")
+				module.edits.wrap(body.start + 1, body.start + 1, "$sb.unknown();", "");
+			else module.edits.wrap(body.start, body.end, "($sb.unknown(),", ")");
+		}
+		for (const value of Object.values(n))
+			visit(value, statement, true, inTypeScript);
+	};
+	for (const statement of module.program.body as Node[])
+		visit(statement, statement, true, false);
+}
+
+/** What Astro's compile wrote for an `.astro` module: its code, and its map to the source. */
+export interface Compile {
+	code: string;
+	map: SourceMapPayload;
+}
+
+export interface Dependencies {
+	parseSync: typeof import("vite").parseSync;
+	/** compiler-rs's `parse`. */
+	parseAstro(source: string): { ast: Node };
+	moduleRunner: typeof import("vite/module-runner");
+	/** What Astro's compile wrote for the `.astro` module of an id, as Vite's plugins passed it on. */
+	compiled(id: string): Compile;
+}
+
+/** The realm the server's modules run in, with what the build does not decide taken out. */
+export class Realm {
+	readonly context = vm.createContext(
+		{},
+		{ codeGeneration: { strings: false, wasm: false } },
+	);
+
+	/** What the code put into modules calls: `unknown`, and the renderer's helpers. */
+	readonly helpers: Record<string, unknown> = {
+		unknown,
+		/** A `return` reached: for certain, if nothing read before it is not known. */
+		returns: () => {
+			const store = evaluation.getStore() as Evaluation;
+			store.returned ||= !store.unknown;
+		},
+		end: () => {
+			(evaluation.getStore() as Evaluation).ended = true;
+		},
+	};
+	/** The modules run, by their ids. */
+	readonly modules = new Map<string, Module>();
+	readonly hooks: Hooks;
+	readonly dependencies: Dependencies;
+	readonly #global: object;
+
+	constructor(hooks: Hooks, dependencies: Dependencies) {
+		this.hooks = hooks;
+		this.dependencies = dependencies;
+		const global = vm.runInContext("globalThis", this.context);
+		this.#global = global;
+		global.$sb = this.helpers;
+		// What gives another value for the same arguments: the locale, chance, the clock.
+		const owners = Object.getOwnPropertyNames(global).map((n) => global[n]);
+		for (const owner of [
+			...owners,
+			Object.getPrototypeOf(global.Int8Array),
+		] as ({ prototype?: Record<string, unknown> } | null)[]) {
+			const prototype = owner?.prototype;
+			for (const key of prototype ? Object.getOwnPropertyNames(prototype) : [])
+				if (/^(toLocale|localeCompare)/.test(key))
+					(prototype as Record<string, unknown>)[key] = unknown;
+		}
+		global.Math.random = unknown;
+		for (const name of ["Date", "Intl"])
+			Object.defineProperty(global, name, { get: unknown });
+		// What the source does not write: a function's text, which is the compiler's, and the
+		// prototype of an object, which `readonly` does not keep.
+		global.Function.prototype.toString = unknown;
+		Object.defineProperty(global.Object.prototype, "__proto__", {
+			get: unknown,
+		});
+		this.#literal = new Set([global.Object.prototype, global.Array.prototype]);
+		for (const name of [
+			"URL",
+			"URLSearchParams",
+			"atob",
+			"btoa",
+			"structuredClone",
+		])
+			global[name] = globalThis[name as keyof typeof globalThis];
+		// A property of the global object the realm does not define is the server's, as a name is.
+		global.globalThis = new Proxy(global, {
+			get: (target, key) => (key in target ? target[key] : unknown()),
+			has: (target, key) => key in target || unknown(),
+		});
+	}
+
+	/**
+	 * Runs code in a scope, its names read from it at its end: what it returns there, or where it
+	 * returns before that.
+	 */
+	async run(scope: object, code: string, names: string[] = []): Promise<Ran> {
+		let store: Evaluation | undefined;
+		try {
+			const fn = vm.compileFunction(
+				`"use strict";return(async()=>{${code}\n;$sb.end();return[${names.join()}]})()`,
+				[],
+				{ parsingContext: this.context, contextExtensions: [scope] },
+			);
+			let result: Promise<unknown>;
+			[result, store] = tracked(fn as () => Promise<unknown>);
+			const value = await result;
+			const known = !store.unknown;
+			return {
+				value,
+				known,
+				returned: store.returned || (known && !store.ended),
+			};
+		} catch (err) {
+			// What the server could not transform, which Vite's runner marks, is Astro's to report.
+			if ((err as { runnerError?: Error } | null)?.runnerError !== undefined)
+				throw err;
+			return { value: undefined, known: false, returned: !!store?.returned };
+		}
+	}
+
+	/** Runs a statement of a module in a scope, and binds what it declares there. */
+	async declare(module: Module, scope: object, statement: Node): Promise<Ran> {
+		let names = declaredNames(statement);
+		let binders = this.#bindersOf(module, statement);
+		let into = scope;
+		const expression = statement.expression as Node | undefined;
+		const call =
+			expression?.type === "AssignmentExpression"
+				? (expression.right as Node)
+				: expression;
+		const source =
+			call?.type === "CallExpression"
+				? typeScriptDeclaration(
+						module,
+						statement,
+						unparenthesized(call.callee as Node),
+					)
+				: undefined;
+		if (source !== undefined) {
+			// A namespace, or an enum declared again, assigns the `let` its first declaration
+			// declares (`A` of `namespace A.B`), as TypeScript writes it.
+			let id = source.id as Node;
+			while (id.type === "TSQualifiedName") id = id.left as Node;
+			const name = id.name as string;
+			let assigned: { value: unknown } | null = null;
+			into = Object.create(scope, {
+				[name]: {
+					get: () => (assigned ? assigned.value : Reflect.get(scope, name)),
+					set: (value) => {
+						assigned = { value };
+					},
+				},
+			});
+			names = [name];
+			binders = [plain];
+		}
+		// The rest of what is known as it is, a frame's props, is too
+		// (`const { a, ...rest } = Astro.props`): what it is taken from is passed in.
+		const from: unknown[] = [];
+		let at = 0;
+		for (const [i, d] of ((statement.declarations ?? []) as Node[]).entries()) {
+			const pattern = d.id as Node;
+			at += patternNames(pattern).length;
+			const bind = binders[at - 1];
+			if (
+				(pattern.properties as Node[] | undefined)?.at(-1)?.type !==
+					"RestElement" ||
+				bind !== this.#bound
+			)
+				continue;
+			const init = d.init as Node;
+			if (!this.#taken.has(init)) {
+				this.#taken.add(init);
+				module.edits.wrap(init.start, init.end, `$sbFrom(${i},`, ")");
+			}
+			binders[at - 1] = (value) => {
+				if (!this.#isKnown(from[i])) return bind(value);
+				this.#rests.add(value as object);
+				return value;
+			};
+		}
+		into = Object.create(into, {
+			$sbFrom: { value: (i: number, value: unknown) => (from[i] = value) },
+		});
+		const result = await this.run(
+			into,
+			module.edits.slice(statement.start, statement.end),
+			names,
+		);
+		// What it returns, where it returns, is not what it declares.
+		const values =
+			result.known && !result.returned
+				? (result.value as unknown[])
+				: undefined;
+		for (const [i, name] of names.entries()) {
+			let value: unknown = NOT_KNOWN;
+			try {
+				if (values !== undefined) value = (binders[i] as Binder)(values[i]);
+			} catch {
+				// A value read through what is not known: a binder reads the object it binds.
+			}
+			Object.defineProperty(scope, name, {
+				configurable: true,
+				get: () => (value === NOT_KNOWN ? unknown() : value),
+				set: unknown,
+			});
+		}
+		return result;
+	}
+
+	/** The prototypes of what an object or array literal writes, without `__proto__:`. */
+	readonly #literal: Set<unknown>;
+
+	/**
+	 * A value written `as const`: it and the objects in it are frozen, as `readonly` keeps them;
+	 * a function or class in it, which it does not make readonly, is known only as itself, and
+	 * so is a prototype `__proto__:` gives.
+	 */
+	#frozen: Binder = (value) => {
+		if (
+			typeof value === "object" &&
+			value !== null &&
+			!Object.isFrozen(value)
+		) {
+			const prototype = Object.getPrototypeOf(value);
+			if (prototype !== null && !this.#literal.has(prototype))
+				Object.setPrototypeOf(value, opaque(prototype));
+			const items = value as Record<string, unknown>;
+			for (const [key, item] of Object.entries(items))
+				if (typeof item === "function") items[key] = opaque(item);
+				else this.#frozen(item);
+			Object.freeze(value);
+		}
+		return value;
+	};
+
+	/** The rests taken from what is known as it is, and the initializers that are passed in. */
+	readonly #rests = new WeakSet<object>();
+	readonly #taken = new WeakSet<Node>();
+	#isKnown = (value: unknown) =>
+		this.#rests.has(value as object) || this.hooks.isKnown(value);
+
+	/**
+	 * A value of the template's own, bound to a name: frozen, primitive, known as itself, or
+	 * bound already.
+	 */
+	#bound: Binder = (value) =>
+		(typeof value !== "object" && typeof value !== "function") ||
+		value === null ||
+		views.has(value) ||
+		Object.isFrozen(value) ||
+		this.#isKnown(value)
+			? value
+			: opaque(value);
+
+	/** What each name a statement declares is bound to, by what its source declares. */
+	#bindersOf(module: Module, statement: Node): Binder[] {
+		const names = declaredNames(statement);
+		const at = module.positions?.sourceOf(statement.start) ?? null;
+		const source = at === null ? undefined : module.declarations?.get(at);
+		if (module.declarations === null) {
+			// What the module runner gives: an import, which the module runner awaits.
+			const imported = (statement.declarations as Node[] | undefined)?.every(
+				(d) =>
+					module.keys.includes(
+						(((d.init as Node)?.argument as Node)?.callee as Node)
+							?.name as string,
+					),
+			);
+			return names.map(() => (imported ? plain : this.#bound));
+		}
+		switch (source?.type) {
+			case "VariableDeclaration":
+				if (source.kind !== "const") return names.map(() => notKnown);
+				return (statement.declarations as Node[]).flatMap((d, i) => {
+					const init = (source.declarations as Node[])[i]?.init as
+						| Node
+						| null
+						| undefined;
+					return patternNames(d.id as Node).map(() =>
+						isAsConst(init)
+							? this.#frozen
+							: init?.type === "ClassExpression" &&
+									(d.id as Node).type === "Identifier"
+								? this.#classOf(init)
+								: this.#bound,
+					);
+				});
+			case "FunctionDeclaration":
+				return [this.#bound];
+			case "ClassDeclaration":
+				return [this.#classOf(source)];
+			case "ExportDefaultDeclaration": {
+				const declaration = source.declaration as Node;
+				if (declaration.type === "ClassDeclaration")
+					return [this.#classOf(declaration)];
+				return [isAsConst(declaration) ? this.#frozen : this.#bound];
+			}
+			default:
+				// An import, an enum or namespace, or what Astro or Vite writes.
+				return names.map(() => plain);
+		}
+	}
+
+	/**
+	 * A class is known as itself, but its `static readonly` properties: their values as it is
+	 * defined. A decorator, which may replace the class, or a `static` block, which may set
+	 * them, leaves none.
+	 */
+	#classOf(source: Node): Binder {
+		const body = (source.body as Node).body as Node[];
+		const keys =
+			(source.decorators as Node[]).length > 0 ||
+			body.some((m) => m.type === "StaticBlock")
+				? []
+				: body.filter(
+						(m) =>
+							m.type === "PropertyDefinition" &&
+							m.static &&
+							m.readonly &&
+							!m.computed &&
+							!m.declare &&
+							(m.key as Node).type !== "PrivateIdentifier" &&
+							(m.decorators as Node[]).length === 0,
+					);
+		return (value) => {
+			const cls = value as Record<string, unknown>;
+			const known = new Map(
+				keys.map((m) => {
+					const key = (m.key as Node).name ?? (m.key as Node).value;
+					return [
+						key,
+						(isAsConst(m.value) ? this.#frozen : this.#bound)(
+							cls[key as string],
+						),
+					];
+				}),
+			);
+			const view = new Proxy(cls, {
+				...UNKNOWN_HANDLER,
+				get: (_, key) => (known.has(key) ? known.get(key) : unknown()),
+			});
+			views.add(view);
+			return view;
+		};
+	}
+
+	/** The module of code the module runner gives, with what its source map says of it. */
+	moduleOf(
+		runner: ModuleRunner,
+		{ id, file }: { id: string; file: string },
+		code: string,
+		keys: string[],
+	): Module {
+		const raw = runner.evaluatedModules.getModuleSourceMapById(id)?.map as
+			| SourceMapPayload
+			| undefined;
+		const source = (raw?.sourcesContent as (string | null)[] | undefined)?.[0];
+		let declarations: Map<number, Node> | null = null;
+		let template: Node | null = null;
+		let compiled: Module["compiled"] = null;
+		if (typeof source === "string") {
+			if (file.endsWith(".astro")) {
+				template = this.dependencies.parseAstro(source).ast;
+				const written = this.dependencies.compiled(id);
+				compiled = {
+					code: written.code,
+					positions: new Positions(
+						written.code,
+						new SourceMap(written.map),
+						source,
+						0,
+					),
+				};
+				// compiler-rs gives a template with none an empty frontmatter.
+				declarations = declarationsOf(
+					(template.frontmatter as Node).program as Node,
+				);
+			} else if (/\.[mc]?[jt]sx?$/.test(file))
+				// The parser reads the language from the file's extension.
+				declarations = declarationsOf(
+					this.dependencies.parseSync(file, source).program as unknown as Node,
+				);
+		}
+		return {
+			id,
+			file,
+			program: this.dependencies.parseSync(id, code, { lang: "js" })
+				.program as unknown as Node,
+			edits: new Edits(code),
+			positions:
+				raw && typeof source === "string"
+					? new Positions(
+							code,
+							new SourceMap(raw),
+							source,
+							// The realm's evaluator passes on Vite's.
+							runner.evaluator.startOffset as number,
+						)
+					: null,
+			declarations,
+			template,
+			compiled,
+			keys,
+		};
+	}
+
+	/** The exports of the modules that run as Vite runs them: Astro's runtime, and Node's. */
+	readonly #native = new WeakSet<object>();
+	/** Those exports as the realm's modules import them. */
+	readonly #imported = new WeakMap<object, object>();
+	#natively = false;
+
+	/** Loads modules as Vite runs them, outside the realm: what renders, which is not the template's. */
+	async natively<T>(load: () => Promise<T>): Promise<T> {
+		this.#natively = true;
+		try {
+			return await load();
+		} finally {
+			this.#natively = false;
+		}
+	}
+
+	/** An import of a module of the realm: the exports of one that runs outside it, bound. */
+	#importing(request: (...args: unknown[]) => Promise<object>) {
+		return async (...args: unknown[]) => {
+			const exports = await request(...args);
+			if (!this.#native.has(exports)) return exports;
+			let imported = this.#imported.get(exports);
+			if (imported === undefined) {
+				imported =
+					this.hooks.external(exports as Record<string, unknown>) ??
+					Object.fromEntries(
+						Object.entries(exports).map(([k, v]) => [k, this.#bound(v)]),
+					);
+				this.#imported.set(exports, imported);
+			}
+			return imported;
+		};
+	}
+
+	/** The evaluator the module runner runs modules with. */
+	evaluator(runner: () => ModuleRunner) {
+		const { moduleRunner } = this.dependencies;
+		const vite = new moduleRunner.ESModulesEvaluator();
+		const importKeys = [
+			moduleRunner.ssrImportKey,
+			moduleRunner.ssrDynamicImportKey,
+		];
+		return {
+			startOffset: vite.startOffset,
+			runExternalModule: async (file: string) => {
+				const exports = await vite.runExternalModule(file);
+				this.#native.add(exports);
+				return exports;
+			},
+			runInlinedModule: async (
+				context: Record<string, unknown>,
+				code: string,
+				node: { id: string; file: string },
+			) => {
+				if (this.#natively) {
+					await vite.runInlinedModule(context as never, code);
+					this.#native.add(context[moduleRunner.ssrModuleExportsKey] as object);
+					return;
+				}
+				const module = this.moduleOf(
+					runner(),
+					node,
+					code,
+					Object.keys(context),
+				);
+				// A name neither the realm nor the module declares is a global the server may
+				// define when it runs; one the module declares later is not set yet, as in V8.
+				const declared = new Set(
+					(module.program.body as Node[]).flatMap(declaredNames),
+				);
+				const scope = Object.create(
+					new Proxy(Object.create(null), {
+						has: (_, key) =>
+							typeof key === "string" &&
+							!declared.has(key) &&
+							!(key in this.#global),
+						get: (_, key) =>
+							key === Symbol.unscopables ? undefined : unknown(),
+						set: unknown,
+					}),
+				);
+				for (const [key, value] of Object.entries(context))
+					Object.defineProperty(scope, key, {
+						value: importKeys.includes(key)
+							? this.#importing(value as never)
+							: value,
+					});
+				this.modules.set(node.id, module);
+				instrumentFunctions(module);
+				this.hooks.instrument(module, scope);
+				for (const statement of inOrder(module.program.body as Node[]))
+					await this.declare(module, scope, statement);
+			},
+		};
+	}
+}

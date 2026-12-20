@@ -5,28 +5,56 @@ import { readFile } from "node:fs/promises";
 import { playwright } from "@vitest/browser-playwright";
 import type { Plugin } from "vite";
 import { configDefaults, defineConfig } from "vitest/config";
+import type { BrowserCommand } from "vitest/node";
 import { generateRuntimeModule } from "./src/codegen.ts";
-import { parseAstroBindings } from "./src/parser.ts";
+import { type Project, project } from "./tests/project.ts";
 
 const BROWSER_TESTS = "tests/**/*.browser.test.ts";
 
-/** `starbind:<path>` for tests/fixtures/<path>.astro, generated as the integration does. */
-function fixtureModules(): Plugin {
+/** tests/fixtures/<path>.astro in a project of Astro, started once and used one at a time. */
+function fixtures() {
+	let astro: Promise<Project> | undefined;
+	let turn: Promise<unknown> = Promise.resolve();
+	const inTurn = <T>(key: string, use: (p: Project, source: string) => T) => {
+		astro ??= project();
+		const started = astro;
+		const done = turn.then(async () =>
+			use(
+				await started,
+				await readFile(
+					new URL(`tests/fixtures/${key}.astro`, import.meta.url),
+					"utf8",
+				),
+			),
+		);
+		turn = done.catch(() => {});
+		return done;
+	};
 	const prefix = "\0starbind:";
-	return {
+	/** `starbind:<path>`, generated as the integration does: from the template as Astro renders it. */
+	const plugin: Plugin = {
 		name: "starbind-fixtures",
 		resolveId: (id) => (id.startsWith("starbind:") ? `\0${id}` : null),
 		async load(id) {
 			if (!id.startsWith(prefix)) return null;
 			const key = id.slice(prefix.length);
-			const source = await readFile(
-				new URL(`tests/fixtures/${key}.astro`, import.meta.url),
-				"utf8",
-			);
-			return generateRuntimeModule(key, parseAstroBindings(source).bindings);
+			const { bindings } = await inTurn(key, (p, source) => p.parse(source));
+			return generateRuntimeModule(key, bindings);
+		},
+		async buildEnd() {
+			await (await astro)?.close();
 		},
 	};
+	/** `commands.fixtureHtml(path, props)`: the template's HTML, as Astro renders it. */
+	const fixtureHtml: BrowserCommand<[string, Record<string, unknown>?]> = (
+		_,
+		key,
+		props,
+	) => inTurn(key, (p, source) => p.html(source, props));
+	return { plugin, commands: { fixtureHtml } };
 }
+
+const { plugin, commands } = fixtures();
 
 export default defineConfig({
 	test: {
@@ -47,7 +75,7 @@ export default defineConfig({
 			},
 			{
 				extends: true,
-				plugins: [fixtureModules()],
+				plugins: [plugin],
 				test: {
 					name: "browser",
 					include: [BROWSER_TESTS],
@@ -56,6 +84,7 @@ export default defineConfig({
 						provider: playwright(),
 						headless: true,
 						instances: [{ browser: "chromium" }],
+						commands,
 					},
 				},
 			},

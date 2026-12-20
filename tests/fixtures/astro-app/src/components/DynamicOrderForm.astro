@@ -11,8 +11,8 @@ const COUNT_ID = "selected-" + "count";
 	{showPromo && <div id="promo-banner">promo</div>}
 	<select id="plan-type"><option value="personal">personal</option></select>
 	<fieldset id="personal-fields" hidden></fieldset>
-	<div id="photo-cards">{photos.map((photo) => <button type="button" id={`photo-${photo}`}>{photo}</button>)}</div>
 	<output id={COUNT_ID}>0</output>
+	<div id="photo-cards">{photos.map((photo) => <button type="button" id={`photo-${photo}`}>{photo}</button>)}</div>
 </form>
 
 <script>

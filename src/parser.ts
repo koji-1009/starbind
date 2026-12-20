@@ -1,26 +1,34 @@
-// A .astro template → its bindings: the elements with an id, and what is wrong with them.
+// What a template renders, as its marks say, → its bindings: the elements with an id, and what
+// is wrong with them; and the ids a page renders twice for certain.
 
-import { parse } from "@astrojs/compiler-rs";
 import { resolveDomType, toCamelCaseIdentifier } from "./dom-types.ts";
 import {
-	type AstNode,
-	componentOf,
-	evaluateId,
-	frontmatterScope,
-	isNode,
-	type ModuleReader,
-	type ModuleSource,
-	type Scope,
-} from "./evaluate.ts";
-import {
+	asRead,
+	DROPPABLE,
 	end,
+	endTagStart,
 	holdsText,
 	isTemplate,
+	markupAt,
 	nextTag,
 	type OpenElements,
 	start,
+	type Tag,
 	textEnd,
 } from "./html.ts";
+import type { Module, Node } from "./realm.ts";
+import {
+	compiledOf,
+	type Hole,
+	type Instance,
+	MARK,
+	type Rendered,
+	type RenderedId,
+	type Renderer,
+	type Site,
+	sourceElement,
+	sourceNode,
+} from "./render.ts";
 
 export interface ElementBinding {
 	propName: string;
@@ -42,226 +50,56 @@ export interface BindingDiagnostic {
 	line: number;
 }
 
-/** An element with an id known at build time that a template always renders. */
-export interface RenderedId {
-	id: string;
-	tagName: string;
-	line: number;
-}
-
-/** A component a template always renders, and the markup it passes to each of its slots. */
-export interface RenderedComponent {
-	/** Its tag: `Card`, `UI.Card`. */
-	name: string;
-	line: number;
-	/** By slot name, `default` for children without `slot`. */
-	slots: Map<string, Rendered>;
-}
-
-/**
- * What a template, or the markup it passes to a slot, renders whenever it renders: the
- * elements with an id known at build time, the components, and its own `<slot>`s, by name.
- */
-export interface Rendered {
-	ids: RenderedId[];
-	components: RenderedComponent[];
-	slots: { name: string; line: number }[];
-}
-
 export interface ParsedAstroBindings {
 	bindings: ElementBinding[];
 	diagnostics: BindingDiagnostic[];
-	rendered: Rendered;
-	/** The module of the component a tag of `rendered` names, as the frontmatter imports it. */
-	componentOf: (tag: string) => ModuleSource | null;
-}
-
-function renderedNothing(): Rendered {
-	return { ids: [], components: [], slots: [] };
-}
-
-/** An expression without the parentheses around it. */
-function unwrap(node: unknown): unknown {
-	let inner = node;
-	while (isNode(inner) && inner.type === "ParenthesizedExpression")
-		inner = inner.expression;
-	return inner;
+	/** Where in the template the elements it renders for certain start, which a page counts once. */
+	counted: number[];
 }
 
 /**
- * The name of a JSX tag or attribute: `a`, `A.B`. The compiler gives every other name,
- * `xlink:href` and `set:html` included, as one `JSXIdentifier`.
+ * Where the browser's parser is at a point of the template: the elements open, the element
+ * whose content is text it is in, and the parts of the HTML that markup not finished yet spans
+ * (what `set:html` renders may leave a comment or a tag unfinished).
  */
-function getJsxName(node: AstNode): string {
-	return node.type === "JSXMemberExpression"
-		? `${getJsxName(node.object as AstNode)}.${getJsxName(node.property as AstNode)}`
-		: (node.name as string);
-}
-
-/** The first attribute of an element with a name; a spread (`{...props}`) names none. */
-function attributeNamed(opening: AstNode, name: string): AstNode | undefined {
-	return (opening.attributes as AstNode[]).find(
-		(a) => a.type === "JSXAttribute" && getJsxName(a.name as AstNode) === name,
-	);
-}
-
-/** An attribute's value: text, and for an expression, the values it leaves to run time. */
-interface WrittenValue {
-	/** The text as written in HTML (`x` in `a="x"`), or as an expression evaluates (`a={X}`). */
-	parts: string[];
-	/** The names of the values an expression leaves to run time, between `parts`. */
-	params: string[];
-	/** Whether it is written in HTML (`a="x"`, `a=x`): `a={…}` is not, and Astro escapes it. */
-	html: boolean;
-	/** Its text in the template: `"x"`, `{"x"}`. */
-	text: string;
-	/** Where in the template it starts. */
-	start: number;
-}
-
-/** A value's text when it is known at build time; else null. */
-function knownText(value: WrittenValue | null): string | null {
-	return value?.params.length === 0 ? (value.parts[0] as string) : null;
-}
-
-/** The value of an attribute written in HTML, without its quotes. */
-function unquote(text: string): string {
-	return /^["']/.test(text) ? text.slice(1, -1) : text;
-}
-
-/** The browser's input stream reads CR and CRLF as LF, and NUL in an attribute as U+FFFD. */
-function asRead(text: string): string {
-	return text.replace(/\r\n?/g, "\n").replaceAll("\0", "\uFFFD");
-}
-
-function isComponentTag(tagName: string): boolean {
-	return /^[A-Z]/.test(tagName) || tagName.includes(".");
-}
-
-/** Astro directives that replace an element's children. */
-const CONTENT_DIRECTIVES = new Set(["set:html", "set:text"]);
-
-/** Where in the template an element is. */
-interface Context {
-	/** Whether the element may be absent at run time: in `{…}`, a component's or a slot's children. */
-	conditional: boolean;
-	/** The names functions and classes around the element declare, which hide the frontmatter's. */
-	shadowed: ReadonlySet<string>;
-	/** The outermost ternary around the element, by the order it is visited in; null outside any. */
-	ternary: number | null;
-	/** What the element is rendered with: the template, or the markup passed to a slot. */
-	owner: Rendered;
-	/** Whether the element renders whenever its owner does: in no `{…}`, slot fallback or text. */
-	certain: boolean;
-}
-
-/** Content that may render any number of times, none included: never certain. */
-function optional(ctx: Context): Context {
-	return { ...ctx, conditional: true, certain: false };
+interface State {
+	open: OpenElements;
+	text: string | null;
+	tail: [number, number][];
+	/**
+	 * Whether HTML the build does not decide comes before: a value not known, or markup not
+	 * finished across all of what may render any number of times. Where the browser is after it
+	 * is not known: what it reads there, it may read otherwise.
+	 */
+	lost: boolean;
 }
 
 /**
- * HTML elements the browser drops, or merges into one it has, depending on the elements open
- * around them (`<tr>` outside a table, `<form>` in a form, a second `<body>`), which include
- * those of the page the component is placed in.
+ * The states that stand for where the browser may be after HTML the build does not decide, by
+ * the namespace an element after it may be in: HTML, SVG, MathML.
  */
-const DROPPABLE = new Set(
-	"html head body form select caption col colgroup tbody thead tfoot tr td th frame frameset".split(
-		" ",
-	),
-);
+const UNKNOWN: State[] = [[], ["svg"], ["math"]].map((tags) => ({
+	open: tags.flatMap((tag) => start([], tag, new Map(), false).open),
+	text: null,
+	tail: [],
+	lost: true,
+}));
 
-/** The names a binding pattern declares: `a`, `{ a, b: [c, ...d] = [] }`, `private a`. */
-function patternNames(pattern: unknown, names: Set<string>): void {
-	// Null in an array pattern's hole, and for a `catch` or function without one.
-	if (!isNode(pattern)) return;
-	switch (pattern.type) {
-		case "Identifier":
-			names.add(pattern.name as string);
-			break;
-		case "ObjectPattern":
-			for (const property of pattern.properties as AstNode[])
-				patternNames(
-					property.type === "Property" ? property.value : property,
-					names,
-				);
-			break;
-		case "ArrayPattern":
-			for (const element of pattern.elements as unknown[])
-				patternNames(element, names);
-			break;
-		case "RestElement":
-			patternNames(pattern.argument, names);
-			break;
-		case "AssignmentPattern":
-			patternNames(pattern.left, names);
-			break;
-		case "TSParameterProperty":
-			patternNames(pattern.parameter, names);
-			break;
-	}
-}
-
-const FUNCTIONS_AND_CLASSES = new Set([
-	"ArrowFunctionExpression",
-	"FunctionExpression",
-	"FunctionDeclaration",
-	"ClassExpression",
-	"ClassDeclaration",
-]);
-
-/** The names declared in a node, outside the functions and classes in it, which have their own. */
-function scopeNames(node: unknown, names: Set<string>): void {
-	if (Array.isArray(node)) {
-		for (const child of node) scopeNames(child, names);
-		return;
-	}
-	if (!isNode(node)) return;
-	switch (node.type) {
-		// A function or class declaration's name is declared around it, an expression's in it.
-		case "FunctionDeclaration":
-		case "ClassDeclaration":
-			patternNames(node.id, names);
-			return;
-		case "ArrowFunctionExpression":
-		case "FunctionExpression":
-		case "ClassExpression":
-			return;
-		case "VariableDeclarator":
-			patternNames(node.id, names);
-			break;
-		case "CatchClause":
-			patternNames(node.param, names);
-			break;
-	}
-	for (const value of Object.values(node)) scopeNames(value, names);
-}
-
-/**
- * The names a function or class declares in itself: its name, parameters, and the variables,
- * functions, classes and `catch`es in it, outside the functions and classes in it. In a
- * template, every declaration is in a function or class, so these are the names that may hide
- * a frontmatter's in it.
- */
-function declaredNames(node: AstNode, names: Set<string>): Set<string> {
-	patternNames(node.id, names);
-	for (const param of (node.params ?? []) as unknown[])
-		patternNames(param, names);
-	const { id, params, ...rest } = node;
-	scopeNames(Object.values(rest), names);
-	return names;
-}
-
-/**
- * The sets of elements the browser's parser may have open at a point of the template: one,
- * unless what renders before it may or may not close SVG or MathML.
- */
-type States = OpenElements[];
-
-function distinct(states: States): States {
+function distinct(states: State[]): State[] {
 	return [
-		...new Map(states.map((open) => [JSON.stringify(open), open])).values(),
+		...new Map(states.map((state) => [JSON.stringify(state), state])).values(),
 	];
+}
+
+/** Whether a state is another with more elements open after the same ones. */
+function opensMore(state: State, other: State): boolean {
+	const rest = (s: State) => JSON.stringify([s.text, s.tail, s.lost]);
+	return (
+		rest(state) === rest(other) &&
+		state.open.length > other.open.length &&
+		JSON.stringify(state.open.slice(0, other.open.length)) ===
+			JSON.stringify(other.open)
+	);
 }
 
 /**
@@ -295,6 +133,35 @@ function mayBeSame(a: string[], b: string[]): boolean {
 	return match(0, 0);
 }
 
+/** A mark in the rendered HTML, where it is once the marks are taken out. */
+interface Mark {
+	kind: string;
+	n: number;
+	at: number;
+}
+
+/** What renders around a part of the HTML: a `{…}`, the ways it may go, a component. */
+interface Region {
+	kind: string;
+	n: number;
+	items: Item[];
+	worlds: Item[][];
+	/** For a fork: the ids every way it may go renders. */
+	certain?: Set<string>;
+}
+
+type Item = { from: number; to: number } | Region;
+
+/** What a part of the HTML renders in: a region that may not render, forks, a `{…}`, components. */
+interface Walking {
+	maybe: boolean;
+	/** Whether it is what `set:html` renders, which the browser reads, but which binds nothing. */
+	raw: boolean;
+	forks: Region[];
+	hole: number;
+	instances: number[];
+}
+
 /** One element with an id, before elements with the same id are merged. */
 interface Occurrence {
 	parts: string[];
@@ -306,427 +173,493 @@ interface Occurrence {
 	propName: string;
 	tagName: string;
 	domTypes: string[];
+	/** Whether a spread not known may set its id, which makes it nullable. */
+	spread: boolean;
+	maybe: boolean;
+	forks: Region[];
+	/** Whether the browser may read its tag as text: it is an element in some states only. */
+	partial: boolean;
+	/** Whether it may not render: nullable. */
 	conditional: boolean;
-	start: number;
-	ternary: number | null;
-	/** Whether the browser keeps the element wherever it is placed: it is not `DROPPABLE`. */
-	kept: boolean;
+	/** The module that writes it, and where its tag starts in the source. */
+	module: Module;
+	at: number;
+	/** How many lines into the tag the `id` is. */
+	lines: number;
+	/** The components it renders in, outermost first. */
+	instances: number[];
+	droppable: boolean;
 }
 
-/**
- * The bindings of a template, and what is wrong with them. `read` reads the modules its
- * frontmatter imports, for the constants an `id` may use.
- */
-export function parseAstroBindings(
-	source: string,
-	read: ModuleReader = () => null,
-): ParsedAstroBindings {
-	// A template the compiler cannot read is Astro's to report: it compiles every file.
-	const { ast } = parse(source);
-	const constants: Scope = frontmatterScope((ast as AstNode).frontmatter, read);
+/** The HTML without its marks, the marks in it, and the regions they make. */
+function regions(html: string) {
+	let clean = "";
+	const inline: Mark[] = [];
+	const root: Region = { kind: "", n: 0, items: [], worlds: [] };
+	const stack = [root];
+	let from = 0;
+	let last = 0;
+	const flush = () => {
+		if (clean.length > from)
+			(stack.at(-1) as Region).items.push({ from, to: clean.length });
+		from = clean.length;
+	};
+	for (const m of html.matchAll(MARK)) {
+		clean += html.slice(last, m.index);
+		last = m.index + m[0].length;
+		const kind = m[1] as string;
+		const n = Number(m[2]);
+		const top = stack.at(-1) as Region;
+		if ("hfmrc".includes(kind)) {
+			flush();
+			const region: Region = { kind, n, items: [], worlds: [] };
+			top.items.push(region);
+			stack.push(region);
+		} else if (kind === "x") {
+			flush();
+			top.items.push({ kind, n, items: [], worlds: [] });
+		} else if (kind === "w") {
+			flush();
+			top.worlds.push(top.items);
+			top.items = [];
+		} else if ("HFMRC".includes(kind)) {
+			flush();
+			if (kind === "F") top.worlds.push(top.items);
+			stack.pop();
+		} else inline.push({ kind, n, at: clean.length });
+	}
+	clean += html.slice(last);
+	flush();
+	return { clean, inline, root };
+}
+
+/** An attribute's value as written: without its quotes. */
+function unquote(text: string): string {
+	return /^["']/.test(text) ? text.slice(1, -1) : text;
+}
+
+/** The words of an expression a parameter is named for (`item.id` → `item`, `id`). */
+function words(node: Node | null): string[] {
+	switch (node?.type) {
+		case "Identifier":
+			return [node.name as string];
+		case "MemberExpression": {
+			const property = node.property as Node;
+			const key = node.computed
+				? typeof property.value === "string"
+					? [property.value]
+					: []
+				: [property.name as string];
+			return [...words(node.object as Node), ...key];
+		}
+		case "CallExpression":
+			return words(node.callee as Node);
+		case "ChainExpression":
+		case "ParenthesizedExpression":
+		case "TSAsExpression":
+		case "TSSatisfiesExpression":
+		case "TSNonNullExpression":
+			return words(node.expression as Node);
+		default:
+			return [];
+	}
+}
+
+/** Whether a name can be a parameter's: Vite's parser reads a declaration of it in a module. */
+function isBindable(name: string, renderer: Renderer): boolean {
+	const { parseSync } = renderer.realm.dependencies;
+	return (
+		parseSync("starbind.js", `let ${name};`, {
+			lang: "js",
+			sourceType: "module",
+			showSemanticErrors: true,
+		}).errors.length === 0
+	);
+}
+
+/** Reads what a template rendered: its elements, in each state the browser may be in. */
+function read(rendered: Rendered) {
+	const { renderer } = rendered;
+	const { clean, inline, root } = regions(rendered.html);
+	const occurrences = new Map<number, Occurrence>();
+	const pending: {
+		module: Module;
+		at: number;
+		lines: number;
+		message: string;
+	}[] = [];
+	const marksIn = (from: number, to: number) =>
+		inline.filter((m) => m.at > from && m.at < to);
+
+	/** The occurrence of an element with an id, if it is bound. */
+	const occurrence = (
+		tag: Tag,
+		marks: Mark[],
+		ctx: Walking,
+	): Occurrence | null => {
+		const id = tag.attrs.find((a) => a.name === "id");
+		if (id === undefined || id.text === null) return null;
+		const site = inline.find((m) => m.kind === "e" && m.at === tag.start);
+		// An element written in the template: a spread before its id may set the id the
+		// browser keeps.
+		const spread = (m: Mark) =>
+			m.kind === "u" && renderer.holes[m.n]?.attribute === null;
+		if (site !== undefined && marks.some((m) => spread(m) && m.at < id.start))
+			return null;
+		const v = marks.find(
+			(m) =>
+				m.kind === "v" &&
+				m.at >= id.start &&
+				m.at <= id.start + (id.text as string).length,
+		);
+		const value = v === undefined ? null : (renderer.ids[v.n] as RenderedId);
+		const origin = (
+			site === undefined
+				? renderer.holes[value?.hole ?? ctx.hole]
+				: renderer.sites[site.n]
+		) as Site;
+		const { module } = origin;
+		const { positions } = compiledOf(module);
+		const at = (
+			site === undefined
+				? positions.sourceOf(origin.at, false)
+				: sourceElement(origin)
+		) as number;
+		const lines =
+			site === undefined
+				? 0
+				: clean.slice(tag.start, id.start).split("\n").length - 1;
+		const written = unquote(id.text);
+		// An id written in HTML: `&` may start a character reference, which this does not read.
+		if (value === null && written.includes("&")) {
+			pending.push({
+				module,
+				at,
+				lines,
+				message: `\`id="${written}"\` on <${tag.name}> has \`&\`, which the browser may read as a character reference: write the id as \`id={"…"}\`.`,
+			});
+			return null;
+		}
+		const text = asRead(value?.value ?? written);
+		const parts = text.split(/\uE000p\d+\uE001/);
+		const expression =
+			value?.hole === null || value === null
+				? null
+				: (renderer.holes[value.hole] as Hole).expression;
+		return {
+			parts,
+			params: [...text.matchAll(/\uE000p(\d+)\uE001/g)].map(
+				(m) => m[1] as string,
+			),
+			key: JSON.stringify(parts),
+			text:
+				expression === null
+					? `"${value?.value ?? written}"`
+					: `{${positions.source.slice(expression.start, expression.end)}}`,
+			propName: "",
+			tagName: "",
+			domTypes: [],
+			spread: site === undefined && marks.some((m) => m.kind === "s"),
+			maybe: ctx.maybe,
+			forks: ctx.forks,
+			partial: false,
+			conditional: false,
+			module,
+			at,
+			lines,
+			instances: ctx.instances,
+			droppable: false,
+		};
+	};
+
+	/** A tag's attributes as the parser keeps them, and those a mark in it sets at run time. */
+	const attributesOf = (tag: Tag, marks: Mark[]) => {
+		const attrs = new Map<string, string | null>(
+			tag.attrs.map((a) => [a.name, a.text === null ? "" : unquote(a.text)]),
+		);
+		for (const m of marks) {
+			const name = m.kind === "u" ? renderer.holes[m.n]?.attribute : null;
+			if (name && !attrs.has(name)) attrs.set(name, null);
+		}
+		return attrs;
+	};
+
+	/** Reads the tags of a part of the HTML in a state, and the elements with an id it reads. */
+	const tokenize = (
+		item: { from: number; to: number },
+		state: State,
+		ctx: Walking,
+		read: Set<Occurrence>,
+	): State[] =>
+		// Markup not finished spans this part again: all of what renders any number of times.
+		state.tail.some(([from, to]) => from >= item.from && to === item.to)
+			? UNKNOWN.map((s) => tokenizeIn(item, s, ctx, read))
+			: [tokenizeIn(item, state, ctx, read)];
+
+	const tokenizeIn = (
+		item: { from: number; to: number },
+		state: State,
+		ctx: Walking,
+		read: Set<Occurrence>,
+	): State => {
+		let { open, text } = state;
+		const { lost } = state;
+		let at = item.from;
+		// The HTML up to the part's end: markup it ends in is read on with the part after it.
+		const part = clean.slice(0, item.to);
+		const cdataIn = (elements: OpenElements) =>
+			(elements.at(-1)?.ns ?? "html") !== "html";
+		if (state.tail.length > 0) {
+			const spans: [number, number][] = [...state.tail, [item.from, item.to]];
+			const source = spans.map(([from, to]) => clean.slice(from, to)).join("");
+			// In an element whose content is text, the parts before may have begun its end tag; if
+			// they did not, they are text.
+			if (text !== null && textEnd(source, 0, text) === 0) text = null;
+			if (text !== null) {
+				if (endTagStart(source, 0, text) === 0)
+					return { open, text, tail: spans, lost };
+			} else {
+				const markup = markupAt(source, 0, cdataIn(open));
+				if (markup === null) return { open, text, tail: spans, lost };
+				at =
+					item.to -
+					source.length +
+					(typeof markup === "number" ? markup : markup.next);
+				// A tag a part before starts binds nothing.
+				if (typeof markup !== "number" && markup.isEnd)
+					open = end(open, markup.name);
+				else if (typeof markup !== "number") {
+					const covered: [number, number][] = [...state.tail, [item.from, at]];
+					const marks = covered.flatMap(([from, to]) => marksIn(from, to));
+					const placed = start(
+						open,
+						markup.name,
+						attributesOf(markup, marks),
+						markup.selfClosing,
+					);
+					open = placed.open;
+					if (holdsText(placed)) text = placed.tag;
+				}
+			}
+		}
+		for (;;) {
+			if (text !== null) {
+				const close = textEnd(part, at, text);
+				if (close >= item.to) {
+					const begun = endTagStart(part, at, text);
+					return {
+						open,
+						text,
+						tail: begun === null ? [] : [[begun, item.to]],
+						lost,
+					};
+				}
+				at = close;
+				text = null;
+			}
+			const tag = nextTag(part, at, cdataIn(open));
+			if (tag === null) return { open, text, tail: [], lost };
+			if (typeof tag === "number")
+				return { open, text, tail: [[tag, item.to]], lost };
+			at = tag.next;
+			if (tag.isEnd) {
+				open = end(open, tag.name);
+				continue;
+			}
+			const marks = marksIn(tag.start, tag.next);
+			const inTemplate = open.some(isTemplate);
+			const placed = start(
+				open,
+				tag.name,
+				attributesOf(tag, marks),
+				tag.selfClosing,
+			);
+			open = placed.open;
+			if (holdsText(placed)) text = placed.tag;
+			if (inTemplate || ctx.raw) continue;
+			let o = occurrences.get(tag.start);
+			const domType = resolveDomType(placed.tag, placed.ns);
+			if (o === undefined) {
+				const made = occurrence(tag, marks, ctx);
+				if (made === null) continue;
+				o = made;
+				o.tagName = placed.tag;
+				o.droppable = placed.ns === "html" && DROPPABLE.has(placed.tag);
+				occurrences.set(tag.start, o);
+			}
+			read.add(o);
+			o.partial ||= lost;
+			if (!o.domTypes.includes(domType)) o.domTypes.push(domType);
+		}
+	};
+
+	interface Walked {
+		states: State[];
+		keys: Set<string>;
+		list: Occurrence[];
+	}
+	const walk = (items: Item[], input: State[], ctx: Walking): Walked => {
+		let states = input;
+		const keys = new Set<string>();
+		const list: Occurrence[] = [];
+		for (const item of items) {
+			if (!("kind" in item)) {
+				const reads = states.map(() => new Set<Occurrence>());
+				states = distinct(
+					states.flatMap((s, i) =>
+						tokenize(item, s, ctx, reads[i] as Set<Occurrence>),
+					),
+				);
+				for (const o of new Set(reads.flatMap((r) => [...r]))) {
+					o.partial ||= reads.some((r) => !r.has(o));
+					if (!o.spread && !o.partial) {
+						keys.add(o.key);
+						if (o.params.length === 0 && !o.droppable) list.push(o);
+					}
+				}
+				continue;
+			}
+			if (item.kind === "x") {
+				states = UNKNOWN;
+				continue;
+			}
+			if (item.kind === "m") {
+				// What may render may render any number of times: it is read again in the states
+				// it leaves, until it leaves none it has not, or only the elements it left open
+				// each time open again. Each time it may close one more of the elements open
+				// before it; past that, what it leaves open keeps changing, and where the browser
+				// is after it the build does not decide.
+				const maybe = { ...ctx, maybe: true };
+				const passes = Math.max(...states.map((s) => s.open.length)) + 1;
+				let entering = states;
+				for (let pass = 1; ; pass++) {
+					const seen = new Set(states.map((s) => JSON.stringify(s)));
+					const fresh = distinct(
+						walk(item.items, entering, maybe).states,
+					).filter((s) => !seen.has(JSON.stringify(s)));
+					states = [...states, ...fresh];
+					if (fresh.every((s) => entering.some((e) => opensMore(s, e)))) break;
+					if (pass === passes) {
+						states = distinct([
+							...states,
+							...walk(item.items, UNKNOWN, maybe).states,
+							...UNKNOWN,
+						]);
+						break;
+					}
+					entering = fresh;
+				}
+				continue;
+			}
+			if (item.kind === "f") {
+				const results = item.worlds.map((world) =>
+					walk(world, states, { ...ctx, forks: [...ctx.forks, item] }),
+				);
+				states = distinct(results.flatMap((r) => r.states));
+				const [first, ...others] = results.map((r) => r.keys);
+				item.certain = new Set(
+					[...(first as Set<string>)].filter((key) =>
+						others.every((o) => o.has(key)),
+					),
+				);
+				for (const key of item.certain) keys.add(key);
+				list.push(...fewest(results.map((r) => r.list)));
+				continue;
+			}
+			const inner = walk(item.items, states, {
+				...ctx,
+				raw: item.kind === "r",
+				hole: item.kind === "h" ? item.n : ctx.hole,
+				instances:
+					item.kind === "c" ? [...ctx.instances, item.n] : ctx.instances,
+			});
+			states = inner.states;
+			for (const key of inner.keys) keys.add(key);
+			list.push(...inner.list);
+		}
+		return { states, keys, list };
+	};
+
+	const { list } = walk(
+		root.items,
+		[{ open: [], text: null, tail: [], lost: false }],
+		{
+			maybe: false,
+			raw: false,
+			forks: [],
+			hole: -1,
+			instances: [],
+		},
+	);
+	// In the order of the template: states read its parts in other orders.
+	const all = [...occurrences].sort(([a], [b]) => a - b).map(([, o]) => o);
+	for (const o of all)
+		o.conditional =
+			o.spread ||
+			o.partial ||
+			o.maybe ||
+			o.forks.some((f) => !(f.certain as Set<string>).has(o.key));
+	return { all, list, pending };
+}
+
+/** Of the elements each way a fork may go renders, those every way renders, in the first. */
+function fewest(lists: Occurrence[][]): Occurrence[] {
+	const counts = lists.map((list) => {
+		const count = new Map<string, number>();
+		for (const o of list) count.set(o.key, (count.get(o.key) ?? 0) + 1);
+		return count;
+	});
+	const seen = new Map<string, number>();
+	return (lists[0] as Occurrence[]).filter((o) => {
+		const n = (seen.get(o.key) ?? 0) + 1;
+		seen.set(o.key, n);
+		return counts.every((count) => (count.get(o.key) ?? 0) >= n);
+	});
+}
+
+/** The line of what a module's source writes `lines` lines into its tag. */
+function line(o: { module: Module; at: number; lines: number }): number {
+	return compiledOf(o.module).positions.lineOf(o.at) + o.lines;
+}
+
+/** The bindings and diagnostics of what a template rendered on its own. */
+export function parseAstroBindings(rendered: Rendered): ParsedAstroBindings {
+	const { renderer } = rendered;
+	const { all, list, pending } = read(rendered);
 	const errors = new Map<string, BindingDiagnostic>();
-	/** The line of an offset, which counts UTF-16 code units, as a string does. */
-	const lineOf = (at: number) => source.slice(0, at).split("\n").length;
-	/** A diagnostic about the text at an offset. */
-	const error = (message: string, at: number) =>
-		errors.set(`${at} ${message}`, { message, line: lineOf(at) });
+	const error = (message: string, line: number) =>
+		errors.set(`${line} ${message}`, { message, line });
+	for (const p of pending) error(p.message, line(p));
 
 	const occurrences: Occurrence[] = [];
-	/** The ternaries visited, which number their branches. */
-	let ternaries = 0;
-
-	/** The value of an attribute, else null for one that renders none. */
-	function readValue(attr: AstNode, ctx: Context): WrittenValue | null {
-		const value = attr.value;
-		if (!isNode(value)) return null;
-		const at = value.start as number;
-		const text = source.slice(at, value.end as number);
-		if (value.type === "Literal")
-			return {
-				parts: [unquote(text)],
-				params: [],
-				html: true,
-				text,
-				start: at,
-			};
-		const id = evaluateId(value.expression, constants, ctx.shadowed);
-		return id === null ? null : { ...id, html: false, text, start: at };
-	}
-
-	function readId(
-		written: WrittenValue,
-		tagName: string,
-		domTypes: string[],
-		ctx: Context,
-	): void {
-		const { conditional, certain, ternary } = ctx;
-		const parts = written.parts.map(asRead);
-		const { params } = written;
-		const occurrence = {
-			parts,
-			params,
-			key: JSON.stringify(parts),
-			text: written.text,
-			tagName,
-			domTypes,
-			start: written.start,
-			ternary,
-			kept: !DROPPABLE.has(tagName.toLowerCase()),
-		};
-		// An id set at run time is named for its text, else for its values; its function
-		// finds the element only if it is there.
-		if (params.length > 0) {
-			occurrences.push({
-				...occurrence,
-				propName:
-					toCamelCaseIdentifier(parts.join("-")) ||
-					toCamelCaseIdentifier(params.join("-")),
-				conditional: true,
-			});
-			return;
-		}
-		const value = parts[0] as string;
-		const propName = toCamelCaseIdentifier(value);
-		if (propName === "") {
-			error(
-				`\`id="${value}"\` on <${tagName}> has no letter or digit to name it by.`,
-				written.start,
-			);
-			return;
-		}
-		// In HTML, `&` may start a character reference, which the browser reads.
-		if (written.html && value.includes("&")) {
-			error(
-				`\`id="${value}"\` on <${tagName}> has \`&\`, which the browser may read as a character reference: write the id as \`id={"…"}\`.`,
-				written.start,
-			);
-			return;
-		}
-		occurrences.push({ ...occurrence, propName, conditional });
-		if (certain && occurrence.kept && once(ctx.owner, written.start))
-			ctx.owner.ids.push({ id: value, tagName, line: lineOf(written.start) });
-	}
-
-	/** Markup Astro renders as written (`is:raw`), from `from` to `to`, read as the browser does. */
-	function visitMarkup(
-		from: number,
-		to: number,
-		ctx: Context,
-		states: States,
-	): States {
-		const text = source.slice(0, to);
-		const found = new Map<
-			number,
-			{
-				id: WrittenValue;
-				tagName: string;
-				domTypes: Set<string>;
-				times: number;
+	for (const o of all) {
+		if (o.params.length === 0) {
+			o.propName = toCamelCaseIdentifier(o.parts[0] as string);
+			if (o.propName === "") {
+				error(
+					`\`id=${o.text}\` on <${o.tagName}> has no letter or digit to name it by.`,
+					line(o),
+				);
+				continue;
 			}
-		>();
-		const after: States = [];
-		for (const state of states) {
-			let open = state;
-			let at = from;
-			for (;;) {
-				const current = open.at(-1);
-				const tag = nextTag(
-					text,
-					at,
-					current !== undefined && current.ns !== "html",
-				);
-				if (tag === null) break;
-				at = tag.next;
-				if (tag.isEnd) {
-					open = end(open, tag.name);
-					continue;
-				}
-				const values = new Map<string, string | null>(
-					tag.attrs.map((a) => [
-						a.name,
-						a.text === null ? null : unquote(a.text),
-					]),
-				);
-				const inDocument = !open.some(isTemplate);
-				const placed = start(open, tag.name, values, tag.selfClosing);
-				open = placed.open;
-				const id = tag.attrs.find((a) => a.name === "id");
-				if (inDocument && id !== undefined && id.text !== null) {
-					const element = found.get(id.start) ?? {
-						id: {
-							parts: [unquote(id.text)],
-							params: [],
-							html: true,
-							text: id.text,
-							start: id.start,
-						},
-						tagName: tag.name,
-						domTypes: new Set<string>(),
-						times: 0,
-					};
-					element.domTypes.add(resolveDomType(placed.tag, placed.ns));
-					element.times++;
-					found.set(id.start, element);
-				}
-				if (holdsText(placed)) at = textEnd(text, at, placed.tag);
+		} else {
+			// Each value is named for its expression's words, else `value`; each once.
+			const names: string[] = [];
+			for (const p of o.params) {
+				const source = renderer.pieces[Number(p)] as Node;
+				let name = toCamelCaseIdentifier(words(source).join("-")) || "value";
+				if (!isBindable(name, renderer)) name += "Value";
+				let unique = name;
+				for (let n = 2; names.includes(unique); n++) unique = `${name}${n}`;
+				names.push(unique);
 			}
-			after.push(open);
+			o.params = names;
+			o.propName =
+				toCamelCaseIdentifier(o.parts.join("-")) ||
+				toCamelCaseIdentifier(names.join("-"));
 		}
-		for (const [, element] of [...found].sort(([a], [b]) => a - b))
-			readId(element.id, element.tagName, [...element.domTypes], {
-				...ctx,
-				conditional: ctx.conditional || element.times < states.length,
-				certain: ctx.certain && element.times === states.length,
-			});
-		return distinct(after);
+		occurrences.push(o);
 	}
-
-	/** The starts recorded into each owner: content visited more than once is recorded once. */
-	const recorded = new WeakMap<Rendered, Set<number>>();
-	function once(owner: Rendered, at: number): boolean {
-		const starts = recorded.get(owner) ?? new Set<number>();
-		recorded.set(owner, starts);
-		if (starts.has(at)) return false;
-		starts.add(at);
-		return true;
-	}
-
-	/**
-	 * The slot a `slot` or `name` attribute names: `default` without the attribute or a value
-	 * for it, else its text known at build time; null for one set at run time, which may be any.
-	 */
-	function slotName(attr: AstNode | undefined, ctx: Context): string | null {
-		if (attr === undefined || !isNode(attr.value)) return "default";
-		return knownText(readValue(attr, ctx));
-	}
-
-	function visitElement(node: AstNode, ctx: Context, states: States): States {
-		const opening = node.openingElement as AstNode;
-		const tagName = getJsxName(opening.name as AstNode);
-		const allAttrs = opening.attributes as AstNode[];
-		// A JSXSpreadAttribute (`{...props}`) names nothing to bind.
-		const attrs = allAttrs.filter((a) => a.type === "JSXAttribute");
-		const names = attrs.map((a) => getJsxName(a.name as AstNode));
-		// Astro processes a <style> itself, unless it is:inline. A <script> it processes has
-		// no attribute but `src`, so no id: one with an id is rendered as written.
-		if (tagName === "style" && !names.includes("is:inline")) return states;
-		const closing = node.closingElement as AstNode | null;
-		const visitChildren = (c: Context, s: States) =>
-			!names.includes("is:raw")
-				? visit(node.children, c, s)
-				: closing === null
-					? s
-					: visitMarkup(opening.end as number, closing.start as number, c, s);
-
-		// Astro renders set:html and set:text in place of the children of an element, a
-		// component or <Fragment>, but not of a <slot>.
-		const rendersChildren = !names.some((n) => CONTENT_DIRECTIVES.has(n));
-
-		// A component renders its children only where and if it has a <slot>, and the markup
-		// in its props where and if it chooses; a <slot> renders its own children when nothing
-		// fills it, and <Fragment> always. `<slot is:inline>` is an element.
-		if (tagName === "Fragment")
-			return rendersChildren ? visitChildren(ctx, states) : states;
-		if (tagName === "slot" && !names.includes("is:inline")) {
-			const name = slotName(attributeNamed(opening, "name"), ctx);
-			if (name !== null && ctx.certain && once(ctx.owner, node.start as number))
-				ctx.owner.slots.push({ name, line: lineOf(node.start as number) });
-			return visitOptional((s) => visitChildren(optional(ctx), s), states);
-		}
-		if (isComponentTag(tagName)) {
-			// Its children go to its slots: the one their `slot` names, else the default one; a
-			// slot named at run time may be any, so what is passed to it renders nowhere certain.
-			const component: RenderedComponent = {
-				name: tagName,
-				line: lineOf(node.start as number),
-				slots: new Map(),
-			};
-			if (ctx.certain && once(ctx.owner, node.start as number))
-				ctx.owner.components.push(component);
-			const slotOf = (child: unknown): Rendered => {
-				// An element that is all of `{…}` goes to the slot it names, as one written bare does.
-				const element =
-					isNode(child) && child.type === "JSXExpressionContainer"
-						? unwrap(child.expression)
-						: child;
-				const name = slotName(
-					isNode(element) && element.type === "JSXElement"
-						? attributeNamed(element.openingElement as AstNode, "slot")
-						: undefined,
-					ctx,
-				);
-				if (name === null) return renderedNothing();
-				const slot = component.slots.get(name) ?? renderedNothing();
-				component.slots.set(name, slot);
-				return slot;
-			};
-			const inSlot = (child: unknown): Context => ({
-				...ctx,
-				conditional: true,
-				owner: slotOf(child),
-			});
-			return visitOptional((s) => {
-				const afterProps = visit(allAttrs, optional(ctx), s);
-				if (!rendersChildren) return afterProps;
-				if (names.includes("is:raw"))
-					return visitChildren(inSlot(null), afterProps);
-				return (node.children as unknown[]).reduce(
-					(states: States, child) => visit(child, inSlot(child), states),
-					afterProps,
-				);
-			}, states);
-		}
-
-		// Attribute names are not case-sensitive, and the first of a name is the one kept.
-		const byName = new Map<string, AstNode>();
-		for (const [i, attr] of attrs.entries()) {
-			const name = (names[i] as string).toLowerCase();
-			if (!byName.has(name)) byName.set(name, attr);
-		}
-		const values = new Map<string, string | null>(
-			// Only a value known at build time tells how the browser parses the element.
-			[...byName].map(([name, attr]) => [
-				name,
-				knownText(readValue(attr, ctx)),
-			]),
-		);
-		const tag = tagName.toLowerCase();
-		const placed = states.map((s) => start(s, tag, values, false));
-
-		// A spread before the id may render an id of its own, which the browser keeps.
-		const idAttr = byName.get("id");
-		const id = idAttr === undefined ? null : readValue(idAttr, ctx);
-		if (
-			id !== null &&
-			!allAttrs
-				.slice(0, allAttrs.indexOf(idAttr as AstNode))
-				.some((a) => a.type === "JSXSpreadAttribute")
-		)
-			readId(
-				id,
-				tagName,
-				[...new Set(placed.map((p) => resolveDomType(p.tag, p.ns)))],
-				ctx,
-			);
-
-		// The browser makes no elements of text content, nor puts a <template>'s in the document.
-		const parsed = placed.filter(
-			(p) => rendersChildren && !holdsText(p) && !isTemplate(p),
-		);
-		const skipped = placed.filter((p) => !parsed.includes(p));
-		const after =
-			parsed.length === 0
-				? []
-				: visitChildren(
-						{
-							...ctx,
-							conditional: ctx.conditional || skipped.length > 0,
-							certain: ctx.certain && skipped.length === 0,
-						},
-						parsed.map((p) => p.open),
-					);
-		return distinct(
-			[...after, ...skipped.map((p) => p.open)].map((s) => end(s, tag)),
-		);
-	}
-
-	/**
-	 * Content rendered any number of times, none included. Each time it closes only elements
-	 * open before it, so the states repeat within as many times as there are such elements;
-	 * the bound also ends markup in `is:raw` that leaves elements open each time.
-	 */
-	function visitOptional(
-		visitContent: (states: States) => States,
-		states: States,
-	): States {
-		let all = states;
-		const bound = states.reduce((n, open) => n + open.length + 1, 0);
-		for (let times = 0; times < bound; times++) {
-			const next = distinct([...all, ...visitContent(all)]);
-			if (next.length === all.length) break;
-			all = next;
-		}
-		return all;
-	}
-
-	/**
-	 * `{test ? a : b}`: exactly one branch renders, so an id that each branch always renders
-	 * is always rendered. Any other element of a branch may be absent.
-	 */
-	function visitTernary(node: AstNode, ctx: Context, states: States): States {
-		const before = visitOptional(
-			(s) => visit(node.test, optional(ctx), s),
-			states,
-		);
-		const start = occurrences.length;
-		const inner = {
-			...ctx,
-			ternary: ctx.ternary ?? ternaries++,
-			certain: false,
-		};
-		const afterFirst = visitBranch(node.consequent, inner, before);
-		const first = occurrences.splice(start);
-		const afterSecond = visitBranch(node.alternate, inner, before);
-		const second = occurrences.splice(start);
-
-		const always = (list: Occurrence[]) =>
-			new Set(list.filter((o) => !o.conditional).map((o) => o.key));
-		const inFirst = always(first);
-		const inSecond = always(second);
-		for (const o of [...first, ...second])
-			if (!inFirst.has(o.key) || !inSecond.has(o.key)) o.conditional = true;
-		occurrences.push(...first, ...second);
-		return distinct([...afterFirst, ...afterSecond]);
-	}
-
-	/**
-	 * An expression that renders: `{…}` or a branch of a ternary. It always renders the element
-	 * it is, or a ternary's; anything else may render nothing, or many times.
-	 */
-	function visitBranch(node: unknown, ctx: Context, states: States): States {
-		const branch = unwrap(node) as AstNode;
-		if (branch.type === "ConditionalExpression")
-			return visitTernary(branch, ctx, states);
-		if (branch.type === "JSXElement" || branch.type === "JSXFragment")
-			return visit(branch, ctx, states);
-		return visitOptional((s) => visit(branch, optional(ctx), s), states);
-	}
-
-	function visit(node: unknown, ctx: Context, states: States): States {
-		if (Array.isArray(node))
-			return node.reduce((s: States, child) => visit(child, ctx, s), states);
-		if (!isNode(node)) return states;
-		switch (node.type) {
-			case "JSXElement":
-				return visitElement(node, ctx, states);
-			case "JSXExpressionContainer":
-				// `{…}` renders what its expression is, as a branch of a ternary does.
-				return visitBranch(node.expression, ctx, states);
-			default: {
-				// What a function or class declares hides the frontmatter's names inside it.
-				const inner = FUNCTIONS_AND_CLASSES.has(node.type)
-					? { ...ctx, shadowed: declaredNames(node, new Set(ctx.shadowed)) }
-					: ctx;
-				return Object.values(node).reduce(
-					(s: States, value) => visit(value, inner, s),
-					states,
-				);
-			}
-		}
-	}
-
-	const rendered = renderedNothing();
-	visit(
-		(ast as AstNode).body,
-		{
-			conditional: false,
-			shadowed: new Set(),
-			ternary: null,
-			owner: rendered,
-			certain: true,
-		},
-		[[]],
-	);
 
 	/** A binding typed by the element of an occurrence as well. */
 	const add = (binding: ElementBinding, o: Occurrence) => {
@@ -750,7 +683,8 @@ export function parseAstroBindings(
 					params: o.params,
 					tagNames: [o.tagName],
 					domTypes: [...o.domTypes],
-					isNullable: o.conditional,
+					// A function may be passed values no element's id is made of.
+					isNullable: o.conditional || o.params.length > 0,
 				},
 				first: o,
 			});
@@ -760,7 +694,7 @@ export function parseAstroBindings(
 		if (first.key !== o.key) {
 			error(
 				`ids ${first.text} and ${o.text} collide on "${propName}".`,
-				o.start,
+				line(o),
 			);
 			continue;
 		}
@@ -776,30 +710,79 @@ export function parseAstroBindings(
 			for (const o of occurrences)
 				if (mayBeSame(binding.parts, o.parts)) add(binding, o);
 
-	// An id renders twice for certain when two of what renders it always do: an element always
-	// rendered outside any ternary, or a ternary each of whose branches always renders it, in
-	// one of them. An element the browser may drop or merge is not certain to be there.
-	const renders = new Map<string, Occurrence[]>();
-	for (const o of occurrences) {
-		if (o.conditional || !o.kept) continue;
-		const sources = renders.get(o.key) ?? [];
-		if (o.ternary === null || !sources.some((s) => s.ternary === o.ternary))
-			sources.push(o);
-		renders.set(o.key, sources);
-	}
-	for (const [first, ...again] of renders.values())
-		for (const o of again)
+	// An id known at build time that renders twice for certain.
+	const firsts = new Map<string, Occurrence>();
+	for (const o of list) {
+		const first = firsts.get(o.key);
+		if (first === undefined) firsts.set(o.key, o);
+		else
 			error(
-				`\`id=${o.text}\` on <${o.tagName}> repeats the id of <${(first as Occurrence).tagName}> on line ${lineOf((first as Occurrence).start)}: both always render, and an id must be unique.`,
-				o.start,
+				`\`id=${o.text}\` on <${o.tagName}> repeats the id of <${first.tagName}> on line ${line(first)}: both always render, and an id must be unique.`,
+				line(o),
 			);
+	}
 
 	return {
 		bindings: [...bindings.values()].map((m) => m.binding),
 		diagnostics: [...errors.values()],
-		rendered,
-		// A tag in a function, which may name what the function declares, is never always
-		// rendered: the frontmatter's names are the ones a component of `rendered` uses.
-		componentOf: (tag) => componentOf(tag, constants),
+		counted: list.map((o) => o.at),
 	};
+}
+
+/**
+ * The ids a page renders twice for certain, with the components it renders. `counted` says
+ * whether a template's own check counts an element of it, which this does once a time it
+ * renders; `name` names a file as a diagnostic does.
+ */
+export function pageDiagnostics(
+	rendered: Rendered,
+	counted: (file: string, at: number) => boolean,
+	name: (file: string) => string,
+): BindingDiagnostic[] {
+	const { renderer, module: page } = rendered;
+	const { list } = read(rendered);
+	/**
+	 * The component written in the page that renders an element of another file: a page renders
+	 * another file's elements only through a component.
+	 */
+	const through = (o: Occurrence) =>
+		[...o.instances]
+			.reverse()
+			.map((n) => renderer.instances[n] as Instance)
+			.find((i) => renderer.holes[i.hole]?.module === page) as Instance;
+	/** The line of the page an element renders at: its own, or its component's tag's. */
+	const pageLine = (o: Occurrence) => {
+		if (o.module === page) return line(o);
+		const at = (renderer.holes[through(o).hole] as Hole).at;
+		const tag = sourceNode(page, at, "JSXOpeningElement") as Node;
+		return line({ module: page, at: tag.start, lines: 0 });
+	};
+	const describe = (o: Occurrence) =>
+		o.module === page
+			? `<${o.tagName}> on line ${line(o)}`
+			: `<${o.tagName}> at ${name(o.module.file)}:${line(o)} through <${through(o).name}> on line ${pageLine(o)}`;
+	// Of a template's own elements its own check counts, one a time it renders.
+	const owned = new Set<string>();
+	const counts = list.filter((o) => {
+		const owner = o.instances.at(-1);
+		const file =
+			owner === undefined ? page.file : renderer.instances[owner]?.file;
+		if (o.module.file !== file || !counted(file, o.at)) return true;
+		const key = `${owner} ${o.key}`;
+		if (owned.has(key)) return false;
+		owned.add(key);
+		return true;
+	});
+	const diagnostics: BindingDiagnostic[] = [];
+	const firsts = new Map<string, Occurrence>();
+	for (const o of counts) {
+		const first = firsts.get(o.key);
+		if (first === undefined) firsts.set(o.key, o);
+		else
+			diagnostics.push({
+				message: `id "${o.parts[0]}" renders twice on this page: ${describe(first)}, and ${describe(o)}.`,
+				line: pageLine(o),
+			});
+	}
+	return diagnostics;
 }

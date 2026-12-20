@@ -3,6 +3,22 @@
 
 import type { Namespace } from "./dom-types.ts";
 
+/**
+ * HTML elements the browser drops, or merges into one it has, depending on the elements open
+ * around them (`<tr>` outside a table, `<form>` in a form, a second `<body>`), which include
+ * those of the page the component is placed in.
+ */
+export const DROPPABLE: ReadonlySet<string> = new Set(
+	"html head body form select caption col colgroup tbody thead tfoot tr td th frame frameset".split(
+		" ",
+	),
+);
+
+/** The browser's input stream reads CR and CRLF as LF, and NUL in an attribute as U+FFFD. */
+export function asRead(text: string): string {
+	return text.replace(/\r\n?/g, "\n").replaceAll("\0", "\uFFFD");
+}
+
 /** An element the parser has open. */
 export interface OpenElement {
 	/** The tag name the element has: `div`, `foreignObject`. */
@@ -165,6 +181,8 @@ export interface TagAttribute {
 }
 
 export interface Tag {
+	/** Where the tag starts, at its `<`. */
+	start: number;
 	/** In lower case. */
 	name: string;
 	isEnd: boolean;
@@ -181,26 +199,33 @@ function isSpace(c: string | undefined): boolean {
 
 const COMMENT_END = /--!?>/g;
 
-/** Where the text after `<!…` starts: a comment, a CDATA section, or up to `>`. */
-function skipDeclaration(text: string, at: number, cdata: boolean): number {
+/**
+ * Where the text after `<!…` starts: a comment, a CDATA section, or up to `>`; null when the
+ * text ends in it.
+ */
+function skipDeclaration(
+	text: string,
+	at: number,
+	cdata: boolean,
+): number | null {
 	if (text.startsWith("<!--", at)) {
 		// `<!-->` and `<!--->` are whole comments.
 		const abrupt = /^-?>/.exec(text.slice(at + 4, at + 6));
 		if (abrupt !== null) return at + 4 + abrupt[0].length;
 		COMMENT_END.lastIndex = at + 4;
 		const close = COMMENT_END.exec(text);
-		return close === null ? text.length : close.index + close[0].length;
+		return close === null ? null : close.index + close[0].length;
 	}
 	if (cdata && text.startsWith("<![CDATA[", at)) {
 		const close = text.indexOf("]]>", at + 9);
-		return close < 0 ? text.length : close + 3;
+		return close < 0 ? null : close + 3;
 	}
 	return skipPast(text, ">", at);
 }
 
-function skipPast(text: string, char: string, at: number): number {
+function skipPast(text: string, char: string, at: number): number | null {
 	const i = text.indexOf(char, at);
-	return i < 0 ? text.length : i + 1;
+	return i < 0 ? null : i + 1;
 }
 
 /** The tag whose name starts at `nameAt`; null when the text ends in it. */
@@ -219,7 +244,15 @@ function readTag(text: string, nameAt: number, isEnd: boolean): Tag | null {
 		while (isSpace(text[j])) j++;
 		const c = text[j];
 		if (c === undefined) return null;
-		if (c === ">") return { name, isEnd, attrs, selfClosing, next: j + 1 };
+		if (c === ">")
+			return {
+				start: nameAt - (isEnd ? 2 : 1),
+				name,
+				isEnd,
+				attrs,
+				selfClosing,
+				next: j + 1,
+			};
 		if (c === "/") {
 			j++;
 			selfClosing = text[j] === ">";
@@ -256,35 +289,46 @@ function readTag(text: string, nameAt: number, isEnd: boolean): Tag | null {
 }
 
 /**
- * The next tag in `text` from `from`, read as the browser reads markup outside an element
- * whose content is text; null when there is none. Comments, doctypes and, with `cdata` (in
- * SVG and MathML), CDATA sections are skipped.
+ * The markup at `at`, a `<`, read as the browser reads markup outside an element whose
+ * content is text: a tag; else where the text after it starts, past a comment, a doctype, a
+ * CDATA section with `cdata` (in SVG and MathML), or the `<` when it is text; null when the
+ * text ends in it, as text that follows it may finish it.
+ */
+export function markupAt(
+	text: string,
+	at: number,
+	cdata: boolean,
+): Tag | number | null {
+	const next = text[at + 1];
+	if (next === undefined) return null;
+	if (next === "!") return skipDeclaration(text, at, cdata);
+	if (next === "?") return skipPast(text, ">", at);
+	const isEnd = next === "/";
+	const nameAt = isEnd ? at + 2 : at + 1;
+	if (/[A-Za-z]/.test(text.slice(nameAt, nameAt + 1)))
+		return readTag(text, nameAt, isEnd);
+	// `</>` is dropped, and `</` before anything but a letter starts a comment up to `>`;
+	// `<` before anything but a letter is text.
+	return isEnd ? skipPast(text, ">", nameAt) : nameAt;
+}
+
+/**
+ * The next tag in `text` from `from` ([markupAt]); where markup the text ends in starts; null
+ * when there is neither.
  */
 export function nextTag(
 	text: string,
 	from: number,
 	cdata: boolean,
-): Tag | null {
+): Tag | number | null {
 	let at = from;
 	for (;;) {
 		at = text.indexOf("<", at);
 		if (at < 0) return null;
-		const next = text[at + 1];
-		if (next === "!") {
-			at = skipDeclaration(text, at, cdata);
-			continue;
-		}
-		if (next === "?") {
-			at = skipPast(text, ">", at);
-			continue;
-		}
-		const isEnd = next === "/";
-		const nameAt = isEnd ? at + 2 : at + 1;
-		if (/[A-Za-z]/.test(text.slice(nameAt, nameAt + 1)))
-			return readTag(text, nameAt, isEnd);
-		// `</>` is dropped, and `</` before anything but a letter starts a comment up to `>`;
-		// `<` before anything but a letter is text.
-		at = isEnd ? skipPast(text, ">", nameAt) : nameAt;
+		const markup = markupAt(text, at, cdata);
+		if (markup === null) return at;
+		if (typeof markup !== "number") return markup;
+		at = markup;
 	}
 }
 
@@ -294,4 +338,18 @@ export function textEnd(text: string, from: number, tag: string): number {
 	const close = new RegExp(`</${tag}[\\t\\n\\f\\r />]`, "gi");
 	close.lastIndex = from;
 	return close.exec(text)?.index ?? text.length;
+}
+
+/**
+ * Where an end tag of the element whose content the text from `from` is may start, at the
+ * text's end, as text that follows it may finish it; null when there is none.
+ */
+export function endTagStart(
+	text: string,
+	from: number,
+	tag: string,
+): number | null {
+	const at = text.lastIndexOf("<");
+	if (tag === "plaintext" || at < from) return null;
+	return `</${tag}`.startsWith(text.slice(at).toLowerCase()) ? at : null;
 }
