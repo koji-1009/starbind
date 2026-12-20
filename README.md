@@ -131,7 +131,9 @@ For the full rules — build-time constants and what is left to run time, static
 bind(root: ParentNode): Refs;
 ```
 
-`bind` looks up the template's elements in `root`, an element or `document`, `root` included: the required ones when it runs, the others on each access or call. So a component rendered more than once binds each of its copies through its outermost element, `id` or not.
+`bind` looks up the template's elements in `root`, an element or `document`, `root` included: the required ones when it runs, the others on each access or call.
+
+A component rendered more than once on a page makes its ids of its props, since a page that renders an id twice for certain fails its check ([Diagnostics](#diagnostics)), and its references are functions of them ([ids set at run time](#references)). starbind does not find the copies or their props: the script, which runs once for all of them, finds each copy and passes the values its ids are made of, which the template can put in an attribute (`data-id={id}`).
 
 With `<ClientRouter />`, a component's script runs only once, and each navigation swaps in new elements. Call `bind` in an `astro:page-load` listener, which fires on the first load and after each navigation, so that the references are the current page's:
 
