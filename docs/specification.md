@@ -185,7 +185,7 @@ A component's template is the `.astro` file its import names, found with Vite's 
 - A component renders, each time, what its template renders for certain, in a frame of its own.
 - A component that renders itself renders nothing more within itself.
 - A component whose file is not found this way, such as a virtual module, renders nothing the check counts.
-- A component whose value is not known, or that is passed a slot named at run time, renders unknown HTML ([Unknown HTML](#unknown-html)).
+- A component whose value is not known, such as the one Astro makes of an SVG file (`import Icon from "./icon.svg"`), or that is passed a slot named at run time, renders unknown HTML ([Unknown HTML](#unknown-html)).
 
 #### Props
 

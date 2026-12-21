@@ -695,6 +695,24 @@ const Comp = ON > 0 ? A : B;
 		).toEqual([twice("a", "p", "A.astro:1", "Comp", 7)]);
 	});
 
+	test("the component Astro makes of an SVG file, whose value is not known, renders HTML not known: what follows it renders nothing certain", async () => {
+		// A rejection no one handles fails Vitest, as it ends `astro build`.
+		expect(
+			await check({
+				"C.astro": `<p id="c"></p>`,
+				"icon.svg": `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 8 8"><path id="c" /></svg>`,
+				"page.astro": `---
+import C from "./C.astro";
+import Icon from "./icon.svg";
+---
+<C />
+<b id="c"></b>
+<Icon />
+<C />`,
+			}),
+		).toEqual([twice("c", "p", "C.astro:1", "C", 5)]);
+	});
+
 	test("a tag whose value is a string renders an element of that name, with all its children", async () => {
 		expect(
 			await check({
