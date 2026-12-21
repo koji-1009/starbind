@@ -6,8 +6,9 @@
 		"astro",
 		"astro-integration",
 		"dom",
-		"binding",
-		"typescript"
+		"view-binding",
+		"typescript",
+		"tooling"
 	],
 	"homepage": "https://github.com/koji-1009/starbind#readme",
 	"bugs": "https://github.com/koji-1009/starbind/issues",
