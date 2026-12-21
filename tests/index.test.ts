@@ -623,6 +623,24 @@ export function bind(root) {
 			expect(writes()).toBe(1);
 		});
 
+		test("an edit that changes no declaration leaves the types file as it is, which an editor reads again each time it is written", async () => {
+			await astroDev();
+			const writes = typesWrites();
+			await write({ "src/components/Card.astro": `${CARD}<p></p>` });
+			// Changes are checked in the order Vite passes them: one after, then.
+			await write({ "src/New.astro": `<p id="fresh"></p>` });
+			await eventually(async () => {
+				expect(await types()).toContain('declare module "starbind:New"');
+			});
+			expect(writes()).toBe(1);
+			// Removed, it is written again.
+			await rm(typesFile);
+			await write({ "src/components/Card.astro": CARD });
+			await eventually(async () => {
+				expect(await types()).toContain('declare module "starbind:New"');
+			});
+		});
+
 		test("a rewrite waits for the one before it, so that the last change is the one written", async () => {
 			await astroDev();
 			// The first rewrite reads the files, then its write is held.

@@ -181,9 +181,14 @@ export default function starbind(): AstroIntegration {
 			for (const c of found.values())
 				c.files = c.files.filter((file) => present.has(file));
 			checked = found;
+			const declarations = blocks.join("\n");
+			// Left as it is when they do not change: an editor reads it again each time it is written.
+			const written = await fs.readFile(typesPath, "utf8").catch(() => null);
 			try {
-				await fs.mkdir(path.dirname(typesPath), { recursive: true });
-				await fs.writeFile(typesPath, blocks.join("\n"), "utf8");
+				if (declarations !== written) {
+					await fs.mkdir(path.dirname(typesPath), { recursive: true });
+					await fs.writeFile(typesPath, declarations, "utf8");
+				}
 			} catch (err) {
 				// node:fs throws only Errors.
 				logger.error((err as Error).message);
