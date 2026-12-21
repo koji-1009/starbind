@@ -69,7 +69,7 @@ A component's module is named by its path under `srcDir`, without `.astro`: `src
 ## Documentation
 
 - [Guide](https://github.com/koji-1009/starbind/blob/main/docs/guide.md): what each reference is, when it is `| null` or a function, `bind`, and where the types are written.
-- [Diagnostics](https://github.com/koji-1009/starbind/blob/main/docs/diagnostics.md): what fails the build, such as an id a page renders twice.
+- [Diagnostics](https://github.com/koji-1009/starbind/blob/main/docs/diagnostics.md): what fails `astro build`, `astro check` and `astro sync`, such as an id a page renders twice.
 - [Specification](https://github.com/koji-1009/starbind/blob/main/docs/specification.md): the exact rules for how a template is read and typed.
 
 ## Not supported

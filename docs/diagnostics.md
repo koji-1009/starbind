@@ -10,7 +10,7 @@ src/components/OrderForm.astro:3: …
 
 ## When they are reported
 
-- **`astro build`** fails on the first diagnostic.
+- **`astro build`, `astro check` and `astro sync`** fail on the first diagnostic.
 - **`astro dev`** still starts. The diagnostics are logged, and a script that imports the module of a component with one fails to load, so the error shows in the browser.
 - **Code the server runs** (a frontmatter, or a module it imports) may import a `starbind:` module too. starbind runs that code to read the templates, so the import gets the references from the last check, and never fails on a diagnostic.
 
