@@ -2,4 +2,5 @@ dist
 node_modules
 .astro
 .vitest
+coverage
 __screenshots__
