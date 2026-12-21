@@ -5,10 +5,11 @@
 	"keywords": [
 		"astro",
 		"astro-integration",
-		"dom",
-		"view-binding",
+		"tooling",
 		"typescript",
-		"tooling"
+		"type-safe",
+		"dom",
+		"querySelector"
 	],
 	"homepage": "https://github.com/koji-1009/starbind#readme",
 	"bugs": "https://github.com/koji-1009/starbind/issues",
