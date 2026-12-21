@@ -17,19 +17,26 @@ Each `id` in the template becomes a property of the object `bind` returns. There
 
 ## Required vs. nullable
 
-An element is **required** when the template always renders it: it is in the markup, or in every branch of a ternary (`{a ? <input id="x" /> : <textarea id="x" />}`). `bind` looks it up once, and throws if it is missing.
+An element is **required** when the template always renders it — it is in the markup, or in every branch of a ternary (`{a ? <input id="x" /> : <textarea id="x" />}`) — and no [unknown HTML](#elements-after-unknown-html) comes before it. `bind` looks it up once, and throws if it is missing.
 
 An element is **nullable** (`T | null`) when it may be absent: inside `{a && …}`, among a component's children or props, or in a `<slot>`'s fallback. It is looked up each time it is read, so an element added after `bind` is found, and a removed one is not kept.
 
-### Elements after HTML the build does not decide
+### Elements after unknown HTML
 
-Some HTML is only known when the page renders: what `{content}` or `{photos.map(…)}` renders, `set:html` of such a value, a `<slot>`, or a component. It may leave a comment, a `<textarea>` or an `<svg>` open, so every element after it is nullable, and typed in each namespace the browser may create it in (`HTMLButtonElement | SVGElement | MathMLElement`).
+**Unknown HTML** is HTML the build cannot know in advance:
 
-Put the elements your script needs before such HTML. In the README's example, `<output id="selected-count">` comes before the `<ul>` with the `.map`, so it stays required.
+- what a `{…}` renders when its value is not a [build-time constant](#build-time-constants), such as `{content}` or `{photos.map(…)}`;
+- what `set:html` renders when its value is not a build-time constant;
+- a `<slot>`;
+- a component.
+
+Unknown HTML may leave a comment, a `<textarea>` or an `<svg>` open. So every element after it is nullable, and is typed in each namespace the browser may create it in (`HTMLButtonElement | SVGElement | MathMLElement`).
+
+Put the elements your script needs before unknown HTML. In the [README's example](../README.md), `<output id="selected-count">` comes before the `<ul>` with the `.map`, so it stays required.
 
 ### Conditions decided at build time
 
-A condition that is a [build-time constant](#build-time-constants), such as `{SHOW && …}` with `const SHOW = true;` or `{import.meta.env.PROD ? … : …}`, is decided by starbind. Its content is typed as if the condition were not there, or, if it never renders, is not bound at all.
+starbind evaluates a condition that is a [build-time constant](#build-time-constants), such as `{SHOW && …}` with `const SHOW = true;`, or `{import.meta.env.PROD ? … : …}`. Content it renders is typed as if the condition were not there; content it never renders is not bound.
 
 ### A frontmatter `return`
 
@@ -41,7 +48,7 @@ An id rendered many times, such as inside `.map`, is still one reference, and `b
 
 ## Ids from build-time constants
 
-An `id={…}` whose value is a [build-time constant](#build-time-constants) is bound as if its text were written in the markup. Astro renders it with `String(value)`, and `null` or `undefined` renders no id. This lets you keep ids in one module, so that components do not reuse each other's:
+An `id={…}` whose value is a [build-time constant](#build-time-constants) is bound as if its text were written in the markup. Astro renders it with `String(value)`, and `null` or `undefined` renders no id. This lets you keep ids in one module, so that two components do not use the same id:
 
 ```ts
 // src/components/ids.ts
@@ -60,7 +67,7 @@ import { ORDER_IDS } from "./ids";
 
 ## Ids set at run time
 
-When an id depends on a value the build does not know, such as a `.map` item, the reference is a function. You pass the values, and it finds the element with that id on each call:
+When an id depends on a value that is not a build-time constant, such as a `.map` item, the reference is a function. You pass the values, and it finds the element with that id on each call:
 
 ```astro
 <div id="photo-cards">
@@ -78,7 +85,7 @@ When an id depends on a value the build does not know, such as a `.map` item, th
 starbind evaluates every expression whose value the build decides, as JavaScript would. These are **build-time constants**:
 
 - **The source:** literals, the frontmatter's `const`s, what imported modules export (found as Vite finds them: relative paths, aliases, packages; an `.astro` module's `export const`s; a JSON module's keys), objects and arrays written `as const`, `enum`s, `namespace`s, and the `static readonly` properties of classes.
-- **The standard library:** `String`, `Math.max`, `JSON.stringify`, `"a".toUpperCase()`, `[…].join()`, `new URL(…).pathname`, `new Map(…).get(k)`, and so on. Not what may return a different value for the same arguments (`Math.random`, what reads the locale, `Date`, `Intl`). Methods that change what they are passed (`push`, `Object.assign`, a global regular expression's `test`) are evaluated only on a value made in the same expression (`[1, 2].push(3)`, not `LIST.push(3)`).
+- **The standard library:** `String`, `Math.max`, `JSON.stringify`, `"a".toUpperCase()`, `[…].join()`, `new URL(…).pathname`, `new Map(…).get(k)`, and so on. Excluded: anything that may return a different value for the same arguments (`Math.random`, what reads the locale, `Date`, `Intl`). Methods that change what they are passed (`push`, `Object.assign`, a global regular expression's `test`) are evaluated only on a value made in the same expression (`[1, 2].push(3)`, not `LIST.push(3)`).
 - **The build:** `import.meta.env` as the server reads it (`MODE`, `DEV`, `PROD`, `SSR`, `BASE_URL`, `SITE`, and the variables of the env files and of the process), `Astro.site` and `Astro.generator`.
 - **Where the template renders:** the props and slots it is passed (`Astro.props`, `Astro.slots.has(name)`), and the route that renders its page (`Astro.routePattern`, `Astro.isPrerendered`, `Astro.params` of a route with no parameter).
 - **Operators** on these: arithmetic, comparisons, `!`, `typeof`, `?:`, `&&`, `||`, `??`, `?.`, `new`, template literals, and destructuring with defaults.
@@ -90,6 +97,12 @@ Two consequences:
 - **Types are per file.** A component's `Refs` hold for every page it is used on, so they cannot know the props a page passes: `{Astro.props.open && <dialog id="dlg" />}` is nullable. The [page check](diagnostics.md#in-a-page) does know them.
 - **Dev and build may differ.** `{import.meta.env.DEV && <p id="debug" />}` is required in `astro dev`, and never renders in `astro build`.
 
+## Modules
+
+A component's module is named by its path under `srcDir`, without `.astro`: `src/components/OrderForm.astro` is `starbind:components/OrderForm`.
+
+Importing a path outside `srcDir` fails. So does a client script's import of a path with no `.astro` file under `srcDir`; code the server runs gets a `bind` with no references instead.
+
 ## `bind`
 
 ```ts
@@ -100,7 +113,9 @@ bind(root: ParentNode): Refs;
 
 ### A component used more than once
 
-A page that renders the same id twice fails its [check](diagnostics.md#in-a-page), so a component placed more than once has to make its ids from its props. Its references are then [functions](#ids-set-at-run-time) of those props. starbind does not find the copies for you: the script, which runs once for all of them, finds each copy and passes the values its ids are made of. The template can put them in an attribute, such as `data-id={id}`.
+A page that renders the same id twice for certain fails its [check](diagnostics.md#in-a-page), so a component placed more than once has to make its ids from its props. Its references are then [functions](#ids-set-at-run-time) of those props.
+
+starbind does not find the copies for you. The script runs once for all copies: it has to find each copy itself, read the value its ids are made from, and pass it to the function. The template can expose that value in an attribute, such as `data-id={id}`.
 
 ### With `<ClientRouter />`
 
@@ -143,15 +158,13 @@ starbind injects `.astro/integrations/starbind/types.d.ts`, which references tha
 }
 ```
 
-Importing a path outside `srcDir` fails. So does a client script's import of a path with no `.astro` file under `srcDir`; code the server runs gets a `bind` with no references instead.
-
 ## A type you did not expect
 
 | You see                                            | Why                                                                                                                                                                      | Rules                                                                                                                                                                                                 |
 | -------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `T \| null` on an element the markup always has    | HTML the build does not decide comes before it; it is among a component's children or props, or in a `<slot>`'s fallback; or the frontmatter may return                  | [Required and nullable references](specification.md#required-and-nullable-references), [Unknown HTML](specification.md#unknown-html), [A frontmatter `return`](specification.md#a-frontmatter-return) |
-| `… \| SVGElement \| MathMLElement` on an HTML tag  | HTML the build does not decide may leave `<svg>` or `<math>` open; tags such as `<div>`, `<p>` and `<li>` stay HTML                                                      | [Tag types and namespaces](specification.md#tag-types-and-namespaces)                                                                                                                                 |
-| A function instead of an element                   | Its id has a value the build does not decide                                                                                                                             | [Ids set at run time](specification.md#ids-set-at-run-time)                                                                                                                                           |
+| `T \| null` on an element the markup always has    | Unknown HTML comes before it; it is among a component's children or props, or in a `<slot>`'s fallback; or the frontmatter may return                                    | [Required and nullable references](specification.md#required-and-nullable-references), [Unknown HTML](specification.md#unknown-html), [A frontmatter `return`](specification.md#a-frontmatter-return) |
+| `… \| SVGElement \| MathMLElement` on an HTML tag  | Unknown HTML before it may leave `<svg>` or `<math>` open; tags such as `<div>`, `<p>` and `<li>` stay HTML                                                              | [Tag types and namespaces](specification.md#tag-types-and-namespaces)                                                                                                                                 |
+| A function instead of an element                   | Its id has a value that is not a build-time constant                                                                                                                     | [Ids set at run time](specification.md#ids-set-at-run-time)                                                                                                                                           |
 | A function that also returns other elements' types | Its values could make their ids, and `bind` finds the first                                                                                                              | [Unions and repeated ids](specification.md#unions-and-repeated-ids)                                                                                                                                   |
-| A union of two interfaces                          | The id is on different tags, or in both branches of a ternary                                                                                                            | [Unions and repeated ids](specification.md#unions-and-repeated-ids)                                                                                                                                   |
+| A union of two interfaces                          | The id is on different tags, for example in the two branches of a ternary                                                                                                | [Unions and repeated ids](specification.md#unions-and-repeated-ids)                                                                                                                                   |
 | No reference at all                                | A build-time condition never renders it; the `id` comes after a spread; it is inside `<template>`, `<textarea>`, `set:html` or `set:text`; it is a component's `id` prop | [Which elements are bound](specification.md#which-elements-are-bound)                                                                                                                                 |

@@ -10,9 +10,9 @@ src/components/OrderForm.astro:3: …
 
 ## When they are reported
 
-- **`astro build`** fails.
-- **`astro dev`** still starts. The diagnostics are logged, and a script that imports the module of a component with one fails to load, which shows it in the browser.
-- **Code the server runs** (a frontmatter, or a module it imports) may import a module too. starbind runs that code to read the templates, so such an import gets the module as last read, and never fails on a diagnostic.
+- **`astro build`** fails on the first diagnostic.
+- **`astro dev`** still starts. The diagnostics are logged, and a script that imports the module of a component with one fails to load, so the error shows in the browser.
+- **Code the server runs** (a frontmatter, or a module it imports) may import a `starbind:` module too. starbind runs that code to read the templates, so the import gets the references from the last check, and never fails on a diagnostic.
 
 ## In a template
 
@@ -25,9 +25,9 @@ src/components/OrderForm.astro:3: …
 What depends on run time is not checked:
 
 - an id in one branch of a ternary, or in `{a && …}`, whose test is not a build-time constant;
-- an id in `.map`, after [HTML the build does not decide](guide.md#elements-after-html-the-build-does-not-decide), or set from a value;
+- an id in `.map`, after [unknown HTML](guide.md#elements-after-unknown-html), or set from a value;
 - elements that scripts or other components add;
-- elements the browser may drop or merge depending on where the component is placed (`<form>`, `<select>`, `<tr>`, `<body>`, …), unless the template keeps them, as a `<tr>` in its own `<table>`.
+- elements the browser may drop or merge depending on where the component is placed (`<form>`, `<select>`, `<tr>`, `<body>`, …), unless the template itself opens the element that keeps them, such as a `<tr>` inside its own `<table>`.
 
 ## In a page
 
@@ -42,7 +42,10 @@ Unlike a component's own types, the page check knows what each tag passes:
 
 - **Props and slots.** Each component is read with the props and slots its tag passes: `id={Astro.props.id}` with `<Toast id={Ids.toast} />`, a prop's default with `<Notice />`, `{Astro.slots.has("aside") && …}`. This follows components that pass them on (`<Toast id={Astro.props.target} />`, `<Toast {...Astro.props} />`, the `...rest` of `Astro.props`, `{...DEFAULTS}`).
 - **Which components count.** A component counts when it renders for certain and its file is found as Vite finds it (relative path, alias, package, or a module that re-exports it, as in `<UI.Card />`), or when a constant chooses it (`const Comp = WIDE ? Wide : Narrow;`). A tag whose value is a string renders that element (`const { as: Tag = "div" } = Astro.props;`), and `Fragment` renders its default slot.
-- **Slots.** Markup passed to a slot counts each time the component renders that `<slot>` for certain, including ids it repeats itself (`<Layout><h1 id="x" /><h2 id="x" /></Layout>`). A slot's fallback counts when nothing is passed to it. Children fill slots as Astro's compiler assigns them: `{SHOW && <p slot="aside" />}` fills `aside`, not the default slot, and `{OPEN ? <p slot="a" /> : <p slot="b" />}` the slot of the side its test takes. Markup passed as a prop counts where the component renders that prop. A slot named at run time (`slot={name}`) may be any, so neither it nor any fallback counts.
+- **Markup passed to a slot** counts each time the component renders that `<slot>` for certain, including ids it repeats itself (`<Layout><h1 id="x" /><h2 id="x" /></Layout>`). Children fill slots as Astro's compiler assigns them: `{SHOW && <p slot="aside" />}` fills `aside`, not the default slot, and `{OPEN ? <p slot="a" /> : <p slot="b" />}` fills the slot of the side its test takes.
+- **A slot's fallback** counts when nothing is passed to that slot.
+- **A slot named at run time** (`slot={name}`) may be any slot, so neither it nor any fallback counts.
+- **Markup passed as a prop** counts where the component renders that prop.
 - **Templates outside `srcDir`**, which have no check of their own, have their own repeated ids counted here.
 
 ## Reported by Astro

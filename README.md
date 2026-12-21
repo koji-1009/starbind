@@ -10,7 +10,7 @@ const plan = document.querySelector<HTMLSelectElement>("#plan-type")!;
 
 That line repeats three things the template already says: the id, the element's type, and that the element is always there. When the template changes, the script goes out of date without any error.
 
-starbind reads the template instead. For each `.astro` file under `srcDir`, it generates a module whose `bind()` returns the elements that have an `id`, each typed from the template:
+starbind is an Astro integration that reads the template instead. For each `.astro` file under `srcDir`, it generates a module whose `bind()` returns the elements that have an `id`, each typed from the template:
 
 ```astro
 ---
@@ -62,7 +62,7 @@ export default defineConfig({
 });
 ```
 
-Then run `astro sync` once, so that your editor sees the types before the dev server has run.
+Then run `astro sync` once, and again after a checkout, so that your editor sees the types before the dev server has run.
 
 A component's module is named by its path under `srcDir`, without `.astro`: `src/components/OrderForm.astro` is `starbind:components/OrderForm`. The integration has no options.
 
@@ -75,14 +75,14 @@ A component's module is named by its path under `srcDir`, without `.astro`: `src
 ## Not supported
 
 - Reaching another component's elements: a parent's, or those a child renders. Share an element by passing its reference in code.
-- Checking how pages combine components beyond ids rendered twice for certain: components chosen by values that are not build-time constants or rendered by a framework, and ids that only some renders repeat.
+- Checking how pages combine components beyond ids rendered twice for certain: components chosen by values that are not [build-time constants](https://github.com/koji-1009/starbind/blob/main/docs/guide.md#build-time-constants) or rendered by a framework, and ids that only some renders repeat.
 - Files other than `.astro` under `srcDir`: framework components (`.jsx`, `.vue`, `.svelte`, …), Markdown and MDX.
 - Following `<ClientRouter />` navigations: `bind` has to be called again for each page, and only on pages that render the component ([`bind`](https://github.com/koji-1009/starbind/blob/main/docs/guide.md#bind)).
 - Events, state and rendering: starbind changes neither the template nor the HTML it renders.
 
 ## What ships to the browser
 
-Only the generated modules: each is its `bind`, which imports nothing. Templates are read at build time, with your app's own Astro, Vite and compiler, and nothing from that is bundled. starbind has no dependencies of its own.
+Only the generated modules: each is its `bind`, which imports nothing. Templates are read at build time, with your app's own Astro, Vite and compiler, and none of it is bundled. starbind has no dependencies of its own.
 
 ## Requirements
 
