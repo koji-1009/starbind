@@ -1,6 +1,6 @@
 # Template specification
 
-Exact rules for how starbind reads a `.astro` template and types its `Refs`. For an overview and usage, see [README.md](../README.md).
+Exact rules for how starbind reads a `.astro` template and types its `Refs`. For an overview, see [README.md](../README.md); for usage, the [guide](guide.md); for what fails a build, [Diagnostics](diagnostics.md).
 
 Terms used throughout:
 
@@ -246,7 +246,7 @@ Each is reported in the page's lines, for example:
 - `<Toast id={Ids.toast} />` beside `<p id="toast" />`;
 - `<Cond open />` beside `<dialog id="dlg" />`, where `Cond` renders `{Astro.props.open && <dialog id="dlg" />}`.
 
-A build fails on the first. `astro dev` logs them, and checks the pages again when a file or the routes change.
+`astro build`, `astro check` and `astro sync` fail on the first. `astro dev` logs them, and checks the pages again when a file or the routes change.
 
 ## Build-time constants
 
@@ -321,7 +321,7 @@ These are not build-time constants:
 - `this` (but in a class's static initializer), a `#private` member, `instanceof`, `delete`, and `new` of anything but the standard library.
 - A name that a function or class around the expression declares, which hides the frontmatter's: `{items.map((PLAN) => <p id={PLAN} />)}`. A function or class declares its name (a declaration's, also in the function around it), its parameters, and the variables, function and class declarations and `catch` parameters in it; not those of the functions and classes in it.
 
-What throws, as JavaScript would (reading a property of `null`, `2n + 1`, `"a" in "b"`), fails the render.
+What throws, as JavaScript would (reading a property of `null`, `2n + 1`, `"a" in "b"`), is not a build-time constant either: it is left to run time, where it fails the render (`id={2n + 1}` is bound as the function `ui.value(value)`).
 
 ### Classes
 

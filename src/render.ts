@@ -1,6 +1,6 @@
 // What a template renders, rendered by Astro's runtime: each `{…}` runs on its own, in each way
 // its tests not known at build time may go, and what renders is marked with where it comes
-// from and with what is not known (README, "Required vs. nullable").
+// from and with what is not known (docs/guide.md, "Required vs. nullable").
 
 import { AsyncLocalStorage } from "node:async_hooks";
 import { createRequire } from "node:module";
