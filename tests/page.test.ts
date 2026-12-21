@@ -1,5 +1,5 @@
-import { afterAll, describe, expect, test } from "vitest";
-import { project } from "./project.ts";
+import { afterAll, beforeAll, describe, expect, test } from "vitest";
+import { type Project, project } from "./project.ts";
 
 const astro = await project();
 afterAll(() => astro.close());
@@ -711,6 +711,112 @@ import Icon from "./icon.svg";
 <C />`,
 			}),
 		).toEqual([twice("c", "p", "C.astro:1", "C", 5)]);
+	});
+
+	describe("a component with `server:defer`, a server island", () => {
+		let served: Project;
+		beforeAll(async () => {
+			// Astro renders an island only with an adapter.
+			served = await project({
+				adapter: {
+					name: "adapter",
+					hooks: {
+						"astro:config:done": ({ setAdapter }) => {
+							setAdapter({ name: "adapter", supportedAstroFeatures: {} });
+						},
+					},
+				},
+			});
+		});
+		afterAll(() => served.close());
+
+		test("renders its `fallback` slot: its own HTML is another request's", async () => {
+			expect(
+				await served.page({
+					"Avatar.astro": `<img id="avatar" /><slot />`,
+					"page.astro": `---
+import Avatar from "./Avatar.astro";
+---
+<Avatar server:defer>
+	<i id="inner"></i>
+	<p id="waiting" slot="fallback"></p>
+</Avatar>
+<Avatar server:defer />
+<b id="avatar"></b><b id="inner"></b><b id="waiting"></b>
+<Avatar />`,
+				}),
+			).toEqual([
+				`9: id "waiting" renders twice on this page: <p> on line 6, and <b> on line 9.`,
+				// What follows an island is known.
+				`10: id "avatar" renders twice on this page: <b> on line 9, and <img> at Avatar.astro:1 through <Avatar> on line 10.`,
+			]);
+		});
+
+		test("leaves the component whose template it is in as it is: read with the props and slots its tag passes, once within itself", async () => {
+			expect(
+				await served.page({
+					"Avatar.astro": `<img id="avatar" />`,
+					"Comment.astro": `---
+import Avatar from "./Avatar.astro";
+import Replies from "./Replies.astro";
+---
+<p id={Astro.props.id}></p>
+<Avatar server:defer><i id="waiting" slot="fallback"></i></Avatar>
+<slot /><Replies />`,
+					"Replies.astro": `---
+import Avatar from "./Avatar.astro";
+import Comment from "./Comment.astro";
+---
+<Avatar server:defer /><u id="replies"></u><Comment id="within" />`,
+					"page.astro": `---
+import Comment from "./Comment.astro";
+---
+<Comment id="first"><s id="passed"></s></Comment>
+<b id="first"></b><b id="waiting"></b><b id="passed"></b><b id="replies"></b><b id="within"></b>`,
+				}),
+			).toEqual([
+				twice("first", "p", "Comment.astro:5", "Comment", 4),
+				twice("waiting", "i", "Comment.astro:6", "Comment", 4),
+				`5: id "passed" renders twice on this page: <s> on line 4, and <b> on line 5.`,
+				twice("replies", "u", "Replies.astro:5", "Comment", 4),
+			]);
+		});
+
+		test("is any component Astro's runtime makes, with a file of its own or not; that of an `.html` file is none, and renders HTML not known", async () => {
+			expect(
+				await served.page({
+					"made.ts": `import { createComponent, render } from "astro/compiler-runtime";
+export const Made = createComponent(() => render\`<i id="made"></i>\`);`,
+					"part.html": `<i>part</i>`,
+					"Wait.astro": `<p id="waiting"></p>`,
+					"page.astro": `---
+import { Made } from "./made.ts";
+import Part from "./part.html";
+import Wait from "./Wait.astro";
+---
+<Made server:defer><p id="waiting" slot="fallback"></p></Made>
+<b id="made"></b>
+<Wait />
+<Part server:defer><Wait slot="fallback" /></Part>
+<Wait />`,
+				}),
+			).toEqual([
+				`8: id "waiting" renders twice on this page: <p> on line 6, and <p> at Wait.astro:1 through <Wait> on line 8.`,
+			]);
+		});
+	});
+
+	test("a component with a `transition:*` directive in its template is read with the props its tag passes", async () => {
+		expect(
+			await check({
+				"C.astro": `<p id={Astro.props.id} transition:name="title"></p>`,
+				"page.astro": `---
+import C from "./C.astro";
+---
+<C id="title" />
+<b id="title"></b>`,
+			}),
+		).toEqual([twice("title", "p", "C.astro:1", "C", 4)]);
 	});
 
 	test("a tag whose value is a string renders an element of that name, with all its children", async () => {
