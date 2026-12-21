@@ -281,9 +281,12 @@ export default function starbind(): AstroIntegration {
 						`[starbind] Cannot find Astro component for "${VIRTUAL_PREFIX}${moduleKey}".`,
 					);
 				const [diag] = result.diagnostics;
-				// A diagnostic fails the import.
+				// A diagnostic fails the import, and names the template's line: Vite shows its code.
 				if (diag !== undefined)
-					this.error(`[starbind] ${formatDiagnostic(absFile, diag)}`);
+					this.error({
+						message: `[starbind] ${formatDiagnostic(absFile, diag)}`,
+						loc: { file: absFile, line: diag.line, column: 0 },
+					});
 				return generateRuntimeModule(moduleKey, result.bindings);
 			},
 			// Vite calls it for an edited, added or removed file.

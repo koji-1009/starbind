@@ -268,14 +268,19 @@ declare module "starbind:x.astro.d/Card" {
 		await expect(astroBuild()).rejects.toThrow(`[starbind] ${COLLIDE("x")}`);
 	});
 
-	test("in dev a diagnostic is logged, so the server starts; loading the module fails", async () => {
+	test("in dev a diagnostic is logged, so the server starts; loading the module fails, with the template's line for the error overlay", async () => {
 		await write({ "src/Broken.astro": BROKEN("x") });
 		const { errors, module } = await astroDev();
 		expect(await types()).toContain('declare module "starbind:Broken"');
 		expect(errors).toEqual([COLLIDE("x")]);
-		await expect(module("starbind:Broken")).rejects.toThrow(
-			`[starbind] ${COLLIDE("x")}`,
-		);
+		const file = path.join(srcDir, "Broken.astro");
+		await expect(module("starbind:Broken")).rejects.toMatchObject({
+			message: `[starbind] ${COLLIDE("x")}`,
+			id: vitePath(file),
+			loc: { file, line: 2, column: 0 },
+			// Vite's, of the file's code around that line.
+			frame: expect.stringContaining('2  |  <p id="x_a"></p>\n'),
+		});
 	});
 
 	test("a template's imports are read as Vite resolves them, from the file each is imported by: relative paths, aliases, packages and virtual modules; a template that imports a module not found is Astro's to report", async () => {
