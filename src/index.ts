@@ -251,48 +251,51 @@ export default function starbind(): AstroIntegration {
 				started = true;
 				await check(logger);
 			},
-			resolveId(id) {
-				return id.startsWith(VIRTUAL_PREFIX) ? `\0${id}` : null;
+			resolveId: {
+				filter: { id: new RegExp(`^${VIRTUAL_PREFIX}`) },
+				handler: (id) => `\0${id}`,
 			},
-			async load(id) {
-				if (!id.startsWith(RESOLVED_VIRTUAL_PREFIX)) return null;
-				const moduleKey = id.slice(RESOLVED_VIRTUAL_PREFIX.length);
-				const absFile = path.resolve(srcDir, `${moduleKey}.astro`);
-				if (!isSourceFile(absFile))
-					this.error(
-						`[starbind] "${VIRTUAL_PREFIX}${moduleKey}" is outside srcDir.`,
-					);
-				// Code the server runs (a frontmatter, a module it imports), which the check runs as
-				// well, waits for no check and fails on nothing: its module is as last checked.
-				const onServer = this.environment.config.consumer === "server";
-				// In dev, after the check of the last change.
-				const result =
-					dev && !onServer
-						? await queued(async () => checked.get(absFile))
-						: checked.get(absFile);
-				if (dev) {
-					// An edit to the file, or to a module it reads, then reloads this module.
-					for (const ids of awaitedBy.values()) ids.delete(id);
-					for (const file of result?.files ?? [viteFile(absFile)]) {
-						this.addWatchFile(file);
-						if (result === undefined || result.diagnostics.length > 0)
-							awaitedBy.set(file, (awaitedBy.get(file) ?? new Set()).add(id));
+			load: {
+				filter: { id: new RegExp(`^${RESOLVED_VIRTUAL_PREFIX}`) },
+				async handler(id) {
+					const moduleKey = id.slice(RESOLVED_VIRTUAL_PREFIX.length);
+					const absFile = path.resolve(srcDir, `${moduleKey}.astro`);
+					if (!isSourceFile(absFile))
+						this.error(
+							`[starbind] "${VIRTUAL_PREFIX}${moduleKey}" is outside srcDir.`,
+						);
+					// Code the server runs (a frontmatter, a module it imports), which the check runs as
+					// well, waits for no check and fails on nothing: its module is as last checked.
+					const onServer = this.environment.config.consumer === "server";
+					// In dev, after the check of the last change.
+					const result =
+						dev && !onServer
+							? await queued(async () => checked.get(absFile))
+							: checked.get(absFile);
+					if (dev) {
+						// An edit to the file, or to a module it reads, then reloads this module.
+						for (const ids of awaitedBy.values()) ids.delete(id);
+						for (const file of result?.files ?? [viteFile(absFile)]) {
+							this.addWatchFile(file);
+							if (result === undefined || result.diagnostics.length > 0)
+								awaitedBy.set(file, (awaitedBy.get(file) ?? new Set()).add(id));
+						}
 					}
-				}
-				if (onServer)
-					return generateRuntimeModule(moduleKey, result?.bindings ?? []);
-				if (result === undefined)
-					this.error(
-						`[starbind] Cannot find Astro component for "${VIRTUAL_PREFIX}${moduleKey}".`,
-					);
-				const [diag] = result.diagnostics;
-				// A diagnostic fails the import, and names the template's line: Vite shows its code.
-				if (diag !== undefined)
-					this.error({
-						message: `[starbind] ${formatDiagnostic(absFile, diag)}`,
-						loc: { file: absFile, line: diag.line, column: 0 },
-					});
-				return generateRuntimeModule(moduleKey, result.bindings);
+					if (onServer)
+						return generateRuntimeModule(moduleKey, result?.bindings ?? []);
+					if (result === undefined)
+						this.error(
+							`[starbind] Cannot find Astro component for "${VIRTUAL_PREFIX}${moduleKey}".`,
+						);
+					const [diag] = result.diagnostics;
+					// A diagnostic fails the import, and names the template's line: Vite shows its code.
+					if (diag !== undefined)
+						this.error({
+							message: `[starbind] ${formatDiagnostic(absFile, diag)}`,
+							loc: { file: absFile, line: diag.line, column: 0 },
+						});
+					return generateRuntimeModule(moduleKey, result.bindings);
+				},
 			},
 			// Vite calls it for an edited, added or removed file.
 			async hotUpdate({ file, timestamp: at, modules }) {

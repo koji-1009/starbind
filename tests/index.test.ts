@@ -465,6 +465,16 @@ describe("the Vite plugin", () => {
 		});
 	});
 
+	test("names the ids it resolves and loads in its hooks' filters, so that Vite calls them for no other", async () => {
+		const { server } = await astroDev();
+		expect(
+			server.config.plugins.find((p) => p.name === "vite-plugin-starbind"),
+		).toMatchObject({
+			resolveId: { filter: { id: /^starbind:/ } },
+			load: { filter: { id: /^\0starbind:/ } },
+		});
+	});
+
 	test("loads the module of a component and, in astro dev, watches its file", async () => {
 		const { module } = await astroDev();
 		expect(
