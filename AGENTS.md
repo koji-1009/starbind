@@ -1,6 +1,6 @@
 # AGENTS.md
 
-How to change starbind without breaking `README.md`, which is the user-facing contract, and `docs/specification.md`, which holds its exact template rules.
+How to change starbind without breaking its user-facing contract: `README.md`, the overview; `docs/guide.md`, what each reference is and why; `docs/diagnostics.md`, what fails a build; and `docs/specification.md`, which holds the exact template rules.
 
 ## Scope
 
@@ -69,9 +69,9 @@ pnpm build    # dist/
 1. **Test first.** Reproduce with a failing test before touching `src/`.
 2. **Expectations are written by hand.** Generated code and declarations are compared whole.
 3. **Types follow the template**, as closely as TypeScript allows: an element is required only where the template always renders it.
-4. **What the build decides.** Every build-time constant is evaluated: an expression whose value the source and the build (its config, env, and the frame of props and slots a template renders in) decide, as JavaScript would compute it — not only a JavaScript `const` (`README.md`, "Build-time constants"). A diagnostic exists only where a file's types would otherwise not match what its template renders, or where its template, or a page with the components it renders, renders an id twice for certain. What depends on run time (values not decided, which elements render, how many times) is not a diagnostic.
+4. **What the build decides.** Every build-time constant is evaluated: an expression whose value the source and the build (its config, env, and the frame of props and slots a template renders in) decide, as JavaScript would compute it — not only a JavaScript `const` (`docs/guide.md`, "Build-time constants"). A diagnostic exists only where a file's types would otherwise not match what its template renders, or where its template, or a page with the components it renders, renders an id twice for certain. What depends on run time (values not decided, which elements render, how many times) is not a diagnostic.
 5. **100% coverage with behaviour tests.** Remove a branch no input reaches instead of testing it artificially.
-6. **The README is the contract.** A user-observable change (generated code, types, diagnostics) updates `README.md`, and `docs/specification.md` where it changes how a template is read, typed or looked up, in the same change.
+6. **The docs are the contract.** A user-observable change (generated code, types, diagnostics) updates, in the same change, `docs/specification.md` where it changes how a template is read, typed or looked up, and each of `README.md`, `docs/guide.md` and `docs/diagnostics.md` where it changes what that document states.
 7. **Biome** formats and lints (`pnpm format`); a `biome-ignore` needs a reason that holds.
 8. **Generated modules are tested in a browser.** A test of what runs in an app's page is named `*.browser.test.ts` and runs in Chromium through Playwright (`vitest.config.ts`); every other test runs in Node. `tests/astro.test.ts` runs in Node, because it starts Astro, and opens the fixture's page in Chromium itself.
 

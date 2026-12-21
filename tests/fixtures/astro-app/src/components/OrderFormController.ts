@@ -1,4 +1,4 @@
-// The types used from a .ts file, as README's "Using the types elsewhere" shows.
+// The types used from a .ts file, as the guide's "Using the types elsewhere" shows.
 
 import type { Refs } from "starbind:components/DynamicOrderForm";
 
