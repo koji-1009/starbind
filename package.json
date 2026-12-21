@@ -8,7 +8,6 @@
 		"tooling",
 		"typescript",
 		"type-safe",
-		"dom",
 		"querySelector"
 	],
 	"homepage": "https://github.com/koji-1009/starbind#readme",
