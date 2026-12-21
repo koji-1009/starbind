@@ -1416,6 +1416,23 @@ const { ...fromNull } = null;
 			]);
 		});
 
+		test("what `Temporal`, which Node has from 26, gives is left to run time, as what `Date` and `Intl` give: it reads the clock, the time zone or the locale", async () => {
+			const parsed = await parse(`---
+const YEAR = Temporal.Now.plainDateISO().year;
+const FORMAT = new Intl.NumberFormat().format(1);
+---
+<p id={\`now-\${Temporal.Now.instant().epochMilliseconds}\`}></p>
+<p id={\`date-\${Date.now()}\`}></p>
+<p id={\`year-\${YEAR}\`}></p>
+<p id={\`format-\${FORMAT}\`}></p>`);
+			expect(ids(parsed)).toEqual([
+				["now", "now-{TemporalNowInstantEpochMilliseconds}"],
+				["date", "date-{DateNow}"],
+				["year", "year-{YEAR}"],
+				["format", "format-{FORMAT}"],
+			]);
+		});
+
 		test("what changes what it is passed, or reads where a regular expression last matched, computes on a value made where it is called, and not on one bound to a name", async () => {
 			const parsed = await parse(`---
 const ARR = [1];
