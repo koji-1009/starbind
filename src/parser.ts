@@ -7,6 +7,7 @@ import {
 	end,
 	endTagStart,
 	holdsText,
+	isBoundary,
 	isTemplate,
 	markupAt,
 	nextTag,
@@ -77,14 +78,14 @@ interface State {
 
 /**
  * The states that stand for where the browser may be after HTML the build does not decide, by
- * the namespace an element after it may be in: HTML, SVG, MathML.
+ * the namespace an element after it may be in: HTML, SVG, MathML. An element with no name stands
+ * for all that HTML may leave open in SVG or MathML.
  */
-const UNKNOWN: State[] = [[], ["svg"], ["math"]].map((tags) => ({
-	open: tags.flatMap((tag) => start([], tag, new Map(), false).open),
-	text: null,
-	tail: [],
-	lost: true,
-}));
+const UNKNOWN: State[] = [
+	[],
+	[{ tag: "", ns: "svg" as const, takes: null }],
+	[{ tag: "", ns: "mathml" as const, takes: null }],
+].map((open) => ({ open, text: null, tail: [], lost: true }));
 
 function distinct(states: State[]): State[] {
 	return [
@@ -399,26 +400,60 @@ function read(rendered: Rendered) {
 		return attrs;
 	};
 
-	/** Reads the tags of a part of the HTML in a state, and the elements with an id it reads. */
+	/**
+	 * Reads the tags of a part of the HTML in each state the browser may be in before it, and
+	 * counts the states that read each element with an id: the states it may be in after it.
+	 */
 	const tokenize = (
 		item: { from: number; to: number },
-		state: State,
+		before: State[],
 		ctx: Walking,
-		read: Set<Occurrence>,
-	): State[] =>
+		read: Map<Occurrence, number>,
+	): State[] => {
 		// Markup not finished spans this part again: all of what renders any number of times.
-		state.tail.some(([from, to]) => from >= item.from && to === item.to)
-			? UNKNOWN.map((s) => tokenizeIn(item, s, ctx, read))
-			: [tokenizeIn(item, state, ctx, read)];
+		const again = ({ tail }: State) =>
+			tail.some(([from, to]) => from >= item.from && to === item.to);
+		/** The states to go on in, by where in the part. */
+		const reading = new Map([
+			[item.from, before.flatMap((s) => (again(s) ? UNKNOWN : [s]))],
+		]);
+		const after: State[] = [];
+		while (reading.size > 0) {
+			const from = Math.min(...reading.keys());
+			const states = reading.get(from) as State[];
+			reading.delete(from);
+			for (const state of states) {
+				const left = tokenizeIn({ from, to: item.to }, state, ctx, read);
+				if (!Array.isArray(left)) {
+					after.push(left);
+					continue;
+				}
+				// Of the states that read the end tag there, those after which the browser may be
+				// anywhere stand for all.
+				const [next, at] = left;
+				const met = reading.get(at) ?? [];
+				reading.set(
+					at,
+					next === UNKNOWN || met === UNKNOWN ? UNKNOWN : [...met, ...next],
+				);
+			}
+		}
+		return distinct(after);
+	};
 
+	/**
+	 * The state the part leaves the browser in; or, after HTML not known, the states an end tag
+	 * that may close what that HTML left open leaves it in, and where in the part it ends.
+	 */
 	const tokenizeIn = (
 		item: { from: number; to: number },
 		state: State,
 		ctx: Walking,
-		read: Set<Occurrence>,
-	): State => {
+		read: Map<Occurrence, number>,
+	): State | [State[], number] => {
 		let { open, text } = state;
 		const { lost } = state;
+		let next: State[] | null = null;
 		let at = item.from;
 		// The HTML up to the part's end: markup it ends in is read on with the part after it.
 		const part = clean.slice(0, item.to);
@@ -427,7 +462,15 @@ function read(rendered: Rendered) {
 		/** Reads a tag: the elements open after it, and the element whose content is text it opens. */
 		const place = (tag: Tag, marks: Mark[]): Placed | null => {
 			if (tag.isEnd) {
-				open = end(open, tag.name);
+				const left = end(open, tag.name);
+				// Where it closes none of the elements opened since HTML not known, it may close one
+				// that HTML left open, and the browser be anywhere; in an HTML element, it ignores it.
+				if (lost && isBoundary(tag.name))
+					next =
+						left === open && open.every((e) => e.ns !== "html")
+							? UNKNOWN
+							: [{ open: left, text: null, tail: [], lost }];
+				open = left;
 				return null;
 			}
 			const placed = start(
@@ -467,6 +510,7 @@ function read(rendered: Rendered) {
 			}
 		}
 		for (;;) {
+			if (next !== null) return [next, at];
 			if (text !== null) {
 				const close = textEnd(part, at, text);
 				if (close >= item.to) {
@@ -498,7 +542,7 @@ function read(rendered: Rendered) {
 				o = made;
 				occurrences.set(tag.start, o);
 			}
-			read.add(o);
+			read.set(o, (read.get(o) ?? 0) + 1);
 			o.partial ||= lost;
 			o.droppable ||= placed.droppable;
 			if (!o.domTypes.includes(domType)) o.domTypes.push(domType);
@@ -516,14 +560,11 @@ function read(rendered: Rendered) {
 		const list: Occurrence[] = [];
 		for (const item of items) {
 			if (!("kind" in item)) {
-				const reads = states.map(() => new Set<Occurrence>());
-				states = distinct(
-					states.flatMap((s, i) =>
-						tokenize(item, s, ctx, reads[i] as Set<Occurrence>),
-					),
-				);
-				for (const o of new Set(reads.flatMap((r) => [...r]))) {
-					o.partial ||= reads.some((r) => !r.has(o));
+				const read = new Map<Occurrence, number>();
+				const before = states.length;
+				states = tokenize(item, states, ctx, read);
+				for (const [o, count] of read) {
+					o.partial ||= count < before;
 					if (!o.spread && !o.partial) {
 						keys.add(o.key);
 						if (o.params.length === 0 && !o.droppable) list.push(o);

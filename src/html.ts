@@ -238,6 +238,19 @@ export function end(open: OpenElements, tag: string): OpenElements {
 	return i < 0 ? open : open.slice(0, i);
 }
 
+/**
+ * Whether an end tag, `tag` in lower case, is of an element whose content is in another
+ * namespace than what is around it: `<svg>`, `<math>`, and those in them whose content is HTML.
+ */
+export function isBoundary(tag: string): boolean {
+	return (
+		tag === "svg" ||
+		tag === "math" ||
+		SCOPE_ENDS.svg.has(SVG_TAG_NAMES.get(tag) ?? tag) ||
+		SCOPE_ENDS.mathml.has(tag)
+	);
+}
+
 /** An attribute of a tag. */
 interface TagAttribute {
 	/** In lower case. */
