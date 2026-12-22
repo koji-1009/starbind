@@ -275,7 +275,7 @@ starbind evaluates every expression the build decides, and leaves to run time on
 - **Operators**, as JavaScript evaluates them:
   - arithmetic, bitwise and comparison operators (`==` and `!=` converting as JavaScript does), `in`, `instanceof`, `!`, `-`, `+`, `~`, `typeof`, `void` and `delete`;
   - `?:`, `&&`, `||` and `??`, each decided by its test, or left side, when that is a constant; otherwise the whole is not a constant;
-  - `?.`, `( )`, `,`, `new` of the standard library, and `=`, whose value is the value it assigns (`(Astro.extra = "e")` is `"e"`);
+  - `?.`, `( )`, `,`, `new` of the standard library, or of a class without a constructor where it is written (`new (class { id = "card"; })().id`), and `=`, whose value is the value it assigns (`(Astro.extra = "e")` is `"e"`);
   - in the frontmatter, `await` of a value that is a build-time constant (`await Promise.resolve("a")` is `"a"`); what a `{…}` awaits is the request's, so the `{…}` is not known;
   - template literals, also tagged with `String.raw`; spreads into arrays, objects and calls;
   - destructuring (nested, of arrays, with defaults, a property `undefined` taking its default) of any value, each name bound only to the part it destructures (`const [first] = ["a", "b"];`, `const [, b] = "a-b".split("-");`);
@@ -319,7 +319,7 @@ These are not build-time constants:
 - The properties of an object with a getter, or with a spread or computed key that is not known.
 - The text of an object with its own `toString` or `valueOf`, or with `__proto__: …`, which sets its prototype.
 - A property an object may have without listing it: of `Astro`, of an import namespace, of a function. A property that an object written `as const` does not list, and that not every object has, is `undefined`.
-- `new` of anything but the standard library.
+- `new` of a class bound to a name, but in its own static initializers ([Classes](#classes)), and of any class with a constructor.
 - `this` in a function around the expression, which its call gives: `{items.map(function () { return <p id={this.id} />; }, options)}`. In an arrow function, it is the one around that function; in a class, it is known where the build makes the class or its object.
 - A name that a function or class around the expression declares, which hides the frontmatter's: `{items.map((PLAN) => <p id={PLAN} />)}`. A function or class declares its name (a declaration's, also in the function around it), its parameters, and the variables, function and class declarations and `catch` parameters in it; not those of the functions and classes in it.
 
