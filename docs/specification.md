@@ -80,6 +80,7 @@ Unknown HTML is:
 
 - what a `{…}` renders whose value is not a build-time constant (`{content}`, `{f()}`, `{items.map(…)}`, `{label || …}` where it renders `label`, a `{…}` with `await` in it);
 - what `set:html` renders of such a value;
+- what `define:vars` writes of such a value into a `<script>` (`<script define:vars={{ theme }}>`);
 - a `<slot>`;
 - a component, whose template the types do not read.
 
@@ -254,7 +255,7 @@ Each is reported in the page's lines, for example:
 starbind evaluates every expression the build decides, and leaves to run time only what it does not. A build-time constant is an expression whose value these alone decide, as JavaScript would compute it:
 
 - **The source**:
-  - literals; `undefined`, `NaN` and `Infinity`;
+  - literals; `undefined`, `NaN` and `Infinity`; `this`, which is `undefined`, as at the top of any module, where no function or class gives another ([Left to run time](#left-to-run-time));
   - the names the frontmatter declares at its top level with `const`, and its imports, each evaluated in turn (`const PREFIX = "order"; const PLAN = PREFIX + "-plan";`);
   - what the modules it imports export ([Imports](#imports));
   - objects and arrays written `as const`, and those in them;
@@ -273,9 +274,9 @@ starbind evaluates every expression the build decides, and leaves to run time on
 
   A template's types cannot know the frame, as they hold for every page it renders in; the page check knows it ([Pages](#pages)). `Astro.url`, `Astro.request` and the rest, which are the request's and which a rewrite may change, are not known.
 - **Operators**, as JavaScript evaluates them:
-  - arithmetic, bitwise and comparison operators (`==` and `!=` converting as JavaScript does), `in`, `!`, `-`, `+`, `~`, `typeof` and `void`;
+  - arithmetic, bitwise and comparison operators (`==` and `!=` converting as JavaScript does), `in`, `instanceof`, `!`, `-`, `+`, `~`, `typeof`, `void` and `delete`;
   - `?:`, `&&`, `||` and `??`, each decided by its test, or left side, when that is a constant; otherwise the whole is not a constant;
-  - `?.`, `( )`, `,`, `new` of the standard library, and `=`, whose value is the value it assigns (`(Astro.extra = "e")` is `"e"`);
+  - `?.`, `( )`, `,`, `new` of the standard library, or of a class without a constructor where it is written (`new (class { id = "card"; })().id`), and `=`, whose value is the value it assigns (`(Astro.extra = "e")` is `"e"`);
   - in the frontmatter, `await` of a value that is a build-time constant (`await Promise.resolve("a")` is `"a"`); what a `{…}` awaits is the request's, so the `{…}` is not known;
   - template literals, also tagged with `String.raw`; spreads into arrays, objects and calls;
   - destructuring (nested, of arrays, with defaults, a property `undefined` taking its default) of any value, each name bound only to the part it destructures (`const [first] = ["a", "b"];`, `const [, b] = "a-b".split("-");`);
@@ -299,7 +300,7 @@ Left out, as what may not return the same for the same arguments:
 - `Date`, `Intl` and `Temporal`, whose values depend on the clock, the time zone and the locale of the machine that renders, which the build does not decide;
 - `eval` and `Function`, which make code from a string: they throw ([Left to run time](#left-to-run-time)).
 
-What changes what it is passed (`Object.assign`, `Reflect.set`, `push`, `sort`, …), and `exec`, `test` and `lastIndex` of a global or sticky regular expression, which read and write where it last matched, are evaluated on a value made where they are called, which nothing else reads: `[1, 2].push(3)` is `3`, `Object.assign({ a: 1 }, { b: 2 })` is `{ a: 1, b: 2 }`, `/a/g.test("a")` is `true`, `/a/g.lastIndex` is `0`. On an object or regular expression bound to a name, they are not known ([Left to run time](#left-to-run-time)); on one written `as const`, which is frozen, a change throws, and is not known either.
+What changes what it is passed (`Object.assign`, `Reflect.set`, `push`, `sort`, …), `delete`, and `exec`, `test` and `lastIndex` of a global or sticky regular expression, which read and write where it last matched, are evaluated on a value made where they are called, which nothing else reads: `[1, 2].push(3)` is `3`, `Object.assign({ a: 1 }, { b: 2 })` is `{ a: 1, b: 2 }`, `delete { a: 1 }.a` is `true`, `/a/g.test("a")` is `true`, `/a/g.lastIndex` is `0`. On an object or regular expression bound to a name, they are not known ([Left to run time](#left-to-run-time)); on one written `as const`, which is frozen, a change throws, and is not known either.
 
 What they return:
 
@@ -319,14 +320,15 @@ These are not build-time constants:
 - The properties of an object with a getter, or with a spread or computed key that is not known.
 - The text of an object with its own `toString` or `valueOf`, or with `__proto__: …`, which sets its prototype.
 - A property an object may have without listing it: of `Astro`, of an import namespace, of a function. A property that an object written `as const` does not list, and that not every object has, is `undefined`.
-- `this` (but in a class's static initializer), a `#private` member, `instanceof`, `delete`, and `new` of anything but the standard library.
+- `new` of a class bound to a name, but in its own static initializers ([Classes](#classes)), and of any class with a constructor.
+- `this` in a function around the expression, which its call gives: `{items.map(function () { return <p id={this.id} />; }, options)}`. In an arrow function, it is the one around that function; in a class, it is known where the build makes the class or its object.
 - A name that a function or class around the expression declares, which hides the frontmatter's: `{items.map((PLAN) => <p id={PLAN} />)}`. A function or class declares its name (a declaration's, also in the function around it), its parameters, and the variables, function and class declarations and `catch` parameters in it; not those of the functions and classes in it.
 
 What throws, as JavaScript would (reading a property of `null`, `2n + 1`, `"a" in "b"`), is not a build-time constant either: it is left to run time, where it fails the render (`id={2n + 1}` is bound as the function `ui.value(value)`).
 
 ### Classes
 
-A class the frontmatter or a module declares (`class Ids {}`, `export class`, `const Ids = class {}`) renders its code, which is not a constant. Its `static readonly` properties, read as an object's (`Ids.toast`), are its values, fixed as the class is defined. In a static initializer, the class's name and `this` have the static properties defined before it, readonly or not, with the values they were defined with (``static readonly toast = `${Ids.prefix}-toast` ``, `this.prefix`).
+A class the frontmatter or a module declares (`class Ids {}`, `export class`, `const Ids = class {}`) renders its code, which is not a constant. Its `static readonly` properties, read as an object's (`Ids.toast`), are its values, fixed as the class is defined. In a static initializer, the class's name and `this` have the static properties defined before it, readonly or not, and `#private` ones too, with the values they were defined with (``static readonly toast = `${Ids.prefix}-toast` ``, `this.#prefix`).
 
 Not read:
 

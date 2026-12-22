@@ -504,7 +504,7 @@ class Self {
 				["selfThis", "self-this"],
 				["mFrom", "m-from"],
 				["private", "private"],
-				// A template has no `this` known.
+				// A template's `this` is `undefined`: reading a property of it throws.
 				["prefix", "{prefix}"],
 			]);
 		});
@@ -690,7 +690,7 @@ const IDS = { a: "a" } as const;
 			]);
 		});
 
-		test("operators, `in`, sequences, objects and arrays evaluate as JavaScript evaluates them", async () => {
+		test("operators, `in`, `this`, sequences, objects and arrays evaluate as JavaScript evaluates them", async () => {
 			const parsed = await parse(`---
 const { make } = Astro.props;
 const IDS = { a: "a" } as const;
@@ -709,6 +709,8 @@ const NP = { __proto__: null, a: "np" } as const;
 <p id={"a" in "str"}></p>
 <p id={IDS instanceof Object}></p>
 <p id={delete IDS.a}></p>
+<p id={\`delete-\${delete { a: 1 }.a}\`}></p>
+<p id={\`this-\${this}\`}></p>
 <p id={(0, "seq")}></p>
 <p id={\`g-\${NaN}-\${Infinity}\`}></p>
 <p id={\`s-\${S[0]}\${S[1]}-\${A2[0]}-\${PR.n}\`}></p>
@@ -729,6 +731,9 @@ const NP = { __proto__: null, a: "np" } as const;
 				// readonly property.
 				["value", "{value}"],
 				["true", "true"],
+				["deleteTrue", "delete-true"],
+				// As at the top of any module.
+				["thisUndefined", "this-undefined"],
 				["seq", "seq"],
 				["gNaNInfinity", "g-NaN-Infinity"],
 				// A string spreads its characters, an array its items, a number nothing.
@@ -740,6 +745,89 @@ const NP = { __proto__: null, a: "np" } as const;
 				// `__proto__: null` leaves the object no `toString`: rendering it throws.
 				["np", "np"],
 				["NP", "{NP}"],
+			]);
+		});
+
+		test("`this` in a function around the element is what its call gives, set at run time; in an arrow function, the template's own", async () => {
+			const parsed = await parse(`---
+const { f } = Astro.props;
+---
+{[1].map(() => <p id={\`arrow-\${typeof this}\`}></p>)}
+{[1].map(function () { return <p id={\`called-\${typeof this}\`}></p>; }, {})}
+{[1].map(function () { return <div>{this ? <p id="with"></p> : <b id="without"></b>}</div>; }, {})}
+{({ render() { return <p id={\`method-\${typeof this}\`}></p>; } }).render()}
+{f(class { static e = <p id={\`static-\${typeof this}\`}></p>; })}
+{[1].map(function () { return <p id={\`key-\${(class { static [typeof this] = "a"; }).object}\`}></p>; }, {})}
+{[1].map(() => { function declared() { return <p id={\`declared-\${typeof this}\`}></p>; } return declared.call({}); })}
+{f(class { static { this.e = <p id={\`block-\${typeof this}\`}></p>; } })}`);
+			expect(parsed.diagnostics).toEqual([]);
+			expect(
+				parsed.bindings.map((b) => [b.propName, idOf(b), b.isNullable]),
+			).toEqual([
+				["arrowUndefined", "arrow-undefined", true],
+				["called", "called-{value}", true],
+				["with", "with", true],
+				["without", "without", true],
+				["method", "method-{value}", true],
+				["static", "static-{value}", true],
+				["key", "key-{object}", true],
+				["declared", "declared-{value}", true],
+				["block", "block-{value}", true],
+			]);
+			// The build decides a class's own properties, set as it is defined or made.
+			const members =
+				await parse(`{(class { static e = <p id={\`static-\${typeof this}\`}></p>; }).e}
+{new (class { e = <p id={\`field-\${typeof this}\`}></p>; })().e}
+{[1].map(function () { return <p id={new (class { a = "in-function"; b = this.a; })().b}></p>; })}`);
+			expect(
+				members.bindings.map((b) => [b.propName, idOf(b), b.isNullable]),
+			).toEqual([
+				["staticFunction", "static-function", false],
+				["fieldObject", "field-object", false],
+				["inFunction", "in-function", true],
+			]);
+		});
+
+		test("a class makes an object of itself in its own static initializers, by its name or by `this`", async () => {
+			const parsed = await parse(`---
+class Card {
+	id = "card";
+	static readonly own = "own";
+	static readonly byName = \`\${new Card().id}-by-name\`;
+	static readonly byThis = \`\${new this().id}-by-this\`;
+}
+---
+<p id={Card.own}></p><p id={Card.byName}></p><p id={Card.byThis}></p>
+{(class { static Kind = class { id = "kind"; }; static e = <p id={new this.Kind().id}></p>; }).e}`);
+			expect(
+				parsed.bindings.map((b) => [b.propName, idOf(b), b.isNullable]),
+			).toEqual([
+				["own", "own", false],
+				["cardByName", "card-by-name", false],
+				["cardByThis", "card-by-this", false],
+				["kind", "kind", false],
+			]);
+		});
+
+		test("what the server makes, not the template (a `URL`, a copy of `structuredClone`, an error), is an instance of the standard library's classes; the namespace of an import is of none", async () => {
+			const parsed = await parse(`---
+import * as path from "node:path";
+try { new URL("no url"); } catch (err) { if (!(err instanceof TypeError)) return; }
+---
+<p id={\`namespace-\${path instanceof Object}\`}></p>
+<p id={\`url-\${new URL("https://a.example") instanceof URL}-\${new URL("https://a.example") instanceof Object}\`}></p>
+<p id={\`copy-\${structuredClone(["a"]) instanceof Array}-\${structuredClone(["a"]) instanceof Map}\`}></p>
+<p id={\`own-\${[] instanceof Array}-\${[] instanceof Map}-\${"a" instanceof String}-\${URL instanceof Function}\`}></p>
+{structuredClone(["a"]) instanceof Array ? <ul id="list"></ul> : <p id="text"></p>}`);
+			expect(parsed.diagnostics).toEqual([]);
+			expect(
+				parsed.bindings.map((b) => [b.propName, idOf(b), b.isNullable]),
+			).toEqual([
+				["namespaceFalse", "namespace-false", false],
+				["urlTrueTrue", "url-true-true", false],
+				["copyTrueFalse", "copy-true-false", false],
+				["ownTrueFalseFalseTrue", "own-true-false-false-true", false],
+				["list", "list", false],
 			]);
 		});
 
@@ -1615,6 +1703,7 @@ const f = (x) => x;
 		const sources = [
 			`<Fragment set:html={html} />`,
 			`<div set:html={html}></div>`,
+			`<script define:vars={{ label }}></script>`,
 			`{content}`,
 			`{f()}`,
 			`{label || "none"}`,

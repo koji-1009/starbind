@@ -27,6 +27,7 @@ An element is **nullable** (`T | null`) when it may be absent: inside `{a && …
 
 - what a `{…}` renders when its value is not a [build-time constant](#build-time-constants), such as `{content}` or `{photos.map(…)}`;
 - what `set:html` renders when its value is not a build-time constant;
+- what `define:vars` writes into a `<script>` when a value in it is not a build-time constant;
 - a `<slot>`;
 - a component.
 

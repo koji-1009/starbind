@@ -158,6 +158,20 @@ function ownNodes(node: unknown, type: string, caught = true): Node[] {
 	);
 }
 
+/** What gives the code in it a `this` of its own: an arrow function passes on the one around it. */
+const BINDS_THIS = new Set([
+	"FunctionDeclaration",
+	"FunctionExpression",
+	"PropertyDefinition",
+	"AccessorProperty",
+	"StaticBlock",
+]);
+/**
+ * The function that passes on such a `this`, named with where the code starts and one of the names
+ * declared in it: the value is its call's, which a template in it rendered on its own is without.
+ */
+const SELF = "$$self";
+
 /** The names a function declares for the code in it: its name, parameters and declarations. */
 function namesDeclaredBy(fn: Node): string[] {
 	const names = (fn.params as Node[]).flatMap(patternNames);
@@ -950,6 +964,11 @@ export class Renderer {
 				for (const e of quasi.expressions as Node[]) visitHole(e, shadowed);
 				return;
 			}
+			if (node.type === "ThisExpression") {
+				const self = shadowed.findLast((name) => name.startsWith(SELF));
+				// In parentheses, for `new this()`.
+				if (self) edits.wrap(node.start, node.end, `(${self}(`, "))");
+			}
 			if (node.type === "Identifier" && !shadowed.includes(node.name as string))
 				inHole?.names.add(node.name as string);
 			if (node.type === "MemberExpression" && !node.computed)
@@ -1012,13 +1031,19 @@ export class Renderer {
 					if (value !== test) visit(value, inHole, shadowed);
 				return;
 			}
+			const inner = [...shadowed];
+			if (FUNCTIONS.has(node.type)) inner.push(...namesDeclaredBy(node));
 			// A class expression's name is declared inside it.
-			const inner = FUNCTIONS.has(node.type)
-				? [...shadowed, ...namesDeclaredBy(node)]
-				: node.type === "ClassExpression" && node.id
-					? [...shadowed, (node.id as Node).name as string]
-					: shadowed;
-			for (const value of Object.values(node)) visit(value, inHole, inner);
+			if (node.type === "ClassExpression" && node.id)
+				inner.push((node.id as Node).name as string);
+			if (BINDS_THIS.has(node.type)) {
+				const self = SELF + node.start;
+				Object.defineProperty(scope, self, { value: (own: unknown) => own });
+				inner.push(self);
+			}
+			// The key of a class's property is code around it.
+			for (const [key, value] of Object.entries(node))
+				visit(value, inHole, key === "key" ? shadowed : inner);
 		};
 
 		const visitHole = (e: Node, shadowed: string[]) => {
