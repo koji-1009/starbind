@@ -518,6 +518,12 @@ ${order ? `${ids}\n` : ""}<Lay>${children}</Lay>${order ? "" : `\n${ids}`}`,
 					`{Astro.props.x ?? (OFF ? <p slot="a"></p> : <p slot="b"></p>)}`,
 				),
 			).toEqual([]);
+			// A falsy left side of `&&` passes none.
+			expect(
+				await twiceWith(
+					`{Astro.props.x && (OFF ? <p slot="a"></p> : <p slot="b"></p>)}`,
+				),
+			).toEqual(["fa", "fd"]);
 		});
 
 		test("an array's elements are collected, by their names, known or not; a spread may pass any", async () => {
@@ -526,6 +532,11 @@ ${order ? `${ids}\n` : ""}<Lay>${children}</Lay>${order ? "" : `\n${ids}`}`,
 					`{[, <p slot={N} id="pa"></p>, <p slot="b" id="pb"></p>]}`,
 				),
 			).toEqual(["fd", "pa", "pb"]);
+			expect(
+				await twiceWith(
+					`{[Astro.props.x && <p slot="a"></p>, <p slot="b" id="pb"></p>]}`,
+				),
+			).toEqual(["fd", "pb"]);
 			expect(await twiceWith(`{[<p slot="a" id="pa"></p>, ...rest]}`)).toEqual(
 				[],
 			);
