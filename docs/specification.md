@@ -238,7 +238,7 @@ A `<slot>` whose name is not known renders unknown HTML. `Astro.slots.has(name)`
 
 #### What the page check reports
 
-When a template under `srcDir` renders one id twice in its own elements, rendered once, that is the template's own diagnostic, and the page check counts only the first of the two. What a template renders from its props or its slots, or as markup another passed it, is no template's own, and the page check checks it. A template outside `srcDir` (a page an integration adds, a package's component) has no check of its own: the page check checks the ids it renders twice (`<i id="x" /><b id="x" />` in a package's component the page renders).
+When a template under `srcDir` renders one id twice in its own elements, rendered once, that is the template's own diagnostic, and the page check counts only the first of the two. What a template renders from its props or its slots, or as markup another passed it, is no template's own, and the page check checks it. A template outside `srcDir`, or in a `node_modules` in it (a page an integration adds, a package's component), has no check of its own: the page check checks the ids it renders twice (`<i id="x" /><b id="x" />` in a package's component the page renders).
 
 Each is reported in the page's lines, for example:
 

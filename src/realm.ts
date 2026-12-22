@@ -504,6 +504,8 @@ export class Realm {
 	};
 	/** The modules run, by their ids. */
 	readonly modules = new Map<string, Module>();
+	/** The modules run, by the object of their exports. */
+	readonly byExports = new WeakMap<object, Module>();
 	readonly hooks: Hooks;
 	readonly dependencies: Dependencies;
 	readonly #global: object;
@@ -963,6 +965,10 @@ export class Realm {
 							: value,
 					});
 				this.modules.set(node.id, module);
+				this.byExports.set(
+					context[moduleRunner.ssrModuleExportsKey] as object,
+					module,
+				);
 				instrumentFunctions(module);
 				this.hooks.instrument(module, scope);
 				for (const statement of inOrder(module.program.body as Node[]))

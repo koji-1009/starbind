@@ -46,6 +46,9 @@ async function existing(files: Iterable<string>): Promise<string[]> {
 	return found.flat();
 }
 
+/** Where the links in a folder's path lead; the path itself where there is no such folder. */
+const realPath = (dir: string) => fs.realpath(dir).catch(() => dir);
+
 const VIRTUAL_PREFIX = "starbind:";
 const RESOLVED_VIRTUAL_PREFIX = `\0${VIRTUAL_PREFIX}`;
 
@@ -59,12 +62,13 @@ const HEADER = [
 ];
 
 export default function starbind(): AstroIntegration {
-	// Set by astro:config:setup, which Astro runs first.
+	// Set as Vite has its config, before it starts, and named as it names every file: by where a
+	// link leads.
 	let srcDir: string;
 	let rootDir: string;
 	/**
 	 * A path as Vite names a file, in its ids and in the file hotUpdate is passed: with `/`, on
-	 * Windows too.
+	 * Windows too. Set by astro:config:setup, which Astro runs first.
 	 */
 	let viteFile: typeof import("vite").normalizePath;
 	/**
@@ -77,8 +81,9 @@ export default function starbind(): AstroIntegration {
 	/** `astro dev`: an error in the types fails no start; loading the module shows it. */
 	let dev: boolean;
 	/**
-	 * The pages' templates, from astro:routes:resolved: the project's and those integrations
-	 * add, each with what its route decides of `Astro` (of a page two routes render, nothing).
+	 * The pages' templates, by their paths from the root, from astro:routes:resolved: the
+	 * project's and those integrations add, each with what its route decides of `Astro` (of a
+	 * page two routes render, nothing).
 	 */
 	let pages = new Map<string, Route | null>();
 	/** What the pages were resolved from, to tell a change of them. */
@@ -139,7 +144,12 @@ export default function starbind(): AstroIntegration {
 	 */
 	async function check(logger: AstroIntegrationLogger): Promise<void> {
 		const files: string[] = [];
-		for await (const file of fs.glob("**/*.astro", { cwd: srcDir }))
+		// Where srcDir holds node_modules, a package's components are not the project's.
+		for await (const file of fs.glob("**/*.astro", {
+			cwd: srcDir,
+			exclude: (file) => path.basename(file) === "node_modules",
+			followSymlinks: true,
+		}))
 			files.push(path.join(srcDir, file));
 		files.sort();
 		// Astro starts a server before any build starts: `astro dev`'s, or the one a build syncs with.
@@ -153,6 +163,8 @@ export default function starbind(): AstroIntegration {
 			const blocks = [...HEADER];
 			// Only the templates there are: a removed one's module is not found.
 			const found = new Map<string, Checked>();
+			/** What each template counts itself, by its module's file: where a link leads. */
+			const counted = new Map<string, Set<number>>();
 			for (const absFile of files) {
 				const rendered = await templates.render(viteFile(absFile), false, null);
 				const result: Checked = {
@@ -161,6 +173,8 @@ export default function starbind(): AstroIntegration {
 						: parseAstroBindings(rendered)),
 					files: [...rendered.files],
 				};
+				if (rendered.html !== null)
+					counted.set(rendered.module.file, new Set(result.counted));
 				found.set(absFile, result);
 				report(absFile, result.diagnostics, logger, next);
 				blocks.push(
@@ -191,12 +205,10 @@ export default function starbind(): AstroIntegration {
 				// node:fs throws only Errors.
 				logger.error((err as Error).message);
 			}
-			const counted = new Map(
-				[...checked].map(([file, c]) => [viteFile(file), new Set(c.counted)]),
-			);
 			// The files read: the templates' modules, and those of what Astro reports.
 			const read = [...checked.values()].flatMap((c) => c.files);
-			for (const [page, route] of pages) {
+			for (const [entrypoint, route] of pages) {
+				const page = path.resolve(rootDir, entrypoint);
 				const rendered = await templates.render(viteFile(page), true, route);
 				read.push(...rendered.files);
 				const diagnostics =
@@ -316,21 +328,27 @@ export default function starbind(): AstroIntegration {
 				);
 				return awaiting.length === 0 ? undefined : [...modules, ...awaiting];
 			},
+			// Vite names its root by where a link leads, and so its files. Astro's root may be
+			// another, as where Vitest sets its own.
+			async configResolved({ root }) {
+				const given = fileURLToPath(astroConfig.root);
+				rootDir = path.resolve(
+					root,
+					path.relative(await realPath(root), await realPath(given)),
+				);
+				srcDir = path.resolve(
+					rootDir,
+					path.relative(given, fileURLToPath(astroConfig.srcDir)),
+				);
+			},
 		};
 	}
 
 	return {
 		name: "starbind",
 		hooks: {
-			"astro:config:setup": async ({
-				command,
-				config,
-				updateConfig,
-				logger,
-			}) => {
+			"astro:config:setup": async ({ command, updateConfig, logger }) => {
 				dev = command === "dev";
-				srcDir = fileURLToPath(config.srcDir);
-				rootDir = fileURLToPath(config.root);
 				viteFile = (await fromAstro("vite")).normalizePath;
 				updateConfig({
 					vite: {
@@ -381,15 +399,13 @@ export default function starbind(): AstroIntegration {
 				// checks: only other pages, or other routes, are a change of their own.
 				if (key === pagesKey) return;
 				pagesKey = key;
-				const byPage = Map.groupBy(resolved, (r) =>
-					path.resolve(rootDir, r.entrypoint),
-				);
+				const byPage = Map.groupBy(resolved, (r) => r.entrypoint);
 				pages = new Map(
-					[...byPage].map(([page, [first, ...others]]) => {
+					[...byPage].map(([entrypoint, [first, ...others]]) => {
 						// A group has a route.
 						const route = first as (typeof resolved)[number];
 						return [
-							page,
+							entrypoint,
 							others.length > 0
 								? null
 								: {
