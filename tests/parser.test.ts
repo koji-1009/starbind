@@ -2952,6 +2952,14 @@ const { show = ON } = Astro.props;
 			]);
 		});
 
+		test("import.meta.resolve gives what Node resolves", async () => {
+			const parsed = await parse(`---
+const url = import.meta.resolve("astro/package.json");
+---
+<p id={url.startsWith("file:") ? "file" : "other"}></p>`);
+			expect(ids(parsed)).toEqual([["file", "file"]]);
+		});
+
 		test("import.meta.env and Astro.site and Astro.generator are what the build sets", async () => {
 			const built = await project(
 				{ site: "https://example.com/docs/" },

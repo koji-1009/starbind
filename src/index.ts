@@ -11,7 +11,7 @@ import type {
 	AstroIntegration,
 	AstroIntegrationLogger,
 } from "astro";
-import type { Plugin, ViteDevServer } from "vite";
+import type { DevEnvironment, Plugin, ViteDevServer } from "vite";
 import {
 	generateRuntimeModule,
 	generateTypeDeclarationBlock,
@@ -23,15 +23,31 @@ import {
 	parseAstroBindings,
 } from "./parser.ts";
 import {
+	astroEnvironment,
 	type Compiled,
 	compiledTemplates,
 	fromAstro,
 	openTemplates,
 	type Route,
+	templateEnvironment,
 } from "./render.ts";
 
 /** What a check finds of a template, and the files it reads, as Vite names them. */
 type Checked = ParsedAstroBindings & { files: string[] };
+
+/** A Vite server. */
+interface Server {
+	environments: ViteDevServer["environments"];
+	/** The one of them the templates run in. */
+	templates: DevEnvironment;
+	/** Whether the build of `client` has started, which Vite starts with the server. */
+	started: boolean;
+	/**
+	 * Whether every plugin has been given it: until then one may refuse it, and the server before
+	 * it goes on. A build has none before it, and starts with one accepted.
+	 */
+	accepted: boolean;
+}
 
 /** The files of `files` that exist. */
 async function existing(files: Iterable<string>): Promise<string[]> {
@@ -66,11 +82,8 @@ export default function starbind(): AstroIntegration {
 	// link leads.
 	let srcDir: string;
 	let rootDir: string;
-	/**
-	 * A path as Vite names a file, in its ids and in the file hotUpdate is passed: with `/`, on
-	 * Windows too. Set by astro:config:setup, which Astro runs first.
-	 */
-	let viteFile: typeof import("vite").normalizePath;
+	/** The app's Astro's. Set by astro:config:setup, which Astro runs first. */
+	let vite: typeof import("vite");
 	/**
 	 * Set by astro:config:done, which Astro runs before it starts Vite, with the config every
 	 * integration's setup has updated.
@@ -88,17 +101,32 @@ export default function starbind(): AstroIntegration {
 	let pages = new Map<string, Route | null>();
 	/** What the pages were resolved from, to tell a change of them. */
 	let pagesKey = "";
-	/** The server whose SSR environment runs the modules: `astro dev`'s, or the one a build syncs with. */
-	let server: ViteDevServer | undefined;
-	/** What Astro's compile wrote for each template, as the server's SSR environment transformed it. */
-	const compiled: Compiled = new Map();
+	/** The servers Vite has made, until they close. */
+	let servers: Server[] = [];
+	/**
+	 * The server the templates run in, the last started: `astro dev`'s, or the one a build syncs
+	 * with. As an env file changes, Vite makes `astro dev`'s again before it closes the one there
+	 * is.
+	 */
+	const running = () =>
+		servers.findLast(({ started, accepted }) => started && accepted);
+	/** What Astro's compile wrote for each template, as the environments they run in transformed it. */
+	const compiled: Compiled = new WeakMap();
 
+	/**
+	 * A path as Vite names a file, in its ids and in the file hotUpdate is passed: with `/`, on
+	 * Windows too.
+	 */
+	const viteFile = (file: string) => vite.normalizePath(file);
 	const relFromRoot = (absFile: string) =>
 		viteFile(path.relative(rootDir, absFile));
 
 	/** `components/Card` for `<srcDir>/components/Card.astro`. */
 	const moduleKeyOf = (absFile: string) =>
 		viteFile(path.relative(srcDir, absFile)).replace(/\.astro$/, "");
+	/** The .astro file of the component a module is of, which may not be there. */
+	const templateOf = (id: string) =>
+		path.resolve(srcDir, `${id.slice(RESOLVED_VIRTUAL_PREFIX.length)}.astro`);
 	/** A .astro file under srcDir; any spelling of the path (Vite's, another drive's) is resolved first. */
 	const isSourceFile = (file: string) =>
 		file.endsWith(".astro") &&
@@ -113,6 +141,8 @@ export default function starbind(): AstroIntegration {
 	 * checks them before any module loads, and changes no file.
 	 */
 	let checked = new Map<string, Checked>();
+	/** The error of the last check in the dev server, where it failed. */
+	let failure: string | undefined;
 	/**
 	 * By file, as Vite names it, the ids of the modules that failed to load on a diagnostic after reading it:
 	 * Vite links no watched file to a module that failed, so hotUpdate reloads them.
@@ -135,14 +165,35 @@ export default function starbind(): AstroIntegration {
 		const messages = diagnostics.map((d) => formatDiagnostic(absFile, d));
 		next.set(of, messages);
 		if (!dev || isDeepStrictEqual(reported.get(of), messages)) return;
+		// Kept now, not as the check ends: a check another server cuts short has logged them too.
+		reported.set(of, messages);
 		for (const message of messages) logger.error(message);
+	}
+
+	/**
+	 * Has Vite load a component's module again where a check found the component other than
+	 * `before`: loading it waits for no check, so it may have been given what the one before found.
+	 */
+	function renew(before: typeof checked): void {
+		for (const { environments } of servers)
+			for (const { moduleGraph } of Object.values(environments))
+				for (const [id, module] of moduleGraph.idToModuleMap) {
+					if (!id.startsWith(RESOLVED_VIRTUAL_PREFIX)) continue;
+					const absFile = templateOf(id);
+					if (!isDeepStrictEqual(checked.get(absFile), before.get(absFile)))
+						moduleGraph.invalidateModule(module);
+				}
 	}
 
 	/**
 	 * Checks every template and page, and writes the declarations: each template's diagnostics
 	 * and bindings, rendered by Astro on its own, then each page's, with the components it renders.
+	 * It ends, with an error, once the templates run in another server.
 	 */
-	async function check(logger: AstroIntegrationLogger): Promise<void> {
+	async function check(
+		server: Server,
+		logger: AstroIntegrationLogger,
+	): Promise<void> {
 		const files: string[] = [];
 		// Where srcDir holds node_modules, a package's components are not the project's.
 		for await (const file of fs.glob("**/*.astro", {
@@ -152,12 +203,17 @@ export default function starbind(): AstroIntegration {
 		}))
 			files.push(path.join(srcDir, file));
 		files.sort();
-		// Astro starts a server before any build starts: `astro dev`'s, or the one a build syncs with.
 		const templates = await openTemplates(
-			server as ViteDevServer,
+			server.templates,
 			astroConfig,
 			compiled,
 		);
+		const render: typeof templates.render = async (...args) => {
+			const rendered = await templates.render(...args);
+			if (server !== running()) throw new Error("the server closed");
+			return rendered;
+		};
+		const before = checked;
 		try {
 			const next = new Map<string, string[]>();
 			const blocks = [...HEADER];
@@ -166,7 +222,7 @@ export default function starbind(): AstroIntegration {
 			/** What each template counts itself, by its module's file: where a link leads. */
 			const counted = new Map<string, Set<number>>();
 			for (const absFile of files) {
-				const rendered = await templates.render(viteFile(absFile), false, null);
+				const rendered = await render(viteFile(absFile), false, null);
 				const result: Checked = {
 					...(rendered.html === null
 						? { bindings: [], diagnostics: [], counted: [] }
@@ -209,7 +265,7 @@ export default function starbind(): AstroIntegration {
 			const read = [...checked.values()].flatMap((c) => c.files);
 			for (const [entrypoint, route] of pages) {
 				const page = path.resolve(rootDir, entrypoint);
-				const rendered = await templates.render(viteFile(page), true, route);
+				const rendered = await render(viteFile(page), true, route);
 				read.push(...rendered.files);
 				const diagnostics =
 					rendered.html === null
@@ -225,6 +281,7 @@ export default function starbind(): AstroIntegration {
 			watched = new Set([...templates.files(), ...read]);
 		} finally {
 			await templates.close();
+			renew(before);
 		}
 		const messages = [...reported.values()].flat();
 		if (!dev && messages.length > 0)
@@ -244,47 +301,104 @@ export default function starbind(): AstroIntegration {
 		return done;
 	}
 
-	/** Checks again (dev server); a failed check is logged. */
-	async function checkInDev(logger: AstroIntegrationLogger): Promise<void> {
-		await check(logger).catch((err: Error) => logger.error(err.message));
+	/**
+	 * Checks in the dev server, which goes on where a check fails: it is logged. Not where the
+	 * server closed or another started since it was asked for, which checks everything as it starts.
+	 */
+	async function checkInDev(
+		server: Server | undefined,
+		logger: AstroIntegrationLogger,
+	): Promise<void> {
+		if (server === undefined || server !== running()) return;
+		try {
+			await check(server, logger);
+			failure = undefined;
+		} catch (err) {
+			if (server !== running()) return;
+			// An error of starbind's own names it, for a build; here the logger does, and `load`.
+			failure = (err as Error).message.replace(/^\[starbind\] /, "");
+			logger.error(failure);
+		}
 	}
 
-	function vitePlugin(logger: AstroIntegrationLogger): Plugin {
-		/** Whether the templates were checked as a Vite build or server started. */
-		let started = false;
+	/** The Vite plugin, which is Vitest's as well. */
+	function vitePlugin(
+		logger: AstroIntegrationLogger,
+	): Plugin & { configureVitest(): Promise<void> } {
 		return {
 			name: "vite-plugin-starbind",
-			configureServer(s) {
-				server ??= s;
+			// Before other plugins' hooks, which may start the environments, and with them the build:
+			// Cloudflare's do.
+			configureServer: {
+				order: "pre",
+				handler(s) {
+					const templates = templateEnvironment(vite, s);
+					compiled.set(templates, new Map());
+					const server: Server = {
+						environments: s.environments,
+						templates,
+						started: false,
+						accepted: !dev,
+					};
+					servers.push(server);
+					// The browser's request for a component's module waits for the check of the last change.
+					// Nothing else that loads one does (`load`).
+					s.middlewares.use(async (req, _, next) => {
+						if (req.url?.includes(VIRTUAL_PREFIX)) await steps;
+						next();
+					});
+					// Vite calls it once every plugin has been given the server.
+					return () => {
+						const waits = server.started && !server.accepted;
+						server.accepted = true;
+						if (waits) queued(() => checkInDev(server, logger));
+					};
+				},
 			},
-			// The templates are checked once, by the first server Astro starts: `astro dev`'s, or
-			// in a build the one it syncs with, which starts before any module is built.
+			// The templates are checked as a server starts: a build's, before any module is built, for
+			// which Vite calls it as well.
 			async buildStart() {
-				if (started) return;
-				started = true;
-				await check(logger);
+				const server = servers.find(
+					({ environments }) => environments.client === this.environment,
+				);
+				if (server === undefined) return;
+				server.started = true;
+				// An adapter that starts the server as it is given it waits for this hook: the check
+				// begins once the plugins after it have been given the server too.
+				if (!server.accepted) return;
+				await (dev
+					? queued(() => checkInDev(server, logger))
+					: check(server, logger));
 			},
+			// Vite calls it as a server closes, also one a plugin refuses as it starts: the types are
+			// then of a server that is no more, and the one before it, which goes on, is checked again.
+			buildEnd() {
+				const before = running();
+				servers = servers.filter(
+					({ environments }) => environments.client !== this.environment,
+				);
+				const server = running();
+				if (server !== before) queued(() => checkInDev(server, logger));
+			},
+			// Vitest calls it once its server is there, and waits for it to run the tests, whose code
+			// waits for no check: where an adapter has started the server, the first still goes on.
+			configureVitest: () => steps,
 			resolveId: {
 				filter: { id: new RegExp(`^${VIRTUAL_PREFIX}`) },
 				handler: (id) => `\0${id}`,
 			},
 			load: {
 				filter: { id: new RegExp(`^${RESOLVED_VIRTUAL_PREFIX}`) },
-				async handler(id) {
+				handler(id) {
 					const moduleKey = id.slice(RESOLVED_VIRTUAL_PREFIX.length);
-					const absFile = path.resolve(srcDir, `${moduleKey}.astro`);
+					const absFile = templateOf(id);
 					if (!isSourceFile(absFile))
 						this.error(
 							`[starbind] "${VIRTUAL_PREFIX}${moduleKey}" is outside srcDir.`,
 						);
-					// Code the server runs (a frontmatter, a module it imports), which the check runs as
-					// well, waits for no check and fails on nothing: its module is as last checked.
-					const onServer = this.environment.config.consumer === "server";
-					// In dev, after the check of the last change.
-					const result =
-						dev && !onServer
-							? await queued(async () => checked.get(absFile))
-							: checked.get(absFile);
+					// What the last check found. It waits for none that goes on: that one runs the server's
+					// code and waits for Vite's plugins, and either may be what loads this module.
+					const result = checked.get(absFile);
 					if (dev) {
 						// An edit to the file, or to a module it reads, then reloads this module.
 						for (const ids of awaitedBy.values()) ids.delete(id);
@@ -294,11 +408,12 @@ export default function starbind(): AstroIntegration {
 								awaitedBy.set(file, (awaitedBy.get(file) ?? new Set()).add(id));
 						}
 					}
-					if (onServer)
+					// Code the server runs (a frontmatter, a module it imports) fails on nothing.
+					if (this.environment.config.consumer === "server")
 						return generateRuntimeModule(moduleKey, result?.bindings ?? []);
 					if (result === undefined)
 						this.error(
-							`[starbind] Cannot find Astro component for "${VIRTUAL_PREFIX}${moduleKey}".`,
+							`[starbind] ${failure ?? `Cannot find Astro component for "${VIRTUAL_PREFIX}${moduleKey}".`}`,
 						);
 					const [diag] = result.diagnostics;
 					// A diagnostic fails the import, and names the template's line: Vite shows its code.
@@ -312,12 +427,13 @@ export default function starbind(): AstroIntegration {
 			},
 			// Vite calls it for an edited, added or removed file.
 			async hotUpdate({ file, timestamp: at, modules }) {
+				const server = running();
 				const relevant = await queued(async () => {
 					if (!isSourceFile(file) && !watched.has(file)) return false;
 					// The hook runs once per environment for one change: check once.
 					if (at !== timestamp) {
 						timestamp = at;
-						await checkInDev(logger);
+						await checkInDev(server, logger);
 					}
 					return true;
 				});
@@ -349,12 +465,13 @@ export default function starbind(): AstroIntegration {
 		hooks: {
 			"astro:config:setup": async ({ command, updateConfig, logger }) => {
 				dev = command === "dev";
-				viteFile = (await fromAstro("vite")).normalizePath;
+				vite = await fromAstro("vite");
 				updateConfig({
 					vite: {
 						plugins: [
 							vitePlugin(logger),
-							compiledTemplates(compiled, () => server?.environments.ssr),
+							compiledTemplates(compiled),
+							astroEnvironment(),
 						],
 					},
 				});
@@ -416,7 +533,8 @@ export default function starbind(): AstroIntegration {
 						];
 					}),
 				);
-				if (server !== undefined) await queued(() => checkInDev(logger));
+				const server = running();
+				await queued(() => checkInDev(server, logger));
 			},
 		},
 	};
