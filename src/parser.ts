@@ -217,7 +217,7 @@ function regions(html: string) {
 			const region: Region = { kind, n, items: [], worlds: [] };
 			top.items.push(region);
 			stack.push(region);
-		} else if (kind === "x") {
+		} else if ("xt".includes(kind)) {
 			flush();
 			top.items.push({ kind, n, items: [], worlds: [] });
 		} else if (kind === "w") {
@@ -533,6 +533,11 @@ function read(rendered: Rendered) {
 			}
 			if (item.kind === "x") {
 				states = UNKNOWN;
+				continue;
+			}
+			// Text not known, which Astro escapes, makes no markup, but may finish what is not.
+			if (item.kind === "t") {
+				if (states.some((s) => s.tail.length > 0)) states = UNKNOWN;
 				continue;
 			}
 			if (item.kind === "m") {

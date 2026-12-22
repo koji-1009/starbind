@@ -293,7 +293,7 @@ export function runnerImport(
 		: undefined;
 }
 
-function declaredNames(statement: Node): string[] {
+export function declaredNames(statement: Node): string[] {
 	if (statement.type === "VariableDeclaration")
 		return (statement.declarations as Node[]).flatMap((d) =>
 			patternNames(d.id as Node),

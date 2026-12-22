@@ -11,6 +11,7 @@ import type { ModuleRunner } from "vite/module-runner";
 import {
 	type Compile,
 	type Dependencies,
+	declaredNames,
 	FUNCTIONS,
 	inOrder,
 	isNode,
@@ -43,6 +44,8 @@ const SPREAD = "\uE000s";
 const UNNAMED = "\uE000n";
 /** A prop whose value is not known: reading it is not known. */
 const NOT_KNOWN = opaque({});
+/** Text not known, which Astro escapes. */
+const TEXT = mark("t");
 
 /** What the route that renders a page decides of `Astro`. */
 export interface Route {
@@ -78,16 +81,25 @@ interface Template {
 	shadowed: string[];
 }
 
+/** A test of a `{…}`. */
+interface Test {
+	/** The templates in it. */
+	templates: Template[];
+	/** Its value where what the template writes first renders. */
+	first: boolean;
+	/** Whether its value, which `||` and `??` may render, is text. */
+	text: boolean;
+}
+
 /** A `{…}` of a template, with what renders where it is not known. */
 export interface Hole extends Site {
 	/** The templates in it, and the names the functions around each declare. */
 	nested: Template[];
 	/**
-	 * The tests of its `?:`, `&&`, `||` and `??`, by where they end (`a && b`, the test of
-	 * `a && b && c`, starts where `a` does): the templates in each, and the value of the test
-	 * whose way renders what the template writes first.
+	 * The tests of its `?:`, `&&`, `||` and `??`, by where they end: `a && b`, the test of
+	 * `a && b && c`, starts where `a` does.
 	 */
-	tests: Map<number, { templates: Template[]; first: boolean }>;
+	tests: Map<number, Test>;
 	/** The names it reads, which may be markup the frontmatter writes. */
 	names: Set<string>;
 	/** For an attribute: its name; null for a spread, which may set an id. */
@@ -125,23 +137,31 @@ interface Frame {
 }
 
 /**
- * What a test reads of a value in it: whether it is truthy, whether it is `null` or `undefined`,
- * or more; null for a value in no test.
+ * What reads a value: the `{…}`, which renders it, or a test: whether it is truthy, whether it is
+ * `null` or `undefined`, or more; null for other code, in no test.
  */
-type Reads = "truth" | "nullish" | "more" | null;
+type Reads = "html" | "truth" | "nullish" | "more" | null;
 
 /**
- * The operators in a test that may go each way where that is not known, by what is read of their
- * value. That value may be their left side, known only as what goes that way: as truthy, say. It
- * is enough for the HTML (what is falsy renders none, and the rest is not known), but not for a
- * test that reads more of it: in `(a ?? true) && b`, whether `a`, known only not to be `null`, is
- * truthy.
+ * The operators that may go each way where that is not known, by what is read of their value. That
+ * value may be their left side, known only as what goes that way: as truthy, say. It is enough for
+ * the HTML (what is falsy renders none, and the rest is not known), but not for a test that reads
+ * more of it: in `(a ?? true) && b`, whether `a`, known only not to be `null`, is truthy.
  */
 const DECIDED: Record<NonNullable<Reads>, string[]> = {
+	html: ["&&", "||", "??"],
 	truth: ["&&", "||"],
 	nullish: ["||", "??"],
 	more: [],
 };
+
+/** What gives a primitive, whatever its operands are: Astro renders it as text, or not at all. */
+const PRIMITIVE = new Set([
+	"BinaryExpression",
+	"TemplateLiteral",
+	"UnaryExpression",
+	"UpdateExpression",
+]);
 
 type Call = (...args: never[]) => unknown;
 
@@ -481,9 +501,7 @@ export class Renderer {
 			const t = frame.fork;
 			if (t === undefined) return void worlds.push(outcome);
 			if (!forked.includes(t)) forked.push(t);
-			const { first } = (this.holes[k] as Hole).tests.get(t) as {
-				first: boolean;
-			};
+			const { first } = (this.holes[k] as Hole).tests.get(t) as Test;
 			visit(new Map(assignment).set(t, first));
 			visit(new Map(assignment).set(t, !first));
 		};
@@ -539,7 +557,7 @@ export class Renderer {
 					: "";
 				// A test not known is not rendered, but a call in it may render its markup.
 				const tested = forked.flatMap(
-					(t) => (hole.tests.get(t) as { templates: Template[] }).templates,
+					(t) => (hole.tests.get(t) as Test).templates,
 				);
 				const before =
 					tested.length > 0
@@ -563,9 +581,12 @@ export class Renderer {
 					unknown();
 				}
 				frame.used.add(t);
-				return forced ? opaque({}) : null;
+				if (!forced) return null;
+				const { tests } = this.holes[frame.hole] as Hole;
+				return (tests.get(t) as Test).text ? TEXT : opaque({});
 			});
 		},
+		text: (fn: () => unknown) => this.#attempt(fn, () => TEXT),
 		attr: (k: number, fn: () => unknown) =>
 			this.#attempt(fn, () => this.#html(mark("u", k))),
 		/** The `id` attribute Astro renders for a value: its text in the table, marked. */
@@ -934,6 +955,19 @@ export class Renderer {
 		 * go each way would render the component, and those in it, for each way of them all together.
 		 */
 		const plain = new Set<Node>();
+		/** The names the module declares, and its component: `String` may be one. */
+		const own = new Set((module.program.body as Node[]).flatMap(declaredNames));
+		/** Whether a node's value can only be a primitive. */
+		const isPrimitive = (value: Node, shadowed: string[]) => {
+			const node = strip(value) as Node;
+			return (
+				PRIMITIVE.has(node.type) ||
+				(node.type === "CallExpression" &&
+					(node.callee as Node).name === "String" &&
+					!own.has("String") &&
+					!shadowed.includes("String"))
+			);
+		};
 
 		/**
 		 * The props of a component's tag: props and spreads not known marked, ids made of their
@@ -966,7 +1000,7 @@ export class Renderer {
 			}
 		};
 
-		/** `reads`: what the test the node is in reads of its value. */
+		/** `reads`: what reads the node's value. */
 		const visit = (
 			node: unknown,
 			inHole: Hole | null,
@@ -978,8 +1012,16 @@ export class Renderer {
 				return;
 			}
 			if (!isNode(node)) return;
+			// Astro renders the text of a primitive, not markup in what makes it.
+			if (reads === "html" && isPrimitive(node, shadowed)) {
+				edits.wrap(node.start, node.end, "$sb.text(()=>(", "))");
+				return visit(Object.values(node), null, shadowed);
+			}
+			// Astro renders each item of an array.
+			if (reads === "html" && node.type === "ArrayExpression")
+				return visit(node.elements, inHole, shadowed, reads);
 			// What code in a test reads of the values in it.
-			const inner = reads && "more";
+			const inner = reads && reads !== "html" ? "more" : null;
 			if (run.includes(node)) {
 				inHole?.nested.push({ node, shadowed });
 				const quasi = node.quasi as Node;
@@ -1027,6 +1069,7 @@ export class Renderer {
 					const body = fn.body as Node;
 					const params = (fn.params as Node[]).flatMap(patternNames);
 					const statements = body.body as Node[];
+					for (const name of namesDeclaredBy(fn)) own.add(name);
 					const k = this.#bodies.push({ module, params, statements }) - 1;
 					// A `return` before the template's, unless a `catch` may go on past it, returns
 					// for certain once reached by what is known.
@@ -1075,6 +1118,7 @@ export class Renderer {
 					// `a && X` renders `a` when `a` is falsy; `a || X`, `a ?? X` and `a ? X : Y`
 					// render what they write first when it is truthy.
 					first: node.operator !== "&&",
+					text: reads === "html" && isPrimitive(test, shadowed),
 				});
 				for (const value of Object.values(node))
 					if (value !== test) visit(value, inHole, shadowed, reads);
@@ -1131,10 +1175,10 @@ export class Renderer {
 			}
 			const k = hole("");
 			// A value a hole awaits is the request's: the hole is not known.
-			if (ownNodes(e, "AwaitExpression").length > 0)
-				edits.replace(e.start, e.end, `$sb.hole(${k},null,$$scope)`);
+			const awaits = ownNodes(e, "AwaitExpression").length > 0;
+			if (awaits) edits.replace(e.start, e.end, `$sb.hole(${k},null,$$scope)`);
 			else edits.wrap(e.start, e.end, `$sb.hole(${k},()=>(`, "),$$scope)");
-			visit(e, this.holes[k] as Hole, shadowed);
+			visit(e, this.holes[k] as Hole, shadowed, awaits ? null : "html");
 		};
 
 		visit(module.program.body, null, []);

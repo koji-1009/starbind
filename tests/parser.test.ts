@@ -1756,6 +1756,123 @@ const { show, kind } = Astro.props;
 		]);
 	});
 
+	test("a value that can only be a primitive renders text, whatever it is: what follows it stays required, typed in its own namespace, and renders its ids for certain", async () => {
+		const sources = [
+			`<title>{String(label)}</title>`,
+			`{\`\${label} items\`}`,
+			`<p set:text={\`\${label}\`}></p>`,
+			`{(label + 1)}`,
+			`{label > 1}`,
+			`{!label}`,
+			`{typeof label}`,
+			`{label++}`,
+			`{[label + 1, String(label)]}`,
+			`{label ? label + 1 : String(label)}`,
+			`{label && String(label)}`,
+			// What \`||\` and \`??\` render of it is the text.
+			`{label + 1 || "none"}`,
+			`{String(label) ?? 1}`,
+			// Markup in it is not rendered: its text is, "[object Object]".
+			`{String(label && <b id="in-text"></b>)}`,
+		];
+		for (const source of sources) {
+			const parsed = await parse(`---
+let { label } = Astro.props;
+---
+${source}<button id="after"></button><i id="d"></i><i id="d"></i>`);
+			expect(
+				parsed.diagnostics.map((d) => d.message),
+				source,
+			).toEqual([
+				'`id="d"` on <i> repeats the id of <i> on line 4: both always render, and an id must be unique.',
+			]);
+			expect(
+				parsed.bindings.map((b) => [b.propName, b.domTypes, b.isNullable]),
+				source,
+			).toEqual([
+				["after", [dom("button")], false],
+				["d", [dom("i")], false],
+			]);
+		}
+	});
+
+	test("a primitive not known is text only where it is rendered: beside a value not known, markup in it still is not, and code that reads it is not known", async () => {
+		const parsed = await parse(`---
+const { label, index } = Astro.props;
+---
+{[String(<b id="in-text"></b>), label]}
+{[<i id="zero"></i>, <b id="one"></b>][\`\${index}\` || 1]}`);
+		expect(parsed.bindings.map((b) => [b.propName, b.isNullable])).toEqual([
+			["zero", true],
+			["one", true],
+		]);
+	});
+
+	test("a `String` the template declares is not JavaScript's: what it returns may be HTML", async () => {
+		const own = "const String = (x) => x;";
+		for (const [frontmatter, source] of [
+			[own, `{String(<b id="b"></b>)}`],
+			["", `{[1].map((String) => <u>{String(<b id="b"></b>)}</u>)}`],
+		]) {
+			const parsed = await parse(
+				`---\n${frontmatter}\n---\n${source}<i id="after"></i>`,
+			);
+			expect(
+				parsed.bindings.map((b) => [b.propName, b.isNullable]),
+				source,
+			).toEqual([
+				["b", true],
+				["after", true],
+			]);
+		}
+		for (const frontmatter of [
+			own,
+			`export ${own}`,
+			// A `var` in a block is the whole component's.
+			"if (Astro.props.own) { var String = (x) => x; }",
+			"for (var i = 0, String = (x) => x; i < 1; i++) {}",
+			"try { var String = (x) => x; } catch {}",
+		]) {
+			const parsed = await parse(
+				`---\n${frontmatter}\n---\n{String(Astro.props.label)}<i id="after"></i>`,
+			);
+			expect(
+				parsed.bindings.map((b) => [b.propName, b.isNullable]),
+				frontmatter,
+			).toEqual([["after", true]]);
+		}
+	});
+
+	test("a primitive not known is text where the `{…}` writes it: bound to a name, it is a value like any other", async () => {
+		const parsed = await parse(`---
+const full = \`\${Astro.props.title} | Site\`;
+---
+<title>{String(full)}</title><i id="text"></i>
+<title>{full}</title><b id="after"></b>`);
+		expect(parsed.bindings.map((b) => [b.propName, b.isNullable])).toEqual([
+			["text", false],
+			["after", true],
+		]);
+	});
+
+	test("text not known may finish a tag left unfinished before it, whichever way a test goes, or not: what follows is nullable; it finishes no element whose content is text", async () => {
+		const text = "{String(Astro.props.label)}";
+		for (const [source, isNullable] of [
+			[`<Fragment set:html="<i title=" />${text}">`, true],
+			[`{Astro.props.a ? <Fragment set:html="<" /> : null}${text}>`, true],
+			[
+				`<Fragment set:html="<textarea>" />${text}<Fragment set:html="</textarea>" />`,
+				false,
+			],
+		] as const) {
+			const parsed = await parse(`${source}<b id="after"></b>`);
+			expect(
+				parsed.bindings.map((b) => [b.propName, b.isNullable]),
+				source,
+			).toEqual([["after", isNullable]]);
+		}
+	});
+
 	test("a frontmatter `return` ends the component before its template, which Astro then does not render: where it returns for certain, nothing is bound; where it may, every element is nullable", async () => {
 		const template = (frontmatter: string) =>
 			parse(`---\n${frontmatter}\n---\n<p id="a"></p><p id="a"></p>`);
@@ -2471,6 +2588,33 @@ const ON = true;
 			expect(parsed.bindings.map((b) => [b.propName, b.isNullable])).toEqual([
 				["awaited", true],
 				["after", true],
+			]);
+			// A primitive it makes of the value as well.
+			for (const source of [
+				`{\`\${await a}\`}`,
+				`{String(await a)}`,
+				`{(await a) + 1}`,
+				`{!(await a)}`,
+				`{(await a) && b + 1}`,
+				`<p set:text={\`\${await a}\`}></p>`,
+			]) {
+				const { bindings } = await parse(
+					`<i id="before"></i>${source}<b id="after"></b>`,
+				);
+				expect(
+					bindings.map((b) => [b.propName, b.isNullable]),
+					source,
+				).toEqual([
+					["before", false],
+					["after", true],
+				]);
+			}
+			const nested =
+				await parse(`{a && <p id="greeting">{\`Hello \${await b}\`}</p>}
+{items.map(async (i) => <li id="item">{(await i) + 1}</li>)}`);
+			expect(nested.bindings.map((b) => [b.propName, b.isNullable])).toEqual([
+				["greeting", true],
+				["item", true],
 			]);
 		});
 
