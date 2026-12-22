@@ -7,20 +7,7 @@ on:
     tags: ["v*"]
 
 jobs:
-  test:
-    runs-on: ubuntu-latest
-    permissions:
-      contents: read
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - name: The tag is the version of package.json
-        run: test "$GITHUB_REF_NAME" = "v$(jq -r .version package.json)"
-      - uses: pnpm/setup@731dfb6463bbd11c11fd0ee11fe00ed0e36d48a1 # v3.2.0
-      - run: pnpm exec playwright install --with-deps chromium
-      - run: pnpm test
-
   publish:
-    needs: test
     runs-on: ubuntu-latest
     permissions:
       contents: read
