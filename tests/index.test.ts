@@ -7,6 +7,7 @@ import fs, {
 	readdir,
 	readFile,
 	realpath,
+	rename,
 	rm,
 	symlink,
 	writeFile,
@@ -20,9 +21,18 @@ import {
 	build,
 	dev,
 } from "astro";
-import type { Plugin, ViteDevServer } from "vite";
+import { getViteConfig } from "astro/config";
+import {
+	createServer,
+	DevEnvironment,
+	type EnvironmentOptions,
+	type Plugin,
+	type ViteDevServer,
+} from "vite";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import { startVitest } from "vitest/node";
 import starbind from "../src/index.ts";
+import { withoutOptimizer } from "./project.ts";
 
 const CARD = `<article><h2 id="title"></h2></article>`;
 /** A template with an error at line 2: the second element with the same id. */
@@ -44,6 +54,8 @@ let srcDir: string;
 let typesFile: string;
 /** The dev servers started, stopped after each test. */
 let running: { stop(): Promise<void> }[] = [];
+/** Releases what a test holds (`hold`), which a server that stops waits for. */
+let holds: (() => void)[] = [];
 /** The process's variables before the test: `astro build` sets those of the env files in it. */
 let processEnv: Record<string, string | undefined>;
 
@@ -69,6 +81,8 @@ beforeEach(async () => {
 });
 
 afterEach(async () => {
+	for (const release of holds) release();
+	holds = [];
 	for (const astro of running) await astro.stop();
 	running = [];
 	vi.restoreAllMocks();
@@ -76,8 +90,7 @@ afterEach(async () => {
 	for (const key of Object.keys(process.env))
 		if (!(key in processEnv)) delete process.env[key];
 	Object.assign(process.env, processEnv);
-	// After a dev server stops, Vite's dependency optimizer may still write in the project, and a
-	// check of a change made before it, the types file.
+	// After a dev server stops, a check of a change made before it may still write the types file.
 	await rm(root, { recursive: true, force: true, maxRetries: 10 });
 });
 
@@ -122,7 +135,7 @@ function configOf(
 		configFile: false,
 		logLevel: "silent",
 		...config,
-		integrations: [recorded(errors), ...integrations],
+		integrations: [recorded(errors), withoutOptimizer, ...integrations],
 	};
 }
 
@@ -165,11 +178,47 @@ async function astroDev(
 		/** A module as the dev server gives the browser. */
 		module: async (id: string) =>
 			(await vite.environments.client.transformRequest(id))?.code,
+		/** What the browser is given for a URL. */
+		request: async (url: string) =>
+			(await fetch(new URL(url, vite.resolvedUrls?.local[0]))).text(),
 		/** When the browser's module of a component was last reloaded. */
 		reloaded: async (id: string) =>
 			(await vite.environments.client.moduleGraph.getModuleById(`\0${id}`))
 				?.lastHMRTimestamp,
 	};
+}
+
+/**
+ * `astro dev` started with an `astro.config.mjs`, which Astro reads again, integrations and all,
+ * as `edit` writes another word in it: `config` gives the config of a word.
+ */
+async function astroDevOfFile(
+	word: string,
+	config: (word: string) => AstroInlineConfig,
+) {
+	const edit = (word: string) =>
+		write({
+			"astro.config.mjs": `export default globalThis.given("${word}");`,
+		});
+	let server: ViteDevServer | undefined;
+	vi.stubGlobal("given", (word: string) => ({
+		...config(word),
+		integrations: [
+			recorded([]),
+			withoutOptimizer,
+			{
+				name: "server",
+				hooks: {
+					"astro:server:setup": ({ server: s }: { server: ViteDevServer }) => {
+						server ??= s;
+					},
+				},
+			},
+		],
+	}));
+	await edit(word);
+	running.push(await dev({ root, logLevel: "silent", server: { port: 0 } }));
+	return { edit, server: server as ViteDevServer };
 }
 
 /** Waits for `check` to pass, as the dev server sees a change. */
@@ -182,6 +231,13 @@ function typesWrites() {
 	return () => write.mock.calls.filter(([file]) => file === typesFile).length;
 }
 
+/** Whether a declaration of `id` has been written since, through the `fs` starbind writes with. */
+function typesWritten() {
+	const write = vi.spyOn(fs, "writeFile");
+	return (id: string) =>
+		write.mock.calls.some(([, text]) => `${text}`.includes(`readonly "${id}"`));
+}
+
 /** The checks begun: each lists the templates, through the `fs` starbind reads with. */
 function checksBegun() {
 	const glob = vi.spyOn(fs, "glob");
@@ -190,6 +246,62 @@ function checksBegun() {
 
 /** Waits until Vite has run its hooks for the changes it has passed on. */
 const settled = () => new Promise((resolve) => setTimeout(resolve, 500));
+
+/** What waits for `held` waits until `release`, or the test's end. */
+function hold() {
+	const { promise: held, resolve: release } = Promise.withResolvers<void>();
+	holds.push(release);
+	return { held, release };
+}
+
+/**
+ * Holds what the server gives the templates' environment for a module, once it is asked for,
+ * until `release`; `begun` waits for it.
+ */
+function heldModule(server: ViteDevServer, file: string) {
+	const { held, release } = hold();
+	const { ssr } = server.environments;
+	const original = ssr.transformRequest;
+	let asked = false;
+	vi.spyOn(ssr, "transformRequest").mockImplementation(async function (
+		this: DevEnvironment,
+		url,
+	) {
+		if (url.endsWith(`/${file}`)) {
+			asked = true;
+			await held;
+		}
+		return original.call(this, url);
+	});
+	const begun = () =>
+		eventually(() => {
+			expect(asked).toBe(true);
+		});
+	return { begun, release };
+}
+
+/**
+ * The `ssr` environment of an adapter that runs the server's code in a runtime of its own, as
+ * Cloudflare's does, with a module built into that runtime, which Node does not have.
+ */
+const ownRuntime: EnvironmentOptions = {
+	resolve: { builtins: ["runtime:env"] },
+	dev: {
+		createEnvironment: (name, config) =>
+			new DevEnvironment(name, config, {
+				hot: true,
+				// What Vite's environment sends the runtime, and it back.
+				transport: { send() {}, on() {}, off() {}, listen() {}, close() {} },
+			}),
+	},
+};
+
+/** An adapter's plugin that starts the server before other plugins are given it. */
+const startsEarly: Plugin = {
+	name: "early",
+	enforce: "pre",
+	configureServer: (s) => s.environments.client.pluginContainer.buildStart(),
+};
 
 test("the integration is named starbind, and its Vite plugin vite-plugin-starbind", async () => {
 	expect(starbind().name).toBe("starbind");
@@ -327,13 +439,13 @@ declare module "starbind:x.astro.d/Card" {
 	])(
 		"in a server Vitest starts, whose config is Astro's getViteConfig and whose root is %s, the components are those of Astro's srcDir",
 		async (_, viteRoot) => {
-			vi.stubGlobal("starbind", starbind);
+			vi.stubGlobal("integrations", [starbind(), withoutOptimizer]);
 			await write({
 				"tests/unit.test.ts": "",
 				"vitest.config.mjs": `import { getViteConfig } from "astro/config";
 export default getViteConfig(
 	{ root: ${JSON.stringify(path.join(root, viteRoot))} },
-	{ root: import.meta.dirname, configFile: false, logLevel: "silent", integrations: [starbind()] },
+	{ root: import.meta.dirname, configFile: false, logLevel: "silent", integrations },
 );`,
 			});
 			// As Vitest does, it passes Vite no root: the config's file gives it.
@@ -549,6 +661,22 @@ import { VIRTUAL } from "virtual:ids";
 		});
 	});
 
+	test("where the server a build syncs with cannot run the server's code in Node, the templates run in Astro's environment", async () => {
+		await astroBuild({ vite: { environments: { ssr: ownRuntime } } });
+		expect(await types()).toContain('readonly "title"');
+	});
+
+	test("where an adapter starts the server a build syncs with before other plugins are given it, the build waits for the check, the only one, and fails on a diagnostic", async () => {
+		const checks = checksBegun();
+		await astroBuild({ vite: { plugins: [startsEarly] } });
+		expect(await types()).toContain('readonly "title"');
+		expect(checks()).toBe(1);
+		await write({ "src/Broken.astro": BROKEN("x") });
+		await expect(
+			astroBuild({ vite: { plugins: [startsEarly] } }),
+		).rejects.toThrow(`[starbind] ${COLLIDE("x")}`);
+	});
+
 	test("a JSON module's top-level keys are named exports, unless Vite's `json.namedExports` is false", async () => {
 		await write({
 			"src/ids.json": `{ "card": "card", "a-b": "dashed" }`,
@@ -698,7 +826,7 @@ export function bind(root) {
 		);
 	});
 
-	describe("code the server runs may import a component's module, which the check runs as well: it neither waits for the check nor fails", () => {
+	describe("code the server runs, and the check as well, may import a component's module, which fails on nothing there", () => {
 		beforeEach(async () => {
 			await write({
 				"src/form.ts": `import { bind } from "starbind:Form";\nexport const FORM = "form";\nexport const setup = () => bind(document);`,
@@ -726,7 +854,105 @@ export function bind(root) {
 			});
 			expect(await module("starbind:Form")).toContain('"formEdited": _e0');
 		});
+
+		test("in astro dev, where a Vite plugin runs it to load what a template reads: the check, which waits for the plugin, ends, and the server gives the module it found from then on", {
+			timeout: 20_000,
+		}, async () => {
+			await write({
+				"src/Form.astro": `---\nimport { FORM } from "virtual:form";\n---\n<p id={FORM}></p>`,
+			});
+			let given: ViteDevServer;
+			const { server } = await astroDev({
+				vite: {
+					plugins: [
+						{
+							name: "runs",
+							configureServer(s) {
+								given = s;
+							},
+							resolveId: (id) =>
+								id === "virtual:form" ? "\0virtual:form" : null,
+							async load(id) {
+								if (id !== "\0virtual:form") return null;
+								const { FORM } = await given.ssrLoadModule("/src/form.ts");
+								return `export const FORM = ${JSON.stringify(FORM)};`;
+							},
+						},
+					],
+				},
+			});
+			expect(await types()).toContain('readonly "form"');
+			const module =
+				await server.environments.ssr.transformRequest("starbind:Form");
+			expect(module?.code).toContain('"form": _e0');
+		});
 	});
+
+	test("where a Vite plugin takes the browser's module of a component to load what a template reads, a check, which waits for the plugin, ends", {
+		timeout: 20_000,
+	}, async () => {
+		await write({
+			"src/First.astro": `---\nimport { ID } from "virtual:first";\n---\n<p id={ID}></p>`,
+		});
+		let given: ViteDevServer;
+		await astroDev({
+			vite: {
+				plugins: [
+					{
+						name: "takes",
+						configureServer(s) {
+							given = s;
+						},
+						resolveId: (id) =>
+							/^virtual:(first|later)$/.test(id) ? `\0${id}` : null,
+						async load(id) {
+							const [, name] = /^\0virtual:(first|later)$/.exec(id) ?? [];
+							if (name === undefined) return null;
+							// As the server starts, no check has found the component yet.
+							await given.environments.client
+								.transformRequest("starbind:components/Card")
+								.catch(() => null);
+							return `export const ID = "${name}";`;
+						},
+					},
+				],
+			},
+		});
+		expect(await types()).toContain('readonly "first"');
+		await write({
+			"src/Later.astro": `---\nimport { ID } from "virtual:later";\n---\n<p id={ID}></p>`,
+		});
+		await eventually(async () => {
+			expect(await types()).toContain('readonly "later"');
+		});
+	});
+
+	test.each([
+		["another id", CARD.replace('"title"', '"heading"'), '"heading": _e0'],
+		["only a diagnostic", CARD + CARD, "an id must be unique"],
+	])(
+		"the browser's request for a component's module waits for the check of the last change, and is given what it finds, also where Vite took the module before: %s",
+		async (_, edited, found) => {
+			await write({ "src/entry.ts": `import "starbind:components/Card";` });
+			const { module, request, server } = await astroDev();
+			const url = "/@id/__x00__starbind:components/Card";
+			expect(await request("/src/entry.ts")).toContain(`import "${url}"`);
+			const { begun, release } = heldModule(
+				server,
+				"src/components/Card.astro",
+			);
+			await write({ "src/components/Card.astro": edited });
+			await begun();
+			// As Vite takes the modules a script imports, ahead of the browser.
+			expect(await module("starbind:components/Card")).toContain(
+				'"title": _e0',
+			);
+			const requested = request(url);
+			await settled();
+			release();
+			expect(await requested).toContain(found);
+		},
+	);
 
 	test("a syntax error is Astro's to report: the module still loads", async () => {
 		await write({ "src/Layout.astro": `<div id="x">{</div>` });
@@ -737,6 +963,490 @@ export function bind(root) {
 	});
 
 	describe("dev server", () => {
+		test("an edit to an env file, on which Vite starts its server again, rewrites the types and the module", async () => {
+			await write({
+				".env": "PUBLIC_ID=first\n",
+				"src/Env.astro": `<p id={import.meta.env.PUBLIC_ID}></p>`,
+			});
+			const { errors, module } = await astroDev();
+			expect(await module("starbind:Env")).toContain('"first": _e0');
+			await write({ ".env": "PUBLIC_ID=second\n" });
+			await eventually(async () => {
+				expect(await types()).toContain('readonly "second"');
+			});
+			await eventually(async () => {
+				expect(await module("starbind:Env")).toContain('"second": _e0');
+			});
+			// The server started again is the one that sees the edits after it.
+			await write({ "src/Env.astro": `<b id="edited"></b>` });
+			await eventually(async () => {
+				expect(await module("starbind:Env")).toContain('"edited": _e0');
+			});
+			expect(errors).toEqual([]);
+		});
+
+		test("where an adapter runs the server's code in a runtime of its own, which it starts before other plugins are given the server, the templates run in Astro's", async () => {
+			await write({
+				"src/ids.ts": `export const PLAN = "plan";`,
+				// A module built into the adapter's runtime, which Node does not have.
+				"src/Region.astro": `---\nimport { REGION } from "runtime:env";\n---\n<p id="region">{REGION}</p>`,
+				"src/Separator.astro": `---\nimport { sep } from "node:path";\n---\n<p id="separator">{sep}</p>`,
+				"src/pages/index.astro": `---\nimport Card from "../components/Card.astro";\nimport { PLAN } from "../ids";\n---\n<Card /><h1 id="title"></h1><p id={PLAN}></p>`,
+			});
+			const { errors, request } = await astroDev({
+				vite: {
+					environments: {
+						ssr: ownRuntime,
+						// Bundled, as Cloudflare's adapter has it once the server listens, the runtime
+						// would be another module than the one the templates ran with at the start.
+						astro: {
+							optimizeDeps: {
+								noDiscovery: false,
+								include: ["astro/compiler-runtime"],
+							},
+						},
+					},
+					plugins: [startsEarly],
+				},
+			});
+			// It waits for the check, which begins once every plugin has been given the server.
+			expect(await request("/@id/__x00__starbind:components/Card")).toContain(
+				'"title": _e0',
+			);
+			expect(await types()).toContain('readonly "title"');
+			expect(await types()).toContain('readonly "plan"');
+			expect(await types()).toContain('readonly "region"');
+			expect(await types()).toContain('readonly "separator"');
+			expect(errors).toEqual([
+				`src/pages/index.astro:5: id "title" renders twice on this page: <h2> at src/components/Card.astro:1 through <Card> on line 5, and <h1> on line 5.`,
+			]);
+			await write({ "src/ids.ts": `export const PLAN = "edited";` });
+			await eventually(async () => {
+				expect(await types()).toContain('readonly "edited"');
+			});
+			await write({
+				"src/components/Card.astro": CARD.replace('"title"', '"heading"'),
+			});
+			await eventually(async () => {
+				expect(await types()).toContain('readonly "heading"');
+			});
+		});
+
+		test("where the templates run in Astro's environment, they are as Astro's compile wrote them there, not in the adapter's", async () => {
+			const { server } = await astroDev({
+				vite: {
+					environments: { ssr: ownRuntime },
+					plugins: [
+						{
+							name: "other",
+							enforce: "pre",
+							load(id) {
+								return this.environment.name === "ssr" &&
+									id.endsWith("/Card.astro")
+									? `<p></p>${CARD}`
+									: null;
+							},
+						},
+					],
+				},
+			});
+			// As the adapter's runtime renders a page with it.
+			await server.environments.ssr.transformRequest(
+				"/src/components/Card.astro",
+			);
+			await write({ "src/New.astro": `<p id="fresh"></p>` });
+			await eventually(async () => {
+				expect(await types()).toContain('readonly "fresh"');
+			});
+			expect(await types()).toContain('readonly "title"');
+		});
+
+		test.each<[string, Record<string, EnvironmentOptions>]>([
+			["", {}],
+			[", in an adapter's runtime", { ssr: ownRuntime }],
+		])(
+			"Vitest, whose server starts before the check has ended%s, runs the tests after it: they import the module the check found",
+			async (_, environments) => {
+				await write({
+					"src/pages/index.astro": `---\nimport { bind } from "starbind:components/Card";\nexport const setup = () => bind(document);\n---\n<p id="page"></p>`,
+					"tests/card.test.ts": `import { bind } from "starbind:components/Card";\nimport { expect, test } from "vitest";\ntest("the module", () => {\n\texpect(String(bind)).toContain('"title": _e0');\n});`,
+				});
+				const config = await getViteConfig(
+					{
+						environments,
+						logLevel: "silent",
+						plugins: [
+							startsEarly,
+							{
+								name: "slow",
+								async transform(_, id) {
+									if (id.endsWith("/Card.astro"))
+										await new Promise((resolve) => setTimeout(resolve, 1_000));
+									return null;
+								},
+							},
+						],
+					},
+					{
+						root,
+						configFile: false,
+						logLevel: "silent",
+						integrations: [starbind(), withoutOptimizer],
+					},
+				)({ mode: "test", command: "serve" });
+				const vitest = await startVitest(
+					[],
+					{ root, config: false, watch: false, reporters: [{}] },
+					config,
+				);
+				expect(
+					vitest.state.getTestModules().map((module) => module.state()),
+				).toEqual(["passed"]);
+				expect(await types()).toContain('readonly "page"');
+			},
+		);
+
+		test("a server an adapter starts before other plugins are given it does not wait for the check that goes on in the one before it", async () => {
+			await write({
+				".env": "PUBLIC_ID=first\n",
+				"src/Env.astro": `<p id={import.meta.env.PUBLIC_ID}></p>`,
+			});
+			let given = 0;
+			const { server } = await astroDev({
+				vite: {
+					plugins: [
+						startsEarly,
+						{
+							name: "given",
+							configureServer() {
+								given++;
+							},
+						},
+					],
+				},
+			});
+			const { begun, release } = heldModule(
+				server,
+				"src/components/Card.astro",
+			);
+			await write({
+				"src/components/Card.astro": CARD.replace('"title"', '"heading"'),
+			});
+			await begun();
+			await write({ ".env": "PUBLIC_ID=second\n" });
+			await eventually(() => {
+				expect(given).toBe(2);
+			});
+			release();
+			await eventually(async () => {
+				expect(await types()).toContain('readonly "second"');
+			});
+			expect(await types()).toContain('readonly "heading"');
+		});
+
+		test("a check that fails as the server starts is logged: the server starts, a component's module fails to load on the same error, but in the server's code, and an edit checks again", async () => {
+			vi.spyOn(fs, "glob").mockImplementationOnce(() => {
+				throw new Error("glob failed");
+			});
+			const { errors, module, server } = await astroDev();
+			expect(errors).toEqual(["glob failed"]);
+			await expect(module("starbind:components/Card")).rejects.toThrow(
+				"[starbind] glob failed",
+			);
+			const onServer = await server.environments.ssr.transformRequest(
+				"starbind:components/Card",
+			);
+			expect(onServer?.code).toContain("function bind(root)");
+			await write({
+				"src/components/Card.astro": CARD.replace('"title"', '"heading"'),
+			});
+			await eventually(async () => {
+				expect(await types()).toContain('readonly "heading"');
+			});
+			expect(await module("starbind:components/Card")).toContain(
+				'"heading": _e0',
+			);
+			await expect(module("starbind:Nowhere")).rejects.toThrow(
+				'[starbind] Cannot find Astro component for "starbind:Nowhere".',
+			);
+		});
+
+		test("an error of starbind's own names it once, as it is logged and as a module fails to load on it", async () => {
+			const { errors, module } = await astroDev({
+				vite: {
+					plugins: [
+						{
+							name: "changes-markup",
+							enforce: "post",
+							transform: (code, id) =>
+								id.endsWith("/Card.astro")
+									? { code: code.replace('"title"', '"other"'), map: null }
+									: null,
+						},
+					],
+				},
+			});
+			const error = `${vitePath(srcDir)}/components/Card.astro: a Vite plugin after Astro's compile changed the markup its templates write.`;
+			expect(errors).toEqual([error]);
+			await expect(module("starbind:components/Card")).rejects.toMatchObject({
+				message: `[starbind] ${error}`,
+			});
+		});
+
+		test("where Vite starts its server again as its first check goes on, that check ends, and the server starts", async () => {
+			let starts = 0;
+			const { errors, module } = await astroDev({
+				vite: {
+					plugins: [
+						{
+							name: "again",
+							configureServer(s) {
+								if (starts++ > 0) return;
+								const close = vi.spyOn(s.environments.ssr, "close");
+								const { begun, release } = heldModule(
+									s,
+									"src/components/Card.astro",
+								);
+								const again = async () => {
+									await begun();
+									s.restart();
+									await eventually(() => {
+										expect(close).toHaveBeenCalled();
+									});
+									release();
+								};
+								again();
+							},
+						},
+					],
+				},
+			});
+			expect(starts).toBe(2);
+			expect(await types()).toContain('readonly "title"');
+			expect(await module("starbind:components/Card")).toContain(
+				'"title": _e0',
+			);
+			expect(errors).toEqual([]);
+		});
+
+		test("where Vite starts its server again as a check goes on, that check ends, none that waits for it begins, and the new server's gives what there is, and logs no diagnostic again", async () => {
+			await write({
+				".env": "PUBLIC_ID=first\n",
+				"src/Env.astro": `<p id={import.meta.env.PUBLIC_ID}></p>`,
+				"added/Broken.astro": BROKEN("x"),
+				"added/C.astro": `<p id="c"></p>`,
+			});
+			let ended = false;
+			const { errors, server } = await astroDev({
+				vite: {
+					plugins: [
+						{
+							name: "end",
+							buildEnd() {
+								ended = true;
+							},
+						},
+					],
+				},
+			});
+			const checks = checksBegun();
+			const writes = typesWrites();
+			// Both come at once: held at the second, the check has logged what the first has.
+			const { begun, release } = heldModule(server, "src/added/C.astro");
+			await rename(path.join(root, "added"), path.join(srcDir, "added"));
+			await begun();
+			await write({ ".env": "PUBLIC_ID=second\n" });
+			await eventually(() => {
+				expect(ended).toBe(true);
+			});
+			release();
+			await eventually(async () => {
+				expect(await types()).toContain('readonly "second"');
+			});
+			expect(await types()).toContain('readonly "c"');
+			await settled();
+			expect(errors).toEqual([
+				COLLIDE("x").replace("src/Broken", "src/added/Broken"),
+			]);
+			expect(checks()).toBe(2);
+			expect(writes()).toBe(1);
+		});
+
+		test("where `astro.config.mjs` is edited as a check goes on, that check ends, and writes nothing over the new server's", async () => {
+			await write({ "src/Word.astro": `<p id={__WORD__}></p>` });
+			const { edit, server } = await astroDevOfFile("first", (word) => ({
+				vite: { define: { __WORD__: JSON.stringify(word) } },
+			}));
+			const { begun, release } = heldModule(
+				server,
+				"src/components/Card.astro",
+			);
+			await write({
+				"src/Word.astro": `<p id={__WORD__}></p><b id="added"></b>`,
+			});
+			await begun();
+			await edit("second");
+			await eventually(async () => {
+				expect(await types()).toContain('readonly "second"');
+			});
+			release();
+			await settled();
+			expect(await types()).toContain('readonly "second"');
+			expect(await types()).toContain('readonly "added"');
+		});
+
+		test("where `astro.config.mjs` is edited and a plugin refuses the server Vite starts with it, after it has started for an adapter, the one before goes on, and the types follow it", async () => {
+			await write({ "src/Word.astro": `<p id={__WORD__}></p>` });
+			let refused = false;
+			const { edit } = await astroDevOfFile("first", (word) => ({
+				vite: {
+					define: { __WORD__: JSON.stringify(word) },
+					plugins: [
+						startsEarly,
+						{
+							name: "refuses",
+							configureServer() {
+								if (word !== "refused") return;
+								refused = true;
+								throw new Error("refused");
+							},
+						},
+					],
+				},
+			}));
+			const written = typesWritten();
+			await edit("refused");
+			await eventually(() => {
+				expect(refused).toBe(true);
+			});
+			await write({
+				"src/components/Card.astro": CARD.replace('"title"', '"heading"'),
+			});
+			await eventually(async () => {
+				expect(await types()).toContain('readonly "heading"');
+			});
+			expect(await types()).toContain('readonly "first"');
+			expect(written("refused")).toBe(false);
+		});
+
+		test.each([
+			["", []],
+			[", after it has started for an adapter", [startsEarly]],
+		])(
+			"where the server Vite starts again fails%s, the one before goes on, and the types follow it",
+			async (_, plugins) => {
+				await write({
+					".env": "PUBLIC_ID=first\n",
+					"src/Env.astro": `<p id={import.meta.env.PUBLIC_ID}></p>`,
+				});
+				let failed = false;
+				await astroDev({
+					vite: {
+						plugins: [
+							...plugins,
+							{
+								name: "refuses",
+								configureServer(s) {
+									if (s.config.env.PUBLIC_ID !== "refused") return;
+									failed = true;
+									throw new Error("refused");
+								},
+							},
+						],
+					},
+				});
+				const written = typesWritten();
+				await write({ ".env": "PUBLIC_ID=refused\n" });
+				await eventually(() => {
+					expect(failed).toBe(true);
+				});
+				await write({
+					"src/components/Card.astro": CARD.replace('"title"', '"heading"'),
+				});
+				await eventually(async () => {
+					expect(await types()).toContain('readonly "heading"');
+				});
+				expect(await types()).toContain('readonly "first"');
+				expect(written("refused")).toBe(false);
+			},
+		);
+
+		test("where Vite starts its server again before the first has started, and that fails, the first is checked as it starts", async () => {
+			const configured = hold();
+			const started = hold();
+			let starts = 0;
+			const { errors } = await astroDev({
+				vite: {
+					plugins: [
+						{
+							name: "again",
+							async configureServer(s) {
+								if (starts++ === 0) {
+									s.restart();
+									return configured.held;
+								}
+								configured.release();
+								await started.held;
+								throw new Error("refused");
+							},
+							buildStart: () => started.release(),
+						},
+					],
+				},
+			});
+			expect(starts).toBe(2);
+			expect(await types()).toContain('readonly "title"');
+			expect(errors).toEqual([]);
+		});
+
+		test("where a tool's own server, made with Astro's getViteConfig, starts again and a plugin refuses it as it starts, the one before goes on, and the types follow it", async () => {
+			await write({
+				".env": "PUBLIC_ID=first\n",
+				"src/Env.astro": `<p id={import.meta.env.PUBLIC_ID}></p>`,
+			});
+			const config = await getViteConfig(
+				{
+					root,
+					logLevel: "silent",
+					// It starts as it is made, once every plugin has been given it.
+					server: { middlewareMode: true, ws: false },
+					plugins: [
+						{
+							name: "refuses",
+							async buildStart() {
+								const { env } = this.environment.getTopLevelConfig();
+								if (env.PUBLIC_ID !== "refused") return;
+								await eventually(async () => {
+									expect(await types()).toContain('readonly "refused"');
+								});
+								throw new Error("refused");
+							},
+						},
+					],
+				},
+				{
+					root,
+					configFile: false,
+					logLevel: "silent",
+					integrations: [starbind(), withoutOptimizer],
+				},
+			)({ mode: "development", command: "serve" });
+			const server = await createServer({ ...config, configFile: false });
+			running.push({ stop: () => server.close() });
+			// macOS may report `.env`, just written, as changed: Vite starts the server again at once.
+			await eventually(async () => {
+				expect(await types()).toContain('readonly "first"');
+			});
+			const written = typesWritten();
+			await write({ ".env": "PUBLIC_ID=refused\n" });
+			await eventually(() => {
+				expect(written("refused")).toBe(true);
+			});
+			await eventually(async () => {
+				expect(await types()).toContain('readonly "first"');
+			});
+		});
+
 		test("an edited component is checked once, and rewrites the types once", async () => {
 			await astroDev();
 			const checks = checksBegun();
@@ -789,20 +1499,22 @@ export function bind(root) {
 					await held;
 					return original(...args);
 				});
+			const checks = checksBegun();
 			await write({
 				"src/components/Card.astro": CARD.replace('"title"', '"first"'),
 			});
 			await eventually(() => {
 				expect(spy).toHaveBeenCalled();
 			});
-			await write({
-				"src/components/Card.astro": CARD.replace('"title"', '"second"'),
-			});
-			await new Promise((resolve) => setTimeout(resolve, 500));
+			// Another file: Vite drops a second change of one within 50 ms of the first.
+			await write({ "src/New.astro": `<p id="second"></p>` });
+			await settled();
+			expect(checks()).toBe(1);
 			release();
 			await eventually(async () => {
 				expect(await types()).toContain('readonly "second"');
 			});
+			expect(await types()).toContain('readonly "first"');
 		});
 
 		test("an added or removed component rewrites the types; a removed one's module is not found", async () => {
@@ -1145,12 +1857,13 @@ import Missing from "../components/ui/nested.ts"; import Tree from "../component
 			]);
 		});
 
-		// A failed check is logged.
+		// A failed check is logged. Another file changes: Vite drops a second change of one within
+		// 50 ms of the first.
 		errors.length = 0;
 		vi.spyOn(fs, "glob").mockImplementationOnce(() => {
 			throw new Error("glob failed");
 		});
-		await write({ "src/components/ui/nested.ts": `export const x = 1;` });
+		await write({ "src/New.astro": `<p></p>` });
 		await eventually(() => {
 			expect(errors).toEqual(["glob failed"]);
 		});

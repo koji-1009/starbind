@@ -291,7 +291,7 @@ starbind evaluates every expression the build decides, and leaves to run time on
 
 An object renders its text as `String` gives it: `[object Object]`; an array, its items joined by `,`; a regular expression, its pattern and its flags in their own order (`/re/yg` → `/re/gy`).
 
-`import.meta.env` follows each start: `astro dev` and `astro build` may type a component differently (`{import.meta.env.DEV && <p id="debug" />}` is required in dev, and never renders in a build).
+`import.meta.env` follows each start: `astro dev` and `astro build` may type a component differently (`{import.meta.env.DEV && <p id="debug" />}` is required in dev, and never renders in a build). `astro dev` starts its server again when an env file is edited, and the types follow it.
 
 ### The standard library
 
@@ -375,6 +375,7 @@ Imports are followed into the modules they name:
 - An `.astro` module's default export is its component, whose text is no build-time constant. Its other exports are what its frontmatter exports (`export const`), which Astro's compiler hoists into the module.
 - A JSON module is as Vite gives it: its whole as `default`, and, of an object, each top-level key that is a JavaScript name, but a reserved word, `arguments`, `eval`, `undefined`, `NaN`, `Infinity` or `globalThis`, by its name (`import { card } from "./ids.json"`), unless Vite's `json.namedExports` is `false`.
 - A module whose name has no JavaScript or TypeScript extension (a virtual module a plugin loads, `virtual:ids`) runs as Vite gives it, and what it imports is its own. Of what it exports, a primitive or a frozen value is known; an object, which may change, is known only as an object.
+- Templates run in Node, also where an adapter runs the server's code in a runtime of its own (`@astrojs/cloudflare`). What a module built into that runtime holds (`cloudflare:workers`) is not known, and `astro dev` resolves a package by its `node` condition, where a build takes the runtime's.
 - `astro dev` reads a template's bindings again when a module it imports is edited, and reloads a component's module that failed to load on a diagnostic.
 - A component whose import finds no file is Astro's to report, and binds nothing until the file is created and the component is edited: Vite then transforms it again, and starbind reads it.
 - Not followed: type-only imports and exports (`import type`, `{ type X }`, `export type`); a module not found, or one that cannot be parsed, which Astro reports.

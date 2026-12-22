@@ -6,7 +6,13 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { createRequire } from "node:module";
 import { pathToFileURL } from "node:url";
 import type { AstroConfig } from "astro";
-import type { Plugin, ViteDevServer } from "vite";
+import type {
+	DevEnvironment,
+	Environment,
+	Plugin,
+	ResolvedConfig,
+	ViteDevServer,
+} from "vite";
 import type { ModuleRunner } from "vite/module-runner";
 import {
 	attempt,
@@ -1195,7 +1201,7 @@ interface Reported {
 	files: Set<string>;
 }
 
-/** The templates of a Vite server's SSR environment, run by one module runner. */
+/** The templates of a Vite server, run by one module runner. */
 interface Templates {
 	/** A template's component, rendered on its own or as a page. */
 	render(
@@ -1208,25 +1214,70 @@ interface Templates {
 	close(): Promise<void>;
 }
 
-/** What Astro's compile wrote for each `.astro` module the templates run, by the module's id. */
-export type Compiled = Map<string, Compile>;
+/**
+ * What Astro's compile wrote for each `.astro` module the templates run, by the module's id, in
+ * each environment they run in (`templateEnvironment`).
+ */
+export type Compiled = WeakMap<Environment, Map<string, Compile>>;
 
 /**
- * Keeps the code and map of each `.astro` module as Astro's compile wrote it in `ssr`, the
- * environment the templates run in: Vite passes on only the map of all its plugins, in which
- * one that prints the module again (`vite:define`) may place no element of a template.
+ * The environment of a server the templates run in: `ssr`, the one its pages run in, or where an
+ * adapter runs that in a runtime of its own, as Cloudflare's does, Astro's, which runs in Node.
  */
-export function compiledTemplates(
-	compiled: Compiled,
-	ssr: () => object | undefined,
-): Plugin {
+export function templateEnvironment(
+	vite: typeof import("vite"),
+	{ environments: { ssr, astro } }: ViteDevServer,
+): DevEnvironment {
+	return (vite.isRunnableDevEnvironment(ssr) ? ssr : astro) as DevEnvironment;
+}
+
+/**
+ * Gives Astro's own environment what the templates find only in `ssr`: the modules built into
+ * the runtime of `ssr`, which Node does not have, so that what they hold is not known; and the
+ * pages Astro's container reads, of which there are none, as it renders one component. Its
+ * modules are as in an app without an adapter, not bundled: the bundle Cloudflare's asks for is
+ * made once the server listens, and has another copy of Astro's runtime than the templates ran
+ * with before.
+ */
+export function astroEnvironment(): Plugin {
+	const id = "\0starbind-pages";
+	return {
+		name: "vite-plugin-starbind-environment",
+		configResolved({ environments }) {
+			const { ssr, astro } = environments as Record<
+				"ssr" | "astro",
+				ResolvedConfig["environments"][string]
+			>;
+			astro.resolve.builtins = [
+				...astro.resolve.builtins,
+				...ssr.resolve.builtins,
+			];
+			Object.assign(astro.optimizeDeps, { noDiscovery: true, include: [] });
+		},
+		applyToEnvironment: (environment) => environment.name === "astro",
+		resolveId: {
+			filter: { id: /^virtual:astro:pages$/ },
+			handler: () => id,
+		},
+		load: {
+			filter: { id: new RegExp(`^${id}$`) },
+			handler: () => "export const pageMap = new Map();",
+		},
+	};
+}
+
+/**
+ * Keeps the code and map of each `.astro` module as Astro's compile wrote it in the environments
+ * the templates run in, those `compiled` holds: Vite passes on only the map of all its plugins,
+ * in which one that prints the module again (`vite:define`) may place no element of a template.
+ */
+export function compiledTemplates(compiled: Compiled): Plugin {
 	return {
 		name: "vite-plugin-starbind-compiled",
 		transform: {
 			filter: { id: /\.astro$/ },
 			handler(code, id) {
-				if (this.environment !== ssr()) return;
-				compiled.set(id, {
+				compiled.get(this.environment)?.set(id, {
 					code,
 					map: this.getCombinedSourcemap() as unknown as Compile["map"],
 				});
@@ -1242,28 +1293,39 @@ export function fromAstro(specifier: string) {
 }
 
 /**
- * Runs the templates of a server's SSR environment with the Vite and compiler of the app's
- * Astro, in a container made with its config; `compiled` holds what Astro's compile wrote for
- * them (`compiledTemplates`).
+ * Runs the templates in an environment of a server (`templateEnvironment`) with the Vite and
+ * compiler of the app's Astro, in a container made with its config; `compiled` holds what
+ * Astro's compile wrote for them (`compiledTemplates`).
  */
 export async function openTemplates(
-	server: ViteDevServer,
+	environment: DevEnvironment,
 	astroConfig: AstroConfig,
 	compiled: Compiled,
 ): Promise<Templates> {
-	const vite: typeof import("vite") = await fromAstro("vite");
+	const { parseSync }: typeof import("vite") = await fromAstro("vite");
 	const compiler = await fromAstro("@astrojs/compiler-rs");
-	const ssr = server.environments.ssr;
+	const moduleRunner: typeof import("vite/module-runner") =
+		await fromAstro("vite/module-runner");
+	const templates = compiled.get(environment) as Map<string, Compile>;
 	const renderer = new Renderer({
-		parseSync: vite.parseSync,
+		parseSync,
 		parseAstro: (source) => compiler.parse(source),
-		moduleRunner: await fromAstro("vite/module-runner"),
-		compiled: (id) => compiled.get(id) as Compile,
+		moduleRunner,
+		compiled: (id) => templates.get(id) as Compile,
 	});
-	const runner: ModuleRunner = vite.createServerModuleRunner(ssr, {
-		hmr: false,
-		evaluator: renderer.realm.evaluator(() => runner) as never,
-	});
+	const runner: ModuleRunner = new moduleRunner.ModuleRunner(
+		{
+			// It asks the environment itself: the channel `createServerModuleRunner` asks through
+			// closes with the server, and what a check then waits for never comes.
+			transport: {
+				invoke: (payload) => environment.hot.handleInvoke(payload),
+			},
+			createImportMeta: moduleRunner.createNodeImportMeta,
+			hmr: false,
+			sourcemapInterceptor: false,
+		},
+		renderer.realm.evaluator(() => runner) as never,
+	);
 	await renderer.start(runner, astroConfig);
 	const { modules } = renderer.realm;
 	// The files of the modules the realm ran, the template's own: not Astro's runtime.

@@ -12,8 +12,13 @@ import {
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { type AstroConfig, type AstroInlineConfig, dev } from "astro";
-import { normalizePath, type ViteDevServer } from "vite";
+import {
+	type AstroConfig,
+	type AstroInlineConfig,
+	type AstroIntegration,
+	dev,
+} from "astro";
+import * as vite from "vite";
 import {
 	type BindingDiagnostic,
 	type ParsedAstroBindings,
@@ -25,9 +30,14 @@ import {
 	compiledTemplates,
 	openTemplates,
 	type Route,
+	templateEnvironment,
 } from "../src/render.ts";
 
 const modules = fileURLToPath(new URL("../node_modules", import.meta.url));
+
+// As a dev server starts, Astro asks npm for its last version, and writes that it did in the
+// project's folder: maybe once the test has removed it.
+process.env.ASTRO_DISABLE_UPDATE_CHECK = "true";
 
 export interface Project {
 	/** The project's folder. */
@@ -65,6 +75,29 @@ export async function unhandled(run: () => Promise<void>): Promise<unknown[]> {
 }
 
 /**
+ * Keeps Vite from bundling the dependencies of the browser's modules, of which the tests read none:
+ * it may still write them as its server stops, and no code handles the error where it then fails.
+ */
+export const withoutOptimizer: AstroIntegration = {
+	name: "without-optimizer",
+	hooks: {
+		"astro:config:setup": ({ updateConfig }) => {
+			const plugin: vite.Plugin = {
+				name: "without-optimizer",
+				configResolved({ environments: { client } }) {
+					if (client !== undefined)
+						Object.assign(client.optimizeDeps, {
+							noDiscovery: true,
+							include: [],
+						});
+				},
+			};
+			updateConfig({ vite: { plugins: [plugin] } });
+		},
+	},
+};
+
+/**
  * Starts the project's dev server: `config` is Astro's, beside the root and the server; `env`
  * the variables of its `.env` file.
  */
@@ -81,9 +114,9 @@ export async function project(
 			.map(([name, value]) => `${name}=${value}\n`)
 			.join(""),
 	);
-	let server: ViteDevServer | undefined;
+	let server: vite.ViteDevServer | undefined;
 	let astroConfig: AstroConfig | undefined;
-	const compiled: Compiled = new Map();
+	const compiled: Compiled = new WeakMap();
 	const astro = await dev({
 		...config,
 		root,
@@ -91,16 +124,13 @@ export async function project(
 		logLevel: "silent",
 		server: { port: 0 },
 		integrations: [
+			withoutOptimizer,
 			{
 				name: "server",
 				hooks: {
 					"astro:config:setup": ({ updateConfig }) => {
 						updateConfig({
-							vite: {
-								plugins: [
-									compiledTemplates(compiled, () => server?.environments.ssr),
-								],
-							},
+							vite: { plugins: [compiledTemplates(compiled)] },
 						});
 					},
 					"astro:config:done": ({ config: c }) => {
@@ -108,6 +138,7 @@ export async function project(
 					},
 					"astro:server:setup": ({ server: s }) => {
 						server = s;
+						compiled.set(templateEnvironment(vite, s), new Map());
 					},
 				},
 			},
@@ -117,7 +148,7 @@ export async function project(
 	/** A folder's files are named with `/`, as Vite names files. */
 	const write = async (files: Record<string, string>) => {
 		const folder = path.posix.join(
-			normalizePath(root),
+			vite.normalizePath(root),
 			"src",
 			`case${++folders}`,
 		);
@@ -133,7 +164,7 @@ export async function project(
 		use: (templates: Awaited<ReturnType<typeof openTemplates>>) => Promise<T>,
 	) => {
 		const templates = await openTemplates(
-			server as ViteDevServer,
+			templateEnvironment(vite, server as vite.ViteDevServer),
 			astroConfig as AstroConfig,
 			compiled,
 		);
@@ -189,11 +220,11 @@ export async function project(
 		},
 		html: async (source, props = {}) => {
 			const folder = await write({ "T.astro": source });
-			const vite = server as ViteDevServer;
+			const running = server as vite.ViteDevServer;
 			const [{ experimental_AstroContainer }, { default: component }] =
 				await Promise.all([
-					vite.ssrLoadModule("astro/container"),
-					vite.ssrLoadModule(path.posix.join(folder, "T.astro")),
+					running.ssrLoadModule("astro/container"),
+					running.ssrLoadModule(path.posix.join(folder, "T.astro")),
 				]);
 			const container = await experimental_AstroContainer.create({
 				astroConfig,
@@ -202,8 +233,7 @@ export async function project(
 		},
 		close: async () => {
 			await astro.stop();
-			// Vite's dependency optimizer may still write in the project after its server stops.
-			await rm(root, { recursive: true, force: true, maxRetries: 10 });
+			await rm(root, { recursive: true, force: true });
 		},
 	};
 }
