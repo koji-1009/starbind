@@ -748,6 +748,67 @@ const NP = { __proto__: null, a: "np" } as const;
 			]);
 		});
 
+		test("`this` in a function around the element is what its call gives, set at run time; in an arrow function, the template's own", async () => {
+			const parsed = await parse(`---
+const { f } = Astro.props;
+---
+{[1].map(() => <p id={\`arrow-\${typeof this}\`}></p>)}
+{[1].map(function () { return <p id={\`called-\${typeof this}\`}></p>; }, {})}
+{[1].map(function () { return <div>{this ? <p id="with"></p> : <b id="without"></b>}</div>; }, {})}
+{({ render() { return <p id={\`method-\${typeof this}\`}></p>; } }).render()}
+{f(class { static e = <p id={\`static-\${typeof this}\`}></p>; })}
+{[1].map(function () { return <p id={\`key-\${(class { static [typeof this] = "a"; }).object}\`}></p>; }, {})}
+{[1].map(() => { function declared() { return <p id={\`declared-\${typeof this}\`}></p>; } return declared.call({}); })}
+{f(class { static { this.e = <p id={\`block-\${typeof this}\`}></p>; } })}`);
+			expect(parsed.diagnostics).toEqual([]);
+			expect(
+				parsed.bindings.map((b) => [b.propName, idOf(b), b.isNullable]),
+			).toEqual([
+				["arrowUndefined", "arrow-undefined", true],
+				["called", "called-{value}", true],
+				["with", "with", true],
+				["without", "without", true],
+				["method", "method-{value}", true],
+				["static", "static-{value}", true],
+				["key", "key-{object}", true],
+				["declared", "declared-{value}", true],
+				["block", "block-{value}", true],
+			]);
+			// The build decides a class's own properties, set as it is defined or made.
+			const members =
+				await parse(`{(class { static e = <p id={\`static-\${typeof this}\`}></p>; }).e}
+{new (class { e = <p id={\`field-\${typeof this}\`}></p>; })().e}
+{[1].map(function () { return <p id={new (class { a = "in-function"; b = this.a; })().b}></p>; })}`);
+			expect(
+				members.bindings.map((b) => [b.propName, idOf(b), b.isNullable]),
+			).toEqual([
+				["staticFunction", "static-function", false],
+				["fieldObject", "field-object", false],
+				["inFunction", "in-function", true],
+			]);
+		});
+
+		test("a class makes an object of itself in its own static initializers, by its name or by `this`", async () => {
+			const parsed = await parse(`---
+class Card {
+	id = "card";
+	static readonly own = "own";
+	static readonly byName = \`\${new Card().id}-by-name\`;
+	static readonly byThis = \`\${new this().id}-by-this\`;
+}
+---
+<p id={Card.own}></p><p id={Card.byName}></p><p id={Card.byThis}></p>
+{(class { static Kind = class { id = "kind"; }; static e = <p id={new this.Kind().id}></p>; }).e}`);
+			expect(
+				parsed.bindings.map((b) => [b.propName, idOf(b), b.isNullable]),
+			).toEqual([
+				["own", "own", false],
+				["cardByName", "card-by-name", false],
+				["cardByThis", "card-by-this", false],
+				["kind", "kind", false],
+			]);
+		});
+
 		test("a constant is not used where a function or class around the element declares its name: that name is a value set at run time", async () => {
 			const parsed = await parse(`---
 const ARROW = "arrow", OBJECT = "object", ARRAY = "array", REST = "rest", REST_PROP = "rest-prop";

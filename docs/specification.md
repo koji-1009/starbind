@@ -254,7 +254,7 @@ Each is reported in the page's lines, for example:
 starbind evaluates every expression the build decides, and leaves to run time only what it does not. A build-time constant is an expression whose value these alone decide, as JavaScript would compute it:
 
 - **The source**:
-  - literals; `undefined`, `NaN` and `Infinity`; `this`, which is `undefined`, as at the top of any module;
+  - literals; `undefined`, `NaN` and `Infinity`; `this`, which is `undefined`, as at the top of any module, where no function or class gives another ([Left to run time](#left-to-run-time));
   - the names the frontmatter declares at its top level with `const`, and its imports, each evaluated in turn (`const PREFIX = "order"; const PLAN = PREFIX + "-plan";`);
   - what the modules it imports export ([Imports](#imports));
   - objects and arrays written `as const`, and those in them;
@@ -320,6 +320,7 @@ These are not build-time constants:
 - The text of an object with its own `toString` or `valueOf`, or with `__proto__: …`, which sets its prototype.
 - A property an object may have without listing it: of `Astro`, of an import namespace, of a function. A property that an object written `as const` does not list, and that not every object has, is `undefined`.
 - `new` of anything but the standard library.
+- `this` in a function around the expression, which its call gives: `{items.map(function () { return <p id={this.id} />; }, options)}`. In an arrow function, it is the one around that function; in a class, it is known where the build makes the class or its object.
 - A name that a function or class around the expression declares, which hides the frontmatter's: `{items.map((PLAN) => <p id={PLAN} />)}`. A function or class declares its name (a declaration's, also in the function around it), its parameters, and the variables, function and class declarations and `catch` parameters in it; not those of the functions and classes in it.
 
 What throws, as JavaScript would (reading a property of `null`, `2n + 1`, `"a" in "b"`), is not a build-time constant either: it is left to run time, where it fails the render (`id={2n + 1}` is bound as the function `ui.value(value)`).
