@@ -292,6 +292,19 @@ declare module "starbind:x.astro.d/Card" {
 		]);
 	});
 
+	test("where srcDir holds node_modules, a package's components are not the project's: none is declared, nor checked", async () => {
+		await write({
+			"Own.astro": `<p id="own"></p>`,
+			"node_modules/pkg/package.json": `{ "name": "pkg", "type": "module" }`,
+			"node_modules/pkg/Broken.astro": BROKEN("x"),
+		});
+		await astroBuild({ srcDir: "." });
+		expect(await declared()).toEqual([
+			"starbind:Own",
+			"starbind:src/components/Card",
+		]);
+	});
+
 	test("bindings.d.ts, once written, is kept as Astro loads its config again", async () => {
 		await astroBuild();
 		const written = await types();

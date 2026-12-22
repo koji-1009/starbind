@@ -105,6 +105,8 @@ Importing a path outside `srcDir` fails. So does a client script's import of a p
 
 A link to a `.astro` file, or to a folder of them, counts as what it leads to, by the link's path: where `src/shared` is a link to `../shared`, `../shared/Card.astro` is `starbind:shared/Card`. Node before 24.16 does not search linked folders.
 
+Where `srcDir` holds `node_modules` (`srcDir: "."`), the components in it are their packages', and have no module.
+
 ## `bind`
 
 ```ts

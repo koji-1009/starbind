@@ -143,8 +143,10 @@ export default function starbind(): AstroIntegration {
 	 */
 	async function check(logger: AstroIntegrationLogger): Promise<void> {
 		const files: string[] = [];
+		// Where srcDir holds node_modules, a package's components are not the project's.
 		for await (const file of fs.glob("**/*.astro", {
 			cwd: srcDir,
+			exclude: ["**/node_modules/**"],
 			followSymlinks: true,
 		}))
 			files.push(path.join(srcDir, file));
