@@ -11,7 +11,7 @@ import type {
 	AstroIntegration,
 	AstroIntegrationLogger,
 } from "astro";
-import type { DevEnvironment, Plugin, ViteDevServer } from "vite";
+import type { Plugin, RunnableDevEnvironment, ViteDevServer } from "vite";
 import {
 	generateRuntimeModule,
 	generateTypeDeclarationBlock,
@@ -39,7 +39,7 @@ type Checked = ParsedAstroBindings & { files: string[] };
 interface Server {
 	environments: ViteDevServer["environments"];
 	/** The one of them the templates run in. */
-	templates: DevEnvironment;
+	templates: RunnableDevEnvironment;
 	/** Whether the build of `client` has started, which Vite starts with the server. */
 	started: boolean;
 	/**
