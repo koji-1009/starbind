@@ -20,7 +20,7 @@ import {
 	build,
 	dev,
 } from "astro";
-import { createServer, type Plugin, type ViteDevServer } from "vite";
+import type { Plugin, ViteDevServer } from "vite";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import starbind from "../src/index.ts";
 
@@ -315,7 +315,8 @@ export default getViteConfig(
 );`,
 			});
 			// As Vitest does, it passes Vite no root: the config's file gives it.
-			const server = await createServer({
+			const vite = await import("vite");
+			const server = await vite.createServer({
 				configFile: path.join(root, "vitest.config.mjs"),
 				configLoader: "native",
 				server: { middlewareMode: true, ws: false },
