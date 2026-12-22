@@ -82,6 +82,9 @@ export async function project(
 					"astro:config:setup": ({ updateConfig }) => {
 						updateConfig({
 							vite: {
+								// Not in the package's node_modules, which every project links to: each
+								// server that starts removes what another writes there.
+								cacheDir: path.join(root, ".vite"),
 								plugins: [
 									compiledTemplates(compiled, () => server?.environments.ssr),
 								],
