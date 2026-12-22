@@ -199,6 +199,8 @@ A component's tag passes each attribute as Astro does:
 - an expression, as its value in the frame of the template that writes it (`id={Ids.toast}`, `id={null}`, `opts={{ id: "o" }}`, `id={Astro.props.target}`); `id={}` passes `undefined`;
 - of two with one name, the last.
 
+A prop whose value depends on a test not known (`size={big ? "lg" : "md"}`) is not known, like any expression that does ([Build-time constants](#build-time-constants)). Each way the test goes is read where the prop has markup in it ([Markup in props](#markup-in-props)) or a spread passes it (`{...(big && { size: "lg" })}`).
+
 The objects it passes are known in the component as they are, also through the names the component destructures (`const { opts } = Astro.props;`). But an object that may change, bound to a name, passes known only as an object (`links={LINKS}` with `const LINKS = [{ id: "a" }];`).
 
 A spread passes the properties of its value, over the props before it:
@@ -212,7 +214,7 @@ A prop not passed is `undefined`, and a destructured one takes its default.
 
 #### Markup in props
 
-Markup passed as a prop (`<Layout sidebar={<nav id="side-nav" />} />`) renders where the component renders that prop for certain (`{Astro.props.sidebar}`), in the frame of the template that wrote it. Where the component gives it to what is not known (`{f(sidebar)}`), it may render, in unknown HTML.
+Markup passed as a prop (`<Layout sidebar={<nav id="side-nav" />} />`) renders where the component renders that prop for certain (`{Astro.props.sidebar}`), in the frame of the template that wrote it. Where the component gives it to what is not known (`{f(sidebar)}`), it may render, in unknown HTML. Of a ternary whose test is not known (`sidebar={a ? <nav id="nav" /> : <aside id="nav" />}`), one side renders, as in the markup ([Ids rendered twice](#ids-rendered-twice)).
 
 #### Slots
 

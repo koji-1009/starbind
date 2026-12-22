@@ -303,6 +303,47 @@ import C from "./C.astro";
 			twice("shown", "em", "C.astro:9", "C", 4),
 		]);
 	});
+
+	test("a prop a test not known decides is not known, however many a tag passes; markup one decides renders each way", async () => {
+		// Each way of twelve tests together would be 4096 ways to render the component.
+		const props = Array.from(
+			{ length: 12 },
+			(_, i) => `p${i}={Astro.props.a${i} ? "x" : "y"}`,
+		);
+		expect(
+			await check({
+				"C.astro": `{Astro.props.p0 === "x" ? <p id="x"></p> : <p id="y"></p>}
+{Astro.props.p1 === "z" && <p id="z"></p>}
+{Astro.props.side}<p id={Astro.props.known}></p>`,
+				"page.astro": `---
+import C from "./C.astro";
+---
+<C ${props.join(" ")} side={Astro.props.b ? <i id="side"></i> : <s id="side"></s>} known="k" />
+<b id="x"></b><b id="y"></b><b id="z"></b><b id="side"></b><b id="k"></b>`,
+			}),
+		).toEqual([
+			`5: id "side" renders twice on this page: <i> on line 4, and <b> on line 5.`,
+			twice("k", "p", "C.astro:3", "C", 4),
+		]);
+		for (const attribute of [
+			`side={Astro.props.b && <i id="side"></i>}`,
+			`side={Astro.props.b ? Astro.props.c && <i id="side"></i> : null}`,
+			`{...(Astro.props.b && { side: "text" })}`,
+		])
+			expect(
+				await check({
+					"C.astro": `<p id="own"></p>{Astro.props.side}<p id={Astro.props.known}></p>`,
+					"page.astro": `---
+import C from "./C.astro";
+---
+<C ${attribute} known="k" />
+<b id="own"></b><b id="side"></b><b id="k"></b>`,
+				}),
+			).toEqual([
+				twice("own", "p", "C.astro:1", "C", 4),
+				twice("k", "p", "C.astro:1", "C", 4),
+			]);
+	});
 });
 
 describe("slots", () => {
@@ -518,6 +559,12 @@ ${order ? `${ids}\n` : ""}<Lay>${children}</Lay>${order ? "" : `\n${ids}`}`,
 					`{Astro.props.x ?? (OFF ? <p slot="a"></p> : <p slot="b"></p>)}`,
 				),
 			).toEqual([]);
+			// A falsy left side of `&&` passes none.
+			expect(
+				await twiceWith(
+					`{Astro.props.x && (OFF ? <p slot="a"></p> : <p slot="b"></p>)}`,
+				),
+			).toEqual(["fa", "fd"]);
 		});
 
 		test("an array's elements are collected, by their names, known or not; a spread may pass any", async () => {
@@ -526,6 +573,11 @@ ${order ? `${ids}\n` : ""}<Lay>${children}</Lay>${order ? "" : `\n${ids}`}`,
 					`{[, <p slot={N} id="pa"></p>, <p slot="b" id="pb"></p>]}`,
 				),
 			).toEqual(["fd", "pa", "pb"]);
+			expect(
+				await twiceWith(
+					`{[Astro.props.x && <p slot="a"></p>, <p slot="b" id="pb"></p>]}`,
+				),
+			).toEqual(["fd", "pb"]);
 			expect(await twiceWith(`{[<p slot="a" id="pa"></p>, ...rest]}`)).toEqual(
 				[],
 			);

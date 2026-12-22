@@ -124,6 +124,25 @@ interface Frame {
 	fork: number | undefined;
 }
 
+/**
+ * What a test reads of a value in it: whether it is truthy, whether it is `null` or `undefined`,
+ * or more; null for a value in no test.
+ */
+type Reads = "truth" | "nullish" | "more" | null;
+
+/**
+ * The operators in a test that may go each way where that is not known, by what is read of their
+ * value. That value may be their left side, known only as what goes that way: as truthy, say. It
+ * is enough for the HTML (what is falsy renders none, and the rest is not known), but not for a
+ * test that reads more of it: in `(a ?? true) && b`, whether `a`, known only not to be `null`, is
+ * truthy.
+ */
+const DECIDED: Record<NonNullable<Reads>, string[]> = {
+	truth: ["&&", "||"],
+	nullish: ["||", "??"],
+	more: [],
+};
+
 type Call = (...args: never[]) => unknown;
 
 /** What the renderer calls of Astro's runtime (`astro/compiler-runtime`). */
@@ -910,6 +929,11 @@ export class Renderer {
 			if (!writesMarkup(value))
 				edits.wrap(value.start, value.end, `$sb.${helper}(()=>(`, "))");
 		};
+		/**
+		 * The props that write no markup. A test in one, if not known, leaves the prop not known: to
+		 * go each way would render the component, and those in it, for each way of them all together.
+		 */
+		const plain = new Set<Node>();
 
 		/**
 		 * The props of a component's tag: props and spreads not known marked, ids made of their
@@ -926,6 +950,7 @@ export class Renderer {
 			for (const p of props.properties as Node[]) {
 				const value = (p.argument ?? p.value) as Node;
 				known(value, p.type === "SpreadElement" ? "spread" : "prop");
+				if (p.type === "Property" && !writesMarkup(value)) plain.add(p);
 				// The compiler writes each key a tag gives as a string.
 				const key = p.key as Node | undefined;
 				if (
@@ -941,16 +966,20 @@ export class Renderer {
 			}
 		};
 
+		/** `reads`: what the test the node is in reads of its value. */
 		const visit = (
 			node: unknown,
 			inHole: Hole | null,
 			shadowed: string[],
+			reads: Reads = null,
 		): undefined => {
 			if (Array.isArray(node)) {
-				for (const item of node) visit(item, inHole, shadowed);
+				for (const item of node) visit(item, inHole, shadowed, reads);
 				return;
 			}
 			if (!isNode(node)) return;
+			// What code in a test reads of the values in it.
+			const inner = reads && "more";
 			if (run.includes(node)) {
 				inHole?.nested.push({ node, shadowed });
 				const quasi = node.quasi as Node;
@@ -972,9 +1001,14 @@ export class Renderer {
 			if (node.type === "Identifier" && !shadowed.includes(node.name as string))
 				inHole?.names.add(node.name as string);
 			if (node.type === "MemberExpression" && !node.computed)
-				return visit(node.object, inHole, shadowed);
+				return visit(node.object, inHole, shadowed, inner);
 			if (node.type === "Property" && !node.computed)
-				return visit(node.value, inHole, shadowed);
+				return visit(
+					node.value,
+					plain.has(node) ? null : inHole,
+					shadowed,
+					inner,
+				);
 			// A slot named by an expression: `{ [name]: ($$result) => … }`.
 			const slot = node.value as Node | undefined;
 			if (
@@ -1012,15 +1046,30 @@ export class Renderer {
 				if (name === "renderComponent" && props?.type === "ObjectExpression")
 					componentProps(node, props);
 			}
+			if (node.type === "ParenthesizedExpression")
+				return visit(node.expression, inHole, shadowed, reads);
+			if (node.type === "SequenceExpression") {
+				const before = [...(node.expressions as Node[])];
+				const last = before.pop();
+				visit(before, inHole, shadowed, inner);
+				return visit(last, inHole, shadowed, reads);
+			}
 			if (
 				inHole &&
 				(node.type === "ConditionalExpression" ||
-					node.type === "LogicalExpression")
+					(node.type === "LogicalExpression" &&
+						(reads === null ||
+							DECIDED[reads].includes(node.operator as string))))
 			) {
 				const test = (node.test ?? node.left) as Node;
 				edits.wrap(test.start, test.end, `$sb.test(${test.end},()=>(`, "))");
 				const from = inHole.nested.length;
-				visit(test, inHole, shadowed);
+				visit(
+					test,
+					inHole,
+					shadowed,
+					node.operator === "??" ? "nullish" : "truth",
+				);
 				inHole.tests.set(test.end, {
 					templates: inHole.nested.slice(from),
 					// `a && X` renders `a` when `a` is falsy; `a || X`, `a ?? X` and `a ? X : Y`
@@ -1028,22 +1077,22 @@ export class Renderer {
 					first: node.operator !== "&&",
 				});
 				for (const value of Object.values(node))
-					if (value !== test) visit(value, inHole, shadowed);
+					if (value !== test) visit(value, inHole, shadowed, reads);
 				return;
 			}
-			const inner = [...shadowed];
-			if (FUNCTIONS.has(node.type)) inner.push(...namesDeclaredBy(node));
+			const names = [...shadowed];
+			if (FUNCTIONS.has(node.type)) names.push(...namesDeclaredBy(node));
 			// A class expression's name is declared inside it.
 			if (node.type === "ClassExpression" && node.id)
-				inner.push((node.id as Node).name as string);
+				names.push((node.id as Node).name as string);
 			if (BINDS_THIS.has(node.type)) {
 				const self = SELF + node.start;
 				Object.defineProperty(scope, self, { value: (own: unknown) => own });
-				inner.push(self);
+				names.push(self);
 			}
 			// The key of a class's property is code around it.
 			for (const [key, value] of Object.entries(node))
-				visit(value, inHole, key === "key" ? shadowed : inner);
+				visit(value, inHole, key === "key" ? shadowed : names, inner);
 		};
 
 		const visitHole = (e: Node, shadowed: string[]) => {

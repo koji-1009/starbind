@@ -2402,6 +2402,68 @@ const ON = true; const OFF = 0; const NONE = null;
 			]);
 		});
 
+		test("`&&`, `||` and `??` whose left side is not known are not known where more is read of them than that side decides", async () => {
+			const parsed = await parse(`---
+const { open, status, size } = Astro.props;
+const ON = true;
+---
+{(open ?? true) && <p id="open"></p>}
+{(ON, open ?? true) && <p id="last"></p>}
+{(size ? open ?? true : true) && <p id="side"></p>}
+{Object.values({ on: open ?? true })[0] && <p id="valued"></p>}
+{[size ?? "md"].includes("lg") && <p id="listed"></p>}
+{(status ?? "draft") === "published" && <a id="published"></a>}
+{(size || "md") === "lg" ? <p id="large"></p> : <p id="small"></p>}
+{["lg", "xl"].includes(size ?? "md") && <i id="wide"></i>}
+{typeof (size ?? "md") === "string" ? <s id="text"></s> : <u id="other"></u>}
+{!(open ?? false) ? <i id="closed"></i> : <b id="opened"></b>}
+{(open && null) ?? <b id="absent"></b>}
+{((open, status) ?? "draft") === "draft" ? <i id="draft"></i> : null}
+<p id="small"></p>`);
+			// \`open\` may be \`false\`, \`status\` "published", \`size\` "lg".
+			expect(parsed.diagnostics).toEqual([]);
+			expect(parsed.bindings.map((b) => [b.propName, b.isNullable])).toEqual([
+				["open", true],
+				["last", true],
+				["side", true],
+				["valued", true],
+				["listed", true],
+				["published", true],
+				["large", true],
+				["small", true],
+				["wide", true],
+				["text", true],
+				["other", true],
+				["closed", true],
+				["opened", true],
+				["absent", true],
+				["draft", true],
+			]);
+		});
+
+		test("`&&`, `||` and `??` render, each way their left side goes, a side of theirs, wherever outside a test they are", async () => {
+			const parsed = await parse(`---
+const { a, b } = Astro.props;
+const ON = true;
+---
+{[a && <p id="item"></p>, <i id="beside"></i>]}
+{[a && <p id="kept"></p>, <i id="always"></i>].filter(Boolean)}
+{[a && "New", b && "Sale"].filter(Boolean).join(", ")}
+<p set:html={a && "<i>known</i>"}></p>
+{(ON, b && <p id="last"></p>)}
+{((a && b) || (b && a)) && ((a && <p id="either"></p>) || <i id="either"></i>)}
+<b id="after"></b>`);
+			expect(parsed.bindings.map((b) => [b.propName, b.isNullable])).toEqual([
+				["beside", false],
+				["item", true],
+				["always", false],
+				["kept", true],
+				["last", true],
+				["either", true],
+				["after", false],
+			]);
+		});
+
 		test("a value a `{…}` awaits is the request's: what it may render, and what follows it, is nullable", async () => {
 			const parsed = await parse(
 				`<p>{await Promise.resolve(<i id="awaited"></i>)}</p><b id="after"></b>`,
@@ -2516,6 +2578,29 @@ const { show = ON } = Astro.props;
 			} finally {
 				await built.close();
 			}
+		});
+
+		test("an `id` a test not known decides is set at run time, also on an element a string names", async () => {
+			const parsed = await parse(`---
+const Tag = "div";
+---
+<div id={a ? "x" : "y"}></div>
+<Tag id={a ? "x" : "y"}></Tag>
+<Tag id="written" title={a && "t"} {...(a ? { hidden: true } : {})}></Tag>
+<Tag id="spread" {...(a && { hidden: true })}></Tag>
+<Tag id="own" {...(a && { id: "other" })}></Tag>
+<Tag id="beside" data-x={a && <i></i>}></Tag>`);
+			expect(parsed.diagnostics).toEqual([]);
+			expect(
+				parsed.bindings.map((b) => [b.propName, b.params, b.isNullable]),
+			).toEqual([
+				["value", ["value"], false],
+				["written", [], false],
+				["spread", [], false],
+				["own", [], true],
+				["other", [], true],
+				["beside", [], false],
+			]);
 		});
 
 		test("a string a tag names renders an element of that name", async () => {
