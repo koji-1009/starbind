@@ -709,6 +709,7 @@ const NP = { __proto__: null, a: "np" } as const;
 <p id={"a" in "str"}></p>
 <p id={IDS instanceof Object}></p>
 <p id={delete IDS.a}></p>
+<p id={\`delete-\${delete { a: 1 }.a}\`}></p>
 <p id={\`this-\${this}\`}></p>
 <p id={(0, "seq")}></p>
 <p id={\`g-\${NaN}-\${Infinity}\`}></p>
@@ -730,6 +731,7 @@ const NP = { __proto__: null, a: "np" } as const;
 				// readonly property.
 				["value", "{value}"],
 				["true", "true"],
+				["deleteTrue", "delete-true"],
 				// As at the top of any module.
 				["thisUndefined", "this-undefined"],
 				["seq", "seq"],
@@ -1601,6 +1603,7 @@ const f = (x) => x;
 		const sources = [
 			`<Fragment set:html={html} />`,
 			`<div set:html={html}></div>`,
+			`<script define:vars={{ label }}></script>`,
 			`{content}`,
 			`{f()}`,
 			`{label || "none"}`,
