@@ -280,14 +280,19 @@ declare module "starbind:x.astro.d/Card" {
 			expect(await types()).toContain(`declare module "starbind:${name}"`);
 	});
 
-	test("in dev a diagnostic is logged, so the server starts; loading the module fails", async () => {
+	test("in dev a diagnostic is logged, so the server starts; loading the module fails, with the template's line for the error overlay", async () => {
 		await write({ "src/Broken.astro": BROKEN("x") });
 		const { errors, module } = await astroDev();
 		expect(await types()).toContain('declare module "starbind:Broken"');
 		expect(errors).toEqual([COLLIDE("x")]);
-		await expect(module("starbind:Broken")).rejects.toThrow(
-			`[starbind] ${COLLIDE("x")}`,
-		);
+		const file = path.join(srcDir, "Broken.astro");
+		await expect(module("starbind:Broken")).rejects.toMatchObject({
+			message: `[starbind] ${COLLIDE("x")}`,
+			id: vitePath(file),
+			loc: { file, line: 2, column: 0 },
+			// Vite's, of the file's code around that line.
+			frame: expect.stringContaining('2  |  <p id="x_a"></p>\n'),
+		});
 	});
 
 	test("a template's imports are read as Vite resolves them, from the file each is imported by: relative paths, aliases, packages and virtual modules; a template that imports a module not found is Astro's to report", async () => {
@@ -472,6 +477,16 @@ describe("the Vite plugin", () => {
 		});
 	});
 
+	test("names the ids it resolves and loads in its hooks' filters, so that Vite calls them for no other", async () => {
+		const { server } = await astroDev();
+		expect(
+			server.config.plugins.find((p) => p.name === "vite-plugin-starbind"),
+		).toMatchObject({
+			resolveId: { filter: { id: /^starbind:/ } },
+			load: { filter: { id: /^\0starbind:/ } },
+		});
+	});
+
 	test("loads the module of a component and, in astro dev, watches its file", async () => {
 		const { module } = await astroDev();
 		expect(
@@ -628,6 +643,24 @@ export function bind(root) {
 			});
 			// Vite runs the hook once in each environment for one change: one rewrite.
 			expect(writes()).toBe(1);
+		});
+
+		test("an edit that changes no declaration leaves the types file as it is, which an editor reads again each time it is written", async () => {
+			await astroDev();
+			const writes = typesWrites();
+			await write({ "src/components/Card.astro": `${CARD}<p></p>` });
+			// Changes are checked in the order Vite passes them: one after, then.
+			await write({ "src/New.astro": `<p id="fresh"></p>` });
+			await eventually(async () => {
+				expect(await types()).toContain('declare module "starbind:New"');
+			});
+			expect(writes()).toBe(1);
+			// Removed, it is written again.
+			await rm(typesFile);
+			await write({ "src/components/Card.astro": CARD });
+			await eventually(async () => {
+				expect(await types()).toContain('declare module "starbind:New"');
+			});
 		});
 
 		test("a rewrite waits for the one before it, so that the last change is the one written", async () => {
