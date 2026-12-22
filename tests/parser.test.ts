@@ -9,7 +9,7 @@ import {
 	toCamelCaseIdentifier,
 } from "../src/dom-types.ts";
 import type { ElementBinding, ParsedAstroBindings } from "../src/parser.ts";
-import { type Project, project } from "./project.ts";
+import { type Project, project, unhandled } from "./project.ts";
 
 /** The version of Astro the tests run, which `Astro.generator` names. */
 const ASTRO_VERSION: string = JSON.parse(
@@ -1077,6 +1077,132 @@ const K = (await Promise.allSettled(["k"]))[0].status;
 				["S", "{S}"],
 				["fulfilled", "fulfilled"],
 			]);
+		});
+
+		test("a promise that what is not known rejects, awaited in a later statement or never, is not an error of the process", async () => {
+			const promises = [
+				`Promise.resolve("a").then((x) => x)`,
+				`Promise.resolve("a").finally(() => {})`,
+				`Promise.reject(new Error("no"))`,
+				`new Promise((resolve) => setTimeout(resolve, 1))`,
+				`Promise.all([Promise.resolve("a").then((x) => x)])`,
+				`import("./load.ts").then((m) => m.load())`,
+				`import("./load.ts").then(async (m) => await m.load())`,
+				`(async () => "a")()`,
+				`(async function () { await null; })()`,
+				`(async ({ id }) => id)()`,
+				`["a", "b"].map(async (x) => await x)`,
+				`({ async load() { return await "a"; } }).load()`,
+				`(class { static async load() { return await "a"; } }).load()`,
+				`(async function* () { yield await "a"; })().next()`,
+				`({ async *load() { yield await "a"; } }).load().next()`,
+				`Array.fromAsync(["a"], async (x) => await x)`,
+				`new (class extends Promise { static get [Symbol.species]() { return Promise; } })((_, reject) => reject("a"))`,
+				`WebAssembly.compile(new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0]))`,
+			];
+			const rejected = await unhandled(async () => {
+				const parsed = await parse(
+					`---
+import C from "./C.astro";
+${promises.map((p, i) => `const p${i} = ${p};\n${p};`).join("\n")}
+const s = new AsyncDisposableStack(), a = s.defer(() => "a"), b = s.disposeAsync();
+const t = new AsyncDisposableStack(), c = t.defer(() => "a"), d = t[Symbol.asyncDispose]();
+const { load } = await import("./load.ts");
+---
+<p id="before"></p>
+${promises.map((p) => `{${p}}<C value={${p}} />`).join("\n")}`,
+					{
+						"C.astro": `<i></i>`,
+						"load.ts": `export const load = async () => "a";`,
+					},
+				);
+				expect(ids(parsed)).toEqual([["before", "before"]]);
+			});
+			expect(rejected).toEqual([]);
+		});
+
+		test("a promise has the class it is made of and no property of its own, and making one calls no code of its class the source does not call", async () => {
+			const parsed =
+				await parse(`<p id={\`of-\${Promise.resolve("a").constructor === Promise}\`}></p>
+<p id={\`has-\${Object.getOwnPropertyNames(Promise.resolve("a")).length}\`}></p>
+<p id={\`is-\${new (class extends Promise { static get [Symbol.species]() { return Promise; } })(Object) instanceof Promise}\`}></p>`);
+			expect(ids(parsed)).toEqual([
+				["ofTrue", "of-true"],
+				["has0", "has-0"],
+				["isTrue", "is-true"],
+			]);
+		});
+
+		test("a promise a Vite plugin makes and leaves rejected, as it transforms a module a template imports, is an error of the process, as in any other module", async () => {
+			const rejecting = await project({
+				vite: {
+					plugins: [
+						{
+							name: "reject",
+							transform: (_, id) => {
+								if (id.endsWith("/load.ts")) Promise.reject(new Error("no"));
+								return null;
+							},
+						},
+					],
+				},
+			});
+			try {
+				const rejected = await unhandled(async () => {
+					await rejecting.parse(
+						`---\nimport { A } from "./load.ts";\n---\n<p id={A}></p>`,
+						{ "load.ts": `export const A = "a";` },
+					);
+				});
+				expect(rejected).toEqual([new Error("no")]);
+			} finally {
+				await rejecting.close();
+			}
+		});
+
+		test("a promise a module makes once the check has ended, which an import not awaited still loads, is not an error of the process", async () => {
+			const asked = Promise.withResolvers<void>();
+			const ended = Promise.withResolvers<void>();
+			const slow = await project({
+				vite: {
+					plugins: [
+						{
+							name: "slow",
+							transform: async (_, id) => {
+								if (id.endsWith("/slow.ts")) {
+									asked.resolve();
+									await ended.promise;
+								}
+								// The template goes on once `late.ts` waits for `slow.ts`.
+								if (id.endsWith("/other.ts")) await asked.promise;
+								return null;
+							},
+						},
+					],
+				},
+			});
+			try {
+				const rejected = await unhandled(async () => {
+					const parsed = await slow.parse(
+						`---
+const late = import("./late.ts");
+const { A } = await import("./other.ts");
+---
+<p id={A}></p>`,
+						{
+							"late.ts": `try { await import("./slow.ts"); } catch {}
+export const promise = (async () => "a")();`,
+							"slow.ts": "",
+							"other.ts": `export const A = "a";`,
+						},
+					);
+					expect(ids(parsed)).toEqual([["a", "a"]]);
+				});
+				expect(rejected).toEqual([]);
+			} finally {
+				ended.resolve();
+				await slow.close();
+			}
 		});
 
 		test("an assignment to `Astro` is the value assigned, and what `Astro` does not define is not known: what it has of its own is", async () => {
@@ -2232,6 +2358,43 @@ const { items } = Astro.props;
 			expect(parsed.bindings).toMatchObject([
 				{ propName: "ok", isNullable: true },
 			]);
+		});
+
+		test("an element a function writes is nullable, also where the function ends the `{…}`: a component, or Astro, renders what a call of it gives", async () => {
+			for (const source of [
+				`<List>{(item) => <li id="item">{item}</li>}</List>`,
+				`<List>{(item) => { return <li id="item">{item}</li>; }}</List>`,
+				`{() => <li id="item"></li>}`,
+				`{async () => <li id="item">{await a}</li>}`,
+				`{a ? null : () => <li id="item"></li>}`,
+				`{a ? await a : () => <li id="item"></li>}`,
+				`{a && (await a) ? null : () => <li id="item"></li>}`,
+			]) {
+				const { bindings } = await parse(
+					`<i id="before"></i>${source}<b id="after"></b>`,
+				);
+				expect(
+					bindings.map((b) => [b.propName, b.isNullable]),
+					source,
+				).toEqual([
+					["before", false],
+					["item", true],
+					["after", true],
+				]);
+			}
+			// One that writes no markup.
+			for (const source of [
+				`{() => "a"}`,
+				`{a ? await a : () => "a"}`,
+				`<p title={() => "a"}></p>`,
+				`<C value={() => "a"} />`,
+			]) {
+				const { bindings } = await parse(`<i id="before"></i>${source}`);
+				expect(
+					bindings.map((b) => [b.propName, b.isNullable]),
+					source,
+				).toEqual([["before", false]]);
+			}
 		});
 
 		test("an element in every branch of a ternary is required, typed by the union of the branches", async () => {

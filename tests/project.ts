@@ -49,6 +49,21 @@ export interface Project {
 	close(): Promise<void>;
 }
 
+/** The rejections no code handles, of promises made as `run` runs: each an error of the process. */
+export async function unhandled(run: () => Promise<void>): Promise<unknown[]> {
+	const rejected: unknown[] = [];
+	const onRejection = (reason: unknown) => rejected.push(reason);
+	process.on("unhandledRejection", onRejection);
+	try {
+		await run();
+		// Node tells of one once the promise's own jobs are done.
+		await new Promise((done) => setTimeout(done, 20));
+	} finally {
+		process.off("unhandledRejection", onRejection);
+	}
+	return rejected;
+}
+
 /**
  * Starts the project's dev server: `config` is Astro's, beside the root and the server; `env`
  * the variables of its `.env` file.

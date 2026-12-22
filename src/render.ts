@@ -822,19 +822,21 @@ export class Renderer {
 						name: name as string,
 						hole: (this.#frames.at(-1) as Frame).hole,
 					}) - 1;
-				const rendered = real.renderComponent(
-					...([
-						result,
-						name,
-						component,
-						this.#passed(props as Record<string, unknown>),
-						slots,
-					] as never[]),
-				);
-				// A component not known (Vite gives `undefined` for an export whose value is not) makes the
-				// `{…}` not known, and no one reads what Astro rejects it with.
-				Promise.resolve(rendered).catch(() => {});
-				return [mark("c", n), rendered, mark("C")];
+				// Astro rejects a component not known (Vite gives `undefined` for an export whose value is
+				// not), which makes the `{…}` not known.
+				return [
+					mark("c", n),
+					real.renderComponent(
+						...([
+							result,
+							name,
+							component,
+							this.#passed(props as Record<string, unknown>),
+							slots,
+						] as never[]),
+					),
+					mark("C"),
+				];
 			},
 		};
 	}
