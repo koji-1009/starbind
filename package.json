@@ -40,7 +40,7 @@
 		"test:unit": "pnpm build && vitest run --coverage"
 	},
 	"peerDependencies": {
-		"astro": "^7.0.0"
+		"astro": "^7.3.6"
 	},
 	"devDependencies": {
 		"@biomejs/biome": "2.6.11",

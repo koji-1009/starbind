@@ -33,5 +33,5 @@ test("the main entry exports the integration only: parser and codegen are intern
 });
 
 test("the package depends on Astro as a peer, as the README states", () => {
-	assert.equal(pkg.peerDependencies.astro, "^7.0.0");
+	assert.equal(pkg.peerDependencies.astro, "^7.3.6");
 });
