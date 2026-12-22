@@ -563,7 +563,8 @@ export class Realm {
 				{ parsingContext: this.context, contextExtensions: [scope] },
 			);
 			let result: Promise<unknown>;
-			[result, store] = tracked(fn as () => Promise<unknown>);
+			// Called with no `this`, as a module's code runs.
+			[result, store] = tracked(() => fn());
 			const value = await result;
 			const known = !store.unknown;
 			return {

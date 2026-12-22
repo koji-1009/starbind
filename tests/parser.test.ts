@@ -504,7 +504,7 @@ class Self {
 				["selfThis", "self-this"],
 				["mFrom", "m-from"],
 				["private", "private"],
-				// A template has no `this` known.
+				// A template's `this` is `undefined`: reading a property of it throws.
 				["prefix", "{prefix}"],
 			]);
 		});
@@ -690,7 +690,7 @@ const IDS = { a: "a" } as const;
 			]);
 		});
 
-		test("operators, `in`, sequences, objects and arrays evaluate as JavaScript evaluates them", async () => {
+		test("operators, `in`, `this`, sequences, objects and arrays evaluate as JavaScript evaluates them", async () => {
 			const parsed = await parse(`---
 const { make } = Astro.props;
 const IDS = { a: "a" } as const;
@@ -709,6 +709,7 @@ const NP = { __proto__: null, a: "np" } as const;
 <p id={"a" in "str"}></p>
 <p id={IDS instanceof Object}></p>
 <p id={delete IDS.a}></p>
+<p id={\`this-\${this}\`}></p>
 <p id={(0, "seq")}></p>
 <p id={\`g-\${NaN}-\${Infinity}\`}></p>
 <p id={\`s-\${S[0]}\${S[1]}-\${A2[0]}-\${PR.n}\`}></p>
@@ -729,6 +730,8 @@ const NP = { __proto__: null, a: "np" } as const;
 				// readonly property.
 				["value", "{value}"],
 				["true", "true"],
+				// As at the top of any module.
+				["thisUndefined", "this-undefined"],
 				["seq", "seq"],
 				["gNaNInfinity", "g-NaN-Infinity"],
 				// A string spreads its characters, an array its items, a number nothing.
