@@ -21,15 +21,7 @@ import {
 	dev,
 } from "astro";
 import type { Plugin, ViteDevServer } from "vite";
-import {
-	afterEach,
-	beforeEach,
-	describe,
-	expect,
-	onTestFinished,
-	test,
-	vi,
-} from "vitest";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import starbind from "../src/index.ts";
 
 const CARD = `<article><h2 id="title"></h2></article>`;
@@ -762,7 +754,9 @@ export function bind(root) {
 			});
 		});
 
-		test("where the project's root is a link, which Vite names by where it leads, an added component rewrites the types, and a page's diagnostics name its files from the root", async () => {
+		test("where the project's root is a link, which Vite names by where it leads, an added component rewrites the types, and a page's diagnostics name its files from the root", async ({
+			onTestFinished,
+		}) => {
 			await write({
 				"src/pages/index.astro": `---\nimport Card from "../components/Card.astro";\n---\n<Card /><p id="title"></p>`,
 			});
