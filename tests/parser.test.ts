@@ -1160,6 +1160,51 @@ ${promises.map((p) => `{${p}}<C value={${p}} />`).join("\n")}`,
 			}
 		});
 
+		test("a promise a module makes once the check has ended, which an import not awaited still loads, is not an error of the process", async () => {
+			const asked = Promise.withResolvers<void>();
+			const ended = Promise.withResolvers<void>();
+			const slow = await project({
+				vite: {
+					plugins: [
+						{
+							name: "slow",
+							transform: async (_, id) => {
+								if (id.endsWith("/slow.ts")) {
+									asked.resolve();
+									await ended.promise;
+								}
+								// The template goes on once `late.ts` waits for `slow.ts`.
+								if (id.endsWith("/other.ts")) await asked.promise;
+								return null;
+							},
+						},
+					],
+				},
+			});
+			try {
+				const rejected = await unhandled(async () => {
+					const parsed = await slow.parse(
+						`---
+const late = import("./late.ts");
+const { A } = await import("./other.ts");
+---
+<p id={A}></p>`,
+						{
+							"late.ts": `try { await import("./slow.ts"); } catch {}
+export const promise = (async () => "a")();`,
+							"slow.ts": "",
+							"other.ts": `export const A = "a";`,
+						},
+					);
+					expect(ids(parsed)).toEqual([["a", "a"]]);
+				});
+				expect(rejected).toEqual([]);
+			} finally {
+				ended.resolve();
+				await slow.close();
+			}
+		});
+
 		test("an assignment to `Astro` is the value assigned, and what `Astro` does not define is not known: what it has of its own is", async () => {
 			const parsed = await parse(`---
 const E = (Astro.extra = "e");
@@ -2313,6 +2358,43 @@ const { items } = Astro.props;
 			expect(parsed.bindings).toMatchObject([
 				{ propName: "ok", isNullable: true },
 			]);
+		});
+
+		test("an element a function writes is nullable, also where the function ends the `{…}`: a component, or Astro, renders what a call of it gives", async () => {
+			for (const source of [
+				`<List>{(item) => <li id="item">{item}</li>}</List>`,
+				`<List>{(item) => { return <li id="item">{item}</li>; }}</List>`,
+				`{() => <li id="item"></li>}`,
+				`{async () => <li id="item">{await a}</li>}`,
+				`{a ? null : () => <li id="item"></li>}`,
+				`{a ? await a : () => <li id="item"></li>}`,
+				`{a && (await a) ? null : () => <li id="item"></li>}`,
+			]) {
+				const { bindings } = await parse(
+					`<i id="before"></i>${source}<b id="after"></b>`,
+				);
+				expect(
+					bindings.map((b) => [b.propName, b.isNullable]),
+					source,
+				).toEqual([
+					["before", false],
+					["item", true],
+					["after", true],
+				]);
+			}
+			// One that writes no markup.
+			for (const source of [
+				`{() => "a"}`,
+				`{a ? await a : () => "a"}`,
+				`<p title={() => "a"}></p>`,
+				`<C value={() => "a"} />`,
+			]) {
+				const { bindings } = await parse(`<i id="before"></i>${source}`);
+				expect(
+					bindings.map((b) => [b.propName, b.isNullable]),
+					source,
+				).toEqual([["before", false]]);
+			}
 		});
 
 		test("an element in every branch of a ternary is required, typed by the union of the branches", async () => {

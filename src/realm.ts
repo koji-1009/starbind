@@ -43,13 +43,49 @@ export function unknown(): never {
 	throw new Error("[starbind] not known at build time");
 }
 
+/** Whether the promise made is `handle`'s own. */
+let handling = false;
+
+/**
+ * Handles a promise the templates' code makes, as it is made: what is not known may reject one
+ * the source awaits later, or never, and a rejection nothing handles by then is an error of the
+ * process.
+ */
+function handle(promise: Promise<unknown>) {
+	if (handling || evaluation.getStore() === undefined) return;
+	handling = true;
+	// The promise may be of a class of the source's, whose code this must not run: `then` makes its
+	// own with the constructor this one names or, where it names none, with V8's.
+	Object.defineProperty(promise, "constructor", { configurable: true });
+	Promise.prototype.then.call(promise, undefined, () => {});
+	Reflect.deleteProperty(promise, "constructor");
+	handling = false;
+}
+
+/** How much of the templates' code runs: while any does, Node tells `handle` of each promise. */
+let running = 0;
+let stop: ReturnType<typeof promiseHooks.onInit>;
+
+function enter() {
+	if (running++ === 0) stop = promiseHooks.onInit(handle);
+}
+
+function leave() {
+	if (--running === 0) stop();
+}
+
 /**
  * Runs `run`, and gives what it returns with what it read: `unknown` is set once it reads what
  * is not known, even if it catches what that throws, and in what it runs after an `await`.
  */
 export function tracked<T>(run: () => T): [T, Evaluation] {
 	const store = { unknown: false, returned: false, ended: false };
-	return [evaluation.run(store, run), store];
+	enter();
+	try {
+		return [evaluation.run(store, run), store];
+	} finally {
+		leave();
+	}
 }
 
 /** What code run gives: its value, if known, and whether it returned for certain. */
@@ -78,17 +114,18 @@ export function opaque(value: object): object {
 	return view;
 }
 
+/** What is put into the code from `from` to `to`: around it, or with no `after` in its place. */
+interface Edit {
+	from: number;
+	to: number;
+	before: string;
+	after?: string;
+}
+
 /** Text put into a module's code, read back by range: edits inside the range only. */
 class Edits {
-	readonly #edits: {
-		from: number;
-		to: number;
-		rank: number;
-		text: string;
-		/** The code the edit's wrap is around. */
-		span: [number, number];
-	}[] = [];
-	#count = 0;
+	/** Of two that start at the same place, the first is around the other. */
+	readonly #edits: Edit[] = [];
 	readonly code: string;
 
 	constructor(code: string) {
@@ -97,38 +134,50 @@ class Edits {
 
 	/** Puts `before` and `after` around the code from `from` to `to`. */
 	wrap(from: number, to: number, before: string, after: string) {
-		const rank = ++this.#count;
-		const span: [number, number] = [from, to];
-		this.#edits.push({ from, to: from, rank, text: before, span });
-		this.#edits.push({ from: to, to, rank: -rank, text: after, span });
+		this.#edits.push({ from, to, before, after });
 	}
 
 	/** Puts `text` in place of the code from `from` to `to`. */
 	replace(from: number, to: number, text: string) {
-		this.#edits.push({ from, to, rank: ++this.#count, text, span: [from, to] });
+		this.#edits.push({ from, to, before: text });
 	}
 
 	/**
-	 * The code from `from` to `to` with the wraps in it; `inside`: without those around
-	 * exactly that code, which are its parents'.
+	 * The code from `from` to `to` with the edits in it; `inside`: without those of exactly that
+	 * code, which are its parents'.
 	 */
 	slice(from: number, to: number, inside = false): string {
 		let text = "";
 		let at = from;
-		// At one offset an inner node's end comes first, then an outer node's start.
+		const put = (offset: number, added: string) => {
+			text += this.code.slice(at, offset) + added;
+			at = offset;
+		};
+		/** The wraps begun and not ended, the innermost last. */
+		const open: Edit[] = [];
+		const endUpTo = (offset: number) => {
+			while (open.length > 0 && (open.at(-1) as Edit).to <= offset) {
+				const { to, after } = open.pop() as Edit;
+				put(to, after as string);
+			}
+		};
 		const edits = this.#edits
 			.filter(
-				({ span: [start, end] }) =>
-					start >= from &&
-					end <= to &&
-					!(inside && start === from && end === to),
+				(edit) =>
+					edit.from >= from &&
+					edit.to <= to &&
+					!(inside && edit.from === from && edit.to === to),
 			)
-			.sort((a, b) => a.from - b.from || a.rank - b.rank);
+			.sort((a, b) => a.from - b.from);
 		for (const edit of edits) {
+			endUpTo(edit.from);
+			// In code that another is in place of.
 			if (edit.from < at) continue;
-			text += this.code.slice(at, edit.from) + edit.text;
-			at = edit.to;
+			put(edit.from, edit.before);
+			if (edit.after === undefined) at = edit.to;
+			else open.push(edit);
 		}
+		endUpTo(to);
 		return text + this.code.slice(at, to);
 	}
 }
@@ -510,7 +559,7 @@ export class Realm {
 	readonly byExports = new WeakMap<object, Module>();
 	readonly hooks: Hooks;
 	readonly dependencies: Dependencies;
-	readonly #global: typeof globalThis;
+	readonly #global: object;
 
 	constructor(hooks: Hooks, dependencies: Dependencies) {
 		this.hooks = hooks;
@@ -579,6 +628,8 @@ export class Realm {
 	 */
 	async run(scope: object, code: string, names: string[] = []): Promise<Ran> {
 		let store: Evaluation | undefined;
+		// To the end of what the code awaits.
+		enter();
 		try {
 			const fn = vm.compileFunction(
 				`"use strict";return(async()=>{${code}\n;$sb.end();return[${names.join()}]})()`,
@@ -600,6 +651,8 @@ export class Realm {
 			if ((err as { runnerError?: Error } | null)?.runnerError !== undefined)
 				throw err;
 			return { value: undefined, known: false, returned: !!store?.returned };
+		} finally {
+			leave();
 		}
 	}
 
@@ -911,36 +964,6 @@ export class Realm {
 			return await load();
 		} finally {
 			this.#natively = false;
-		}
-	}
-
-	/**
-	 * Runs `run`, in which templates run, and handles each promise their code makes as it is made:
-	 * what is not known may reject one the source awaits later, or never, and a rejection nothing
-	 * handles by then is an error of the process.
-	 */
-	async handled<T>(run: () => Promise<T>): Promise<T> {
-		const { then } = Promise.prototype;
-		/** The prototypes of the promises of no class of the source's. */
-		const standard = [Promise.prototype, this.#global.Promise.prototype];
-		/** Whether the promise made is that of the `then` below. */
-		let handling = false;
-		const stop = promiseHooks.onInit((promise) => {
-			if (handling || evaluation.getStore() === undefined) return;
-			handling = true;
-			const isStandard = standard.includes(Object.getPrototypeOf(promise));
-			// `then` makes its promise with the constructor this one names, whose code it would run; of
-			// one that names none, with V8's.
-			if (!isStandard)
-				Object.defineProperty(promise, "constructor", { configurable: true });
-			then.call(promise, undefined, () => {});
-			if (!isStandard) Reflect.deleteProperty(promise, "constructor");
-			handling = false;
-		});
-		try {
-			return await run();
-		} finally {
-			stop();
 		}
 	}
 
