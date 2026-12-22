@@ -526,7 +526,8 @@ export class Realm {
 					(prototype as Record<string, unknown>)[key] = unknown;
 		}
 		global.Math.random = unknown;
-		for (const name of ["Date", "Intl"])
+		// Node has `Temporal` from 26.
+		for (const name of ["Date", "Intl", "Temporal"].filter((n) => n in global))
 			Object.defineProperty(global, name, { get: unknown });
 		// What the source does not write: a function's text, which is the compiler's, and the
 		// prototype of an object, which `readonly` does not keep.

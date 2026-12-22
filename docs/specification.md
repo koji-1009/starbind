@@ -295,7 +295,7 @@ Left out, as what may not return the same for the same arguments:
 
 - what returns another value each time: `Math.random`;
 - what reads the locale: `localeCompare` and the `toLocale…` methods;
-- `Date` and `Intl`, whose values depend on the clock, the time zone and the locale of the machine that renders, which the build does not decide;
+- `Date`, `Intl` and `Temporal`, whose values depend on the clock, the time zone and the locale of the machine that renders, which the build does not decide;
 - `eval` and `Function`, which make code from a string: they throw ([Left to run time](#left-to-run-time)).
 
 What changes what it is passed (`Object.assign`, `Reflect.set`, `push`, `sort`, …), and `exec`, `test` and `lastIndex` of a global or sticky regular expression, which read and write where it last matched, are evaluated on a value made where they are called, which nothing else reads: `[1, 2].push(3)` is `3`, `Object.assign({ a: 1 }, { b: 2 })` is `{ a: 1, b: 2 }`, `/a/g.test("a")` is `true`, `/a/g.lastIndex` is `0`. On an object or regular expression bound to a name, they are not known ([Left to run time](#left-to-run-time)); on one written `as const`, which is frozen, a change throws, and is not known either.
