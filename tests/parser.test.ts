@@ -552,7 +552,7 @@ const NONE = undefined;
 const { make, key } = Astro.props;
 const IDS = { a: "a", b: "b", kept: "kept", u: undefined, v: undefined, nested: { deep: "deep" } } as const;
 const { a, b: renamed, kept = "unused", u = "fallback", v, missing = "missing-default", nested: { deep }, ...rest } = IDS;
-// A statement that reads what is not known declares names not known.
+// What reads what is not known is not known.
 const { n } = { n: make() } as const;
 const { [key]: computed } = IDS;
 const { x } = make();
@@ -586,6 +586,104 @@ const [first] = ["first"] as const;
 				["x", "{x}"],
 				// An array destructures by index.
 				["first", "first"],
+			]);
+		});
+
+		test("a declaration, a property, a key or a default not known leaves the other names its `const` declares known, wherever it is; an initializer not known, or a key for the rest of an object, does not", async () => {
+			const parsed = await parse(`---
+const { make } = Astro.props;
+const IDS = { a: "a", b: "b", c: undefined, nested: { deep: "deep" } } as const;
+const LIST = ["first", "second", "third"] as const;
+const A = "A", B = make(), C = A + "C", D = "D";
+const { none = make(), a, [make()]: key, "b": b, c = a + "-c", nested: { no = make(), deep }, ...rest } = IDS;
+const [first, , third, fourth = make(), fifth = "fifth", { sixth } = make(), ...others] = LIST;
+const { e, f } = { e: "e", f: make() };
+---
+<p id={\`declared-\${A}-\${C}-\${D}\`}></p>
+<p id={B}></p>
+<p id={\`object-\${a}-\${b}-\${c}-\${deep}\`}></p>
+<p id={none}></p>
+<p id={key}></p>
+<p id={no}></p>
+<p id={typeof rest}></p>
+<p id={\`array-\${first}-\${third}-\${fifth}-\${typeof others}\`}></p>
+<p id={fourth}></p>
+<p id={sixth}></p>
+<p id={e}></p>
+<p id={f}></p>`);
+			expect(parsed.diagnostics).toEqual([]);
+			expect(ids(parsed)).toEqual([
+				["declaredAACD", "declared-A-AC-D"],
+				["B", "{B}"],
+				["objectABACDeep", "object-a-b-a-c-deep"],
+				["none", "{none}"],
+				["key", "{key}"],
+				["no", "{no}"],
+				["value", "{value}"],
+				["arrayFirstThirdFifthObject", "array-first-third-fifth-object"],
+				["fourth", "{fourth}"],
+				["sixth", "{sixth}"],
+				["e", "{e}"],
+				["f", "{f}"],
+			]);
+		});
+
+		test("what is not known may change the objects its `const` has made so far: what is read of them after it is not known, but of what is written `as const`", async () => {
+			const parsed = await parse(`---
+const { make } = Astro.props;
+const list = ["b", "a"], sorted = list.sort().join("-"), unknown = make(list), after = list.join("-"), made = ["c"], fresh = made[0];
+const { p, q = make(), r } = { p: "p", r: "r" };
+const { g, h } = { get g() { this.h = "changed"; return "g"; }, h: "h" };
+const [i = make(), j] = [undefined, "j"];
+const { k = make(), l: { m, ...n }, o } = { l: { m: "m", n: "n" }, o: ["o"] } as const;
+// One with a getter is not known, also written \`as const\`.
+const { s = make(), u } = { get t() { return "t"; }, u: "u" } as const;
+---
+<p id={\`known-\${sorted}-\${fresh}-\${p}\`}></p>
+<p id={\`readonly-\${m}-\${n.n}-\${o[0]}\`}></p>
+<p id={after}></p>
+<p id={r}></p>
+<p id={g}></p>
+<p id={h}></p>
+<p id={j}></p>
+<p id={u}></p>`);
+			expect(parsed.diagnostics).toEqual([]);
+			expect(ids(parsed)).toEqual([
+				["knownABCP", "known-a-b-c-p"],
+				["readonlyMNO", "readonly-m-n-o"],
+				["after", "{after}"],
+				["r", "{r}"],
+				["g", "{g}"],
+				["h", "{h}"],
+				["j", "{j}"],
+				["u", "{u}"],
+			]);
+		});
+
+		test("each part of a `const` runs once, in order, and gives what JavaScript gives: an iterator taken from twice, or closed; a function named for its name; a promise", async () => {
+			const parsed = await parse(`---
+const { make } = Astro.props;
+const letters = ["a", "b", "c", "d"].values(), [a] = letters, [, c, d = make()] = letters, [end = "end"] = letters;
+const taken = ["e", "f"].values().take(2), [e] = taken, [closed = "closed"] = taken;
+const { fn = () => {}, Class = class {}, names = \`\${fn.name}-\${Class.name}\`, unnamed: { name } = () => {} } = {};
+const { promise = Promise.resolve("p"), isPromise = promise instanceof Promise, awaited = await promise } = {};
+const { length, [length - 1]: last, ...characters } = "xyz", count = Object.keys(characters).length;
+const { data: { first, ...others } } = { data: { first: 1, second: 2 } }, left = Object.keys(others).join();
+---
+<p id={\`letters-\${a}-\${c}-\${d}-\${end}\`}></p>
+<p id={\`taken-\${e}-\${closed}\`}></p>
+<p id={\`names-\${names}-\${name}\`}></p>
+<p id={\`promise-\${isPromise}-\${awaited}\`}></p>
+<p id={\`string-\${length}-\${last}-\${count}\`}></p>
+<p id={\`rest-\${first}-\${left}\`}></p>`);
+			expect(parsed.diagnostics).toEqual([]);
+			expect(ids(parsed)).toEqual([
+				["lettersACDEnd", "letters-a-c-d-end"],
+				["takenEClosed", "taken-e-closed"],
+				["namesFnClass", "names-fn-Class-"],
+				["promiseTrueP", "promise-true-p"],
+				["string3Z2", "string-3-z-2"],
+				["rest1Second", "rest-1-second"],
 			]);
 		});
 
