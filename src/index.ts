@@ -45,6 +45,9 @@ async function existing(files: Iterable<string>): Promise<string[]> {
 	return found.flat();
 }
 
+/** Where the links in a folder's path lead; the path itself where there is no such folder. */
+const realPath = (dir: string) => fs.realpath(dir).catch(() => dir);
+
 const VIRTUAL_PREFIX = "starbind:";
 const RESOLVED_VIRTUAL_PREFIX = `\0${VIRTUAL_PREFIX}`;
 
@@ -313,15 +316,18 @@ export default function starbind(): AstroIntegration {
 				);
 				return awaiting.length === 0 ? undefined : [...modules, ...awaiting];
 			},
-			// Vite names the root it is passed by where a link leads, and so its files.
-			configResolved({ root, inlineConfig }) {
-				const named = (dir: URL) =>
-					path.resolve(
-						root,
-						path.relative(inlineConfig.root as string, fileURLToPath(dir)),
-					);
-				srcDir = named(astroConfig.srcDir);
-				rootDir = named(astroConfig.root);
+			// Vite names its root by where a link leads, and so its files. Astro's root may be
+			// another, as where Vitest sets its own.
+			async configResolved({ root }) {
+				const given = fileURLToPath(astroConfig.root);
+				rootDir = path.resolve(
+					root,
+					path.relative(await realPath(root), await realPath(given)),
+				);
+				srcDir = path.resolve(
+					rootDir,
+					path.relative(given, fileURLToPath(astroConfig.srcDir)),
+				);
 			},
 		};
 	}

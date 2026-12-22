@@ -20,7 +20,7 @@ import {
 	build,
 	dev,
 } from "astro";
-import type { Plugin, ViteDevServer } from "vite";
+import { createServer, type Plugin, type ViteDevServer } from "vite";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import starbind from "../src/index.ts";
 
@@ -72,6 +72,7 @@ afterEach(async () => {
 	for (const astro of running) await astro.stop();
 	running = [];
 	vi.restoreAllMocks();
+	vi.unstubAllGlobals();
 	for (const key of Object.keys(process.env))
 		if (!(key in processEnv)) delete process.env[key];
 	Object.assign(process.env, processEnv);
@@ -296,6 +297,33 @@ declare module "starbind:x.astro.d/Card" {
 			"starbind:src/components/Card",
 		]);
 	});
+
+	test.each([
+		["Astro's", "."],
+		["another folder", "tests"],
+		["a folder there is not", "nowhere"],
+	])(
+		"in a server Vitest starts, whose config is Astro's getViteConfig and whose root is %s, the components are those of Astro's srcDir",
+		async (_, viteRoot) => {
+			vi.stubGlobal("starbind", starbind);
+			await write({
+				"tests/unit.test.ts": "",
+				"vitest.config.mjs": `import { getViteConfig } from "astro/config";
+export default getViteConfig(
+	{ root: ${JSON.stringify(path.join(root, viteRoot))} },
+	{ root: import.meta.dirname, configFile: false, logLevel: "silent", integrations: [starbind()] },
+);`,
+			});
+			// As Vitest does, it passes Vite no root: the config's file gives it.
+			const server = await createServer({
+				configFile: path.join(root, "vitest.config.mjs"),
+				configLoader: "native",
+				server: { middlewareMode: true, ws: false },
+			});
+			running.push({ stop: () => server.close() });
+			expect(await declared()).toEqual(["starbind:components/Card"]);
+		},
+	);
 
 	test("bindings.d.ts, once written, is kept as Astro loads its config again", async () => {
 		await astroBuild();
