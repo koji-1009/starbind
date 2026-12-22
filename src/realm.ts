@@ -8,6 +8,7 @@ import {
 	type SourceMapPayload,
 	type SourceMapping,
 } from "node:module";
+import { promiseHooks } from "node:v8";
 import vm from "node:vm";
 import type { ModuleRunner } from "vite/module-runner";
 
@@ -32,7 +33,8 @@ interface Evaluation {
 	returned: boolean;
 	ended: boolean;
 }
-const evaluation = new AsyncLocalStorage<Evaluation>();
+/** None outside the templates' code. */
+const evaluation = new AsyncLocalStorage<Evaluation | undefined>();
 
 /** What reading a value the build does not decide does: it marks the evaluation, and throws. */
 export function unknown(): never {
@@ -508,7 +510,7 @@ export class Realm {
 	readonly byExports = new WeakMap<object, Module>();
 	readonly hooks: Hooks;
 	readonly dependencies: Dependencies;
-	readonly #global: object;
+	readonly #global: typeof globalThis;
 
 	constructor(hooks: Hooks, dependencies: Dependencies) {
 		this.hooks = hooks;
@@ -912,10 +914,41 @@ export class Realm {
 		}
 	}
 
+	/**
+	 * Runs `run`, in which templates run, and handles each promise their code makes as it is made:
+	 * what is not known may reject one the source awaits later, or never, and a rejection nothing
+	 * handles by then is an error of the process.
+	 */
+	async handled<T>(run: () => Promise<T>): Promise<T> {
+		const { then } = Promise.prototype;
+		/** The prototypes of the promises of no class of the source's. */
+		const standard = [Promise.prototype, this.#global.Promise.prototype];
+		/** Whether the promise made is that of the `then` below. */
+		let handling = false;
+		const stop = promiseHooks.onInit((promise) => {
+			if (handling || evaluation.getStore() === undefined) return;
+			handling = true;
+			const isStandard = standard.includes(Object.getPrototypeOf(promise));
+			// `then` makes its promise with the constructor this one names, whose code it would run; of
+			// one that names none, with V8's.
+			if (!isStandard)
+				Object.defineProperty(promise, "constructor", { configurable: true });
+			then.call(promise, undefined, () => {});
+			if (!isStandard) Reflect.deleteProperty(promise, "constructor");
+			handling = false;
+		});
+		try {
+			return await run();
+		} finally {
+			stop();
+		}
+	}
+
 	/** An import of a module of the realm: the exports of one that runs outside it, bound. */
 	#importing(request: (...args: unknown[]) => Promise<object>) {
 		return async (...args: unknown[]) => {
-			const exports = await request(...args);
+			// The server, and the Vite plugins it transforms the module with, are not the template's code.
+			const exports = await evaluation.run(undefined, () => request(...args));
 			if (!this.#native.has(exports)) return exports;
 			let imported = this.#imported.get(exports);
 			if (imported === undefined) {

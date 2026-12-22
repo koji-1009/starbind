@@ -822,19 +822,21 @@ export class Renderer {
 						name: name as string,
 						hole: (this.#frames.at(-1) as Frame).hole,
 					}) - 1;
-				const rendered = real.renderComponent(
-					...([
-						result,
-						name,
-						component,
-						this.#passed(props as Record<string, unknown>),
-						slots,
-					] as never[]),
-				);
-				// A component not known (Vite gives `undefined` for an export whose value is not) makes the
-				// `{…}` not known, and no one reads what Astro rejects it with.
-				Promise.resolve(rendered).catch(() => {});
-				return [mark("c", n), rendered, mark("C")];
+				// Astro rejects a component not known (Vite gives `undefined` for an export whose value is
+				// not), which makes the `{…}` not known.
+				return [
+					mark("c", n),
+					real.renderComponent(
+						...([
+							result,
+							name,
+							component,
+							this.#passed(props as Record<string, unknown>),
+							slots,
+						] as never[]),
+					),
+					mark("C"),
+				];
 			},
 		};
 	}
@@ -1283,30 +1285,33 @@ export async function openTemplates(
 		return files;
 	};
 	return {
-		async render(file, page, route) {
-			// What the server could not transform, which Vite's runner marks, is Astro's to report;
-			// any other error is ours.
-			const imported = await runner.import(file).then(
-				(exports) => ({ exports }),
-				(err: { runnerError?: Error; id?: unknown }) => {
-					if (err.runnerError === undefined) throw err;
-					return { failed: err.id };
-				},
-			);
-			if (!("exports" in imported)) {
-				const { failed } = imported;
-				return {
-					html: null,
-					files: new Set(typeof failed === "string" ? [file, failed] : [file]),
-				};
-			}
-			const { exports } = imported;
-			// Found by what it exports: its file is another than `file` where that is a link.
-			const module = renderer.realm.byExports.get(exports) as Module;
-			// What a `{…}` renders that fails is not known (`#renderValue`).
-			const html = await renderer.render(exports.default, page, route);
-			return { html, renderer, module, files: filesOf(module.id) };
-		},
+		render: (file, page, route) =>
+			renderer.realm.handled(async () => {
+				// What the server could not transform, which Vite's runner marks, is Astro's to report;
+				// any other error is ours.
+				const imported = await runner.import(file).then(
+					(exports) => ({ exports }),
+					(err: { runnerError?: Error; id?: unknown }) => {
+						if (err.runnerError === undefined) throw err;
+						return { failed: err.id };
+					},
+				);
+				if (!("exports" in imported)) {
+					const { failed } = imported;
+					return {
+						html: null,
+						files: new Set(
+							typeof failed === "string" ? [file, failed] : [file],
+						),
+					};
+				}
+				const { exports } = imported;
+				// Found by what it exports: its file is another than `file` where that is a link.
+				const module = renderer.realm.byExports.get(exports) as Module;
+				// What a `{…}` renders that fails is not known (`#renderValue`).
+				const html = await renderer.render(exports.default, page, route);
+				return { html, renderer, module, files: filesOf(module.id) };
+			}),
 		files: () => [...modules.values()].map((m) => m.file),
 		close: () => runner.close(),
 	};

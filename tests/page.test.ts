@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
-import { type Project, project } from "./project.ts";
+import { type Project, project, unhandled } from "./project.ts";
 
 const astro = await project();
 afterAll(() => astro.close());
@@ -726,6 +726,28 @@ import C from "./C.astro";
 			twice("h", "p", "C.astro:1", "C", 4),
 			twice("none", "p", "C.astro:1", "C", 4),
 		]);
+	});
+
+	test("`Astro.slots.render` gives the slot's HTML; a promise made of the one it gives, awaited in a later statement or never, is not an error of the process", async () => {
+		const rejected = await unhandled(async () => {
+			expect(
+				await check({
+					"C.astro": `---
+const slot = await Astro.slots.render("default");
+const trimmed = Astro.slots.render("default").then((slot) => slot.trim());
+const title = await trimmed;
+Astro.slots.render("default").then((slot) => slot.trim());
+---
+<p id={slot} title={title}></p>`,
+					"page.astro": `---
+import C from "./C.astro";
+---
+<C>slot</C>
+<b id="slot"></b>`,
+				}),
+			).toEqual([twice("slot", "p", "C.astro:7", "C", 4)]);
+		});
+		expect(rejected).toEqual([]);
 	});
 });
 
