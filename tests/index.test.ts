@@ -21,7 +21,15 @@ import {
 	dev,
 } from "astro";
 import type { Plugin, ViteDevServer } from "vite";
-import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import {
+	afterEach,
+	beforeEach,
+	describe,
+	expect,
+	onTestFinished,
+	test,
+	vi,
+} from "vitest";
 import starbind from "../src/index.ts";
 
 const CARD = `<article><h2 id="title"></h2></article>`;
@@ -244,6 +252,44 @@ declare module "starbind:x.astro.d/Card" {
 }
 `,
 		);
+	});
+
+	/** The modules the types file declares. */
+	const declared = async () =>
+		[...(await types()).matchAll(/^declare module "(.+)"/gm)].map(
+			([, id]) => id,
+		);
+
+	test("a link to a component, or to a folder of them, is the component it leads to, by the link's path; the page check counts the ids of one as of any other", async () => {
+		await write({
+			"shared/Chip.astro": `<i id="chip"></i>`,
+			"shared/more/Deep.astro": `<b id="deep"></b><u id="deep"></u>`,
+			"src/pages/index.astro": `---\nimport Chip from "../Chip.astro";\nimport Deep from "../linked/more/Deep.astro";\n---\n<Chip /><Deep /><p id="chip"></p>`,
+		});
+		await symlink(
+			path.join(root, "shared/Chip.astro"),
+			path.join(srcDir, "Chip.astro"),
+			"file",
+		);
+		await symlink(
+			path.join(root, "shared"),
+			path.join(srcDir, "linked"),
+			"junction",
+		);
+		const { errors, module } = await astroDev();
+		expect(await declared()).toEqual([
+			"starbind:Chip",
+			"starbind:components/Card",
+			"starbind:linked/Chip",
+			"starbind:linked/more/Deep",
+			"starbind:pages/index",
+		]);
+		expect(await module("starbind:Chip")).toContain('"chip": _e0');
+		// An id a template renders twice on its own is the template's to report, not the page's.
+		expect(errors).toEqual([
+			`src/linked/more/Deep.astro:1: \`id="deep"\` on <u> repeats the id of <b> on line 1: both always render, and an id must be unique.`,
+			`src/pages/index.astro:5: id "chip" renders twice on this page: <i> at shared/Chip.astro:1 through <Chip> on line 5, and <p> on line 5.`,
+		]);
 	});
 
 	test("bindings.d.ts, once written, is kept as Astro loads its config again", async () => {
@@ -673,6 +719,53 @@ export function bind(root) {
 			await eventually(async () => {
 				expect(await types()).toContain('readonly "second"');
 			});
+		});
+
+		test("an edit to a component a link leads to rewrites the types of the link's", async () => {
+			await write({
+				"shared/Chip.astro": `<i id="chip"></i>`,
+				"shared/more/Deep.astro": `<b id="deep"></b>`,
+			});
+			await symlink(
+				path.join(root, "shared/Chip.astro"),
+				path.join(srcDir, "Chip.astro"),
+				"file",
+			);
+			await symlink(
+				path.join(root, "shared/more"),
+				path.join(srcDir, "linked"),
+				"junction",
+			);
+			const { module } = await astroDev();
+			expect(await module("starbind:Chip")).toContain('"chip": _e0');
+			await write({ "shared/Chip.astro": `<i id="edited"></i>` });
+			await eventually(async () => {
+				expect(await types()).toContain('readonly "edited"');
+				expect(await module("starbind:Chip")).toContain('"edited": _e0');
+			});
+			await write({ "shared/more/Deep.astro": `<b id="deeper"></b>` });
+			await eventually(async () => {
+				expect(await types()).toContain('readonly "deeper"');
+			});
+		});
+
+		test("where the project's root is a link, which Vite names by where it leads, an added component rewrites the types, and a page's diagnostics name its files from the root", async () => {
+			await write({
+				"src/pages/index.astro": `---\nimport Card from "../components/Card.astro";\n---\n<Card /><p id="title"></p>`,
+			});
+			const folder = await mkdtemp(path.join(tmpdir(), "starbind-link-"));
+			onTestFinished(() => rm(folder, { recursive: true }));
+			const link = path.join(folder, "site");
+			await symlink(root, link, "junction");
+			const { errors, module } = await astroDev({ root: link });
+			expect(errors).toEqual([
+				`src/pages/index.astro:4: id "title" renders twice on this page: <h2> at src/components/Card.astro:1 through <Card> on line 4, and <p> on line 4.`,
+			]);
+			await write({ "src/New.astro": `<p id="fresh"></p>` });
+			await eventually(async () => {
+				expect(await types()).toContain('declare module "starbind:New"');
+			});
+			expect(await module("starbind:New")).toContain('"fresh": _e0');
 		});
 
 		test("a component that imports a module not found is Astro's to report until Vite transforms it again: once the module is created, an edit to the component binds it and reloads its module", async () => {

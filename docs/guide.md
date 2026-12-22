@@ -103,6 +103,8 @@ A component's module is named by its path under `srcDir`, without `.astro`: `src
 
 Importing a path outside `srcDir` fails. So does a client script's import of a path with no `.astro` file under `srcDir`; code the server runs gets a `bind` with no references instead.
 
+A link to a `.astro` file, or to a folder of them, counts as what it leads to, by the link's path: where `src/shared` is a link to `../shared`, `../shared/Card.astro` is `starbind:shared/Card`. Node before 24.16 does not search linked folders.
+
 ## `bind`
 
 ```ts

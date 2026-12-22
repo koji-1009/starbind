@@ -1175,14 +1175,11 @@ export async function openTemplates(
 				};
 			}
 			const { exports } = imported;
-			const [node] = runner.evaluatedModules.getModulesByFile(file) as Set<{
-				id: string;
-			}>;
-			const { id } = node as { id: string };
+			// Found by what it exports: its file is another than `file` where that is a link.
+			const module = renderer.realm.byExports.get(exports) as Module;
 			// What a `{…}` renders that fails is not known (`#renderValue`).
 			const html = await renderer.render(exports.default, page, route);
-			const module = renderer.realm.modules.get(id) as Module;
-			return { html, renderer, module, files: filesOf(id) };
+			return { html, renderer, module, files: filesOf(module.id) };
 		},
 		files: () => [...modules.values()].map((m) => m.file),
 		close: () => runner.close(),
