@@ -133,6 +133,71 @@ import C from "./C.astro";
 		]);
 	});
 
+	test("a prop or a default not known leaves the other names the component destructures with it known, wherever it is, and so does what `Astro` has of the request; also through a name for the props", async () => {
+		expect(
+			await check({
+				"C.astro": `---
+const { label = t("label"), side, post: { slug }, id, hint = \`\${id}-hint\`, opts: { size, ...rest } } = Astro.props;
+const { url, props: { id: again }, request: { headers } } = Astro;
+const props = Astro.props;
+---
+<p id={id}></p><p id={hint}></p><p id={\`\${size}-\${rest.kind}\`}></p><p id={\`again-\${again}\`}></p><p id={\`props-\${props.id}\`}></p><i id={slug}></i><i id={side}></i>`,
+				"page.astro": `---
+import C from "./C.astro";
+const POST = { slug: "slug" };
+---
+<C id="id" side={Astro.props.side} post={POST} opts={{ size: "lg", kind: "a" }} />
+<b id="id"></b><b id="id-hint"></b><b id="lg-a"></b><b id="again-id"></b><b id="props-id"></b><b id="slug"></b>`,
+			}),
+		).toEqual([
+			twice("id", "p", "C.astro:6", "C", 5),
+			twice("id-hint", "p", "C.astro:6", "C", 5),
+			twice("lg-a", "p", "C.astro:6", "C", 5),
+			twice("again-id", "p", "C.astro:6", "C", 5),
+			twice("props-id", "p", "C.astro:6", "C", 5),
+		]);
+	});
+
+	test("a prop not known that the component's pattern takes is not in the rest, which is known; one in the rest leaves it not known", async () => {
+		expect(
+			await check({
+				"C.astro": `---
+const { class: name, ["data-n"]: n, ...rest } = Astro.props;
+---
+<p class={name} {...rest}></p>`,
+				"page.astro": `---
+import C from "./C.astro";
+---
+<C id="a" class={Astro.props.class} data-n={Astro.props.n} />
+<b id="a"></b>
+<C id="b" title={Astro.props.title} />
+<b id="b"></b>`,
+			}),
+		).toEqual([twice("a", "p", "C.astro:4", "C", 4)]);
+	});
+
+	test("what a component takes out of what it is passed as it destructures, it takes once", async () => {
+		expect(
+			await check({
+				"C.astro": `---
+const { items } = Astro.props;
+const { id, label = t("untitled") } = items.shift();
+let open: boolean, skipped = items.shift();
+const { id: next } = items.shift();
+---
+<p id={id}></p><p id={next}></p>`,
+				"page.astro": `---
+import C from "./C.astro";
+---
+<C items={[{ id: "a" }, { id: "b" }, { id: "c" }, { id: "d" }]} />
+<b id="a"></b><b id="b"></b><b id="c"></b><b id="d"></b>`,
+			}),
+		).toEqual([
+			twice("a", "p", "C.astro:7", "C", 4),
+			twice("c", "p", "C.astro:7", "C", 4),
+		]);
+	});
+
 	test("markup passed as a prop renders where the component renders the prop, in the frame it is written in, and may render where a function not known is given it; markup not in `{…}` passes the string `[JSX]`", async () => {
 		expect(
 			await check({

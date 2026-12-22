@@ -286,7 +286,7 @@ starbind evaluates every expression the build decides, and leaves to run time on
   - `?.`, `( )`, `,`, `new` of the standard library, or of a class without a constructor where it is written (`new (class { id = "card"; })().id`), and `=`, whose value is the value it assigns (`(Astro.extra = "e")` is `"e"`);
   - in the frontmatter, `await` of a value that is a build-time constant (`await Promise.resolve("a")` is `"a"`); what a `{…}` awaits is the request's, so the `{…}` is not known;
   - template literals, also tagged with `String.raw`; spreads into arrays, objects and calls;
-  - destructuring (nested, of arrays, with defaults, a property `undefined` taking its default) of any value, each name bound only to the part it destructures (`const [first] = ["a", "b"];`, `const [, b] = "a-b".split("-");`);
+  - destructuring (nested, of arrays, with defaults, a property `undefined` taking its default) of any value, each name bound only to the part it destructures (`const [first] = ["a", "b"];`, `const [, b] = "a-b".split("-");`). Of an initializer that is not known, no part is (`const { id } = { id: "x", label: t("label") };`). A property, a key or a default not known leaves the other names known (`const { id, label = t("label") } = Astro.props;`), but for the rest of an object, if a key before it or a property in it is not known, and, after the part not known, what is taken from an object that may change ([Left to run time](#left-to-run-time));
   - `as`, `satisfies`, `!` and `<T>`, which change nothing.
 
 An object renders its text as `String` gives it: `[object Object]`; an array, its items joined by `,`; a regular expression, its pattern and its flags in their own order (`/re/yg` → `/re/gy`).
@@ -323,7 +323,7 @@ These are not build-time constants:
 
 - A call of a function the template or a module declares (`id={make()}`), whatever it does; a tagged template other than `String.raw`.
 - A `let`, a `var`, and what is `declare`d, which is defined elsewhere.
-- An object or array not written `as const`, once bound to a name, since its properties may change: it is known only as an object, and its text and properties are not (`const IDS = { a: "a" }; IDS.a`). The same holds for the rest of a destructuring (`const [a, ...others] = …;`), the default export of a JSON module, and an object the standard library returns, once bound to a name.
+- An object or array not written `as const`, once bound to a name, since its properties may change: it is known only as an object, and its text and properties are not (`const IDS = { a: "a" }; IDS.a`). The same holds for the rest of a destructuring (`const [a, ...others] = …;`), the default export of a JSON module, and an object the standard library returns, once bound to a name. The rest of the props a page passes, or of an object in them, is known as they are ([Props](#props)).
 - The properties of an object with a getter, or with a spread or computed key that is not known.
 - The text of an object with its own `toString` or `valueOf`, or with `__proto__: …`, which sets its prototype.
 - A property an object may have without listing it: of `Astro`, of an import namespace, of a function. A property that an object written `as const` does not list, and that not every object has, is `undefined`.

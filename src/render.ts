@@ -9,6 +9,7 @@ import type { AstroConfig } from "astro";
 import type { Plugin, ViteDevServer } from "vite";
 import type { ModuleRunner } from "vite/module-runner";
 import {
+	attempt,
 	type Compile,
 	type Dependencies,
 	declaredNames,
@@ -454,24 +455,16 @@ export class Renderer {
 				isKnown(key)
 					? Reflect.getOwnPropertyDescriptor(target, key)
 					: unknown(),
+			ownKeys: () => (after === 0 ? Reflect.ownKeys(props) : unknown()),
 		});
 		this.#views.set(known, view);
 		this.#known.add(view);
 		return known;
 	}
 
-	/** Runs `run`: its value, or `fallback` when it throws or reads what is not known. */
-	#attempt<T>(run: () => T, fallback: () => T): T {
-		try {
-			const [value, store] = tracked(run);
-			if (!store.unknown) return value;
-		} catch {}
-		return fallback();
-	}
-
 	/** A value read as text (an id's, a slot's name): its own, or `otherwise` if not known. */
 	#text(fn: () => unknown, otherwise: () => string) {
-		return this.#attempt(() => {
+		return attempt(() => {
 			const value = fn();
 			String(value);
 			return value;
@@ -493,7 +486,7 @@ export class Renderer {
 				fork: undefined,
 			};
 			this.#frames.push(frame);
-			const outcome = this.#attempt(
+			const outcome = attempt(
 				() => ({ value: fn() }),
 				() => null,
 			);
@@ -573,7 +566,7 @@ export class Renderer {
 		},
 		test: (t: number, fn: () => unknown) => {
 			const frame = this.#frames.at(-1) as Frame;
-			return this.#attempt(fn, () => {
+			return attempt(fn, () => {
 				if (frame.used.has(t) || frame.fork !== undefined) unknown();
 				const forced = frame.assignment.get(t);
 				if (forced === undefined) {
@@ -586,9 +579,9 @@ export class Renderer {
 				return (tests.get(t) as Test).text ? TEXT : opaque({});
 			});
 		},
-		text: (fn: () => unknown) => this.#attempt(fn, () => TEXT),
+		text: (fn: () => unknown) => attempt(fn, () => TEXT),
 		attr: (k: number, fn: () => unknown) =>
-			this.#attempt(fn, () => this.#html(mark("u", k))),
+			attempt(fn, () => this.#html(mark("u", k))),
 		/** The `id` attribute Astro renders for a value: its text in the table, marked. */
 		id: (k: number, whole: number, fn: () => unknown) => {
 			const value = this.#text(fn, () => mark("p", whole));
@@ -608,7 +601,7 @@ export class Renderer {
 			return isString(a) || isString(b) ? `${a}${b}` : mark("p", p);
 		},
 		prop: (fn: () => unknown) =>
-			this.#attempt(
+			attempt(
 				() => {
 					const value = fn();
 					// A page renders only what its ids are: one made of values not known is not known.
@@ -619,7 +612,7 @@ export class Renderer {
 				() => NOT_KNOWN,
 			),
 		spread: (fn: () => unknown) =>
-			this.#attempt(
+			attempt(
 				() => ({ ...(fn() as object) }),
 				() => ({ [mark("s", this.#unnamed++)]: true }),
 			),

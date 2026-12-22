@@ -88,6 +88,15 @@ export function tracked<T>(run: () => T): [T, Evaluation] {
 	}
 }
 
+/** Runs `run`: its value, or `fallback`'s when it throws or reads what is not known. */
+export function attempt<T>(run: () => T, fallback: () => T): T {
+	try {
+		const [value, store] = tracked(run);
+		if (!store.unknown) return value;
+	} catch {}
+	return fallback();
+}
+
 /** What code run gives: its value, if known, and whether it returned for certain. */
 interface Ran {
 	value: unknown;
@@ -387,8 +396,10 @@ function declarationsOf(program: Node): Map<number, Node> {
 /** What a name is bound to: its value as the build knows it, or `NOT_KNOWN`. */
 type Binder = (value: unknown) => unknown;
 const NOT_KNOWN = Symbol("not known");
-const plain: Binder = (value) => value;
+const asIs: Binder = (value) => value;
 const notKnown: Binder = () => NOT_KNOWN;
+/** Reads a value that may be `NOT_KNOWN`. */
+const read = (value: unknown) => (value === NOT_KNOWN ? unknown() : value);
 
 /** How the runtime marks what it renders, and what a statement's names are bound to. */
 interface Hooks {
@@ -623,16 +634,16 @@ export class Realm {
 	}
 
 	/**
-	 * Runs code in a scope, its names read from it at its end: what it returns there, or where it
+	 * Runs code in a scope, and names or expressions at its end: what it returns there, or where it
 	 * returns before that.
 	 */
-	async run(scope: object, code: string, names: string[] = []): Promise<Ran> {
+	async run(scope: object, code: string, values: string[] = []): Promise<Ran> {
 		let store: Evaluation | undefined;
 		// To the end of what the code awaits.
 		enter();
 		try {
 			const fn = vm.compileFunction(
-				`"use strict";return(async()=>{${code}\n;$sb.end();return[${names.join()}]})()`,
+				`"use strict";return(async()=>{${code}\n;$sb.end();return[${values.join()}]})()`,
 				[],
 				{ parsingContext: this.context, contextExtensions: [scope] },
 			);
@@ -660,6 +671,16 @@ export class Realm {
 	async declare(module: Module, scope: object, statement: Node): Promise<Ran> {
 		let names = declaredNames(statement);
 		let binders = this.#bindersOf(module, statement, names);
+		const declarators = (statement.declarations ?? []) as Node[];
+		if (
+			declarators.some((d, i) => i > 0 || (d.id as Node).type !== "Identifier")
+		)
+			return this.#declareEach(
+				module,
+				scope,
+				declarators,
+				new Map(names.map((name, i) => [name, binders[i] as Binder])),
+			);
 		let into = scope;
 		const expression = statement.expression as Node | undefined;
 		const call =
@@ -690,36 +711,8 @@ export class Realm {
 				},
 			});
 			names = [name];
-			binders = [plain];
+			binders = [this.#plain];
 		}
-		// The rest of what is known as it is, a frame's props, is too
-		// (`const { a, ...rest } = Astro.props`): what it is taken from is passed in.
-		const from: unknown[] = [];
-		let at = 0;
-		for (const [i, d] of ((statement.declarations ?? []) as Node[]).entries()) {
-			const pattern = d.id as Node;
-			at += patternNames(pattern).length;
-			const bind = binders[at - 1];
-			if (
-				(pattern.properties as Node[] | undefined)?.at(-1)?.type !==
-					"RestElement" ||
-				bind !== this.#bound
-			)
-				continue;
-			const init = d.init as Node;
-			if (!this.#taken.has(init)) {
-				this.#taken.add(init);
-				module.edits.wrap(init.start, init.end, `$sbFrom(${i},`, ")");
-			}
-			binders[at - 1] = (value) => {
-				if (!this.#isKnown(from[i])) return bind(value);
-				this.#rests.add(value as object);
-				return value;
-			};
-		}
-		into = Object.create(into, {
-			$sbFrom: { value: (i: number, value: unknown) => (from[i] = value) },
-		});
 		const result = await this.run(
 			into,
 			module.edits.slice(statement.start, statement.end),
@@ -730,20 +723,171 @@ export class Realm {
 			result.known && !result.returned
 				? (result.value as unknown[])
 				: undefined;
-		for (const [i, name] of names.entries()) {
-			let value: unknown = NOT_KNOWN;
-			try {
-				if (values !== undefined) value = (binders[i] as Binder)(values[i]);
-			} catch {
-				// A value read through what is not known: a binder reads the object it binds.
-			}
-			Object.defineProperty(scope, name, {
-				configurable: true,
-				get: () => (value === NOT_KNOWN ? unknown() : value),
-				set: unknown,
-			});
-		}
+		for (const [i, name] of names.entries())
+			this.#bind(
+				scope,
+				name,
+				values === undefined ? NOT_KNOWN : values[i],
+				binders[i] as Binder,
+			);
 		return result;
+	}
+
+	/** Binds a name in a scope to a value. */
+	#bind(scope: object, name: string, value: unknown, binder: Binder) {
+		let bound: unknown = NOT_KNOWN;
+		try {
+			if (value !== NOT_KNOWN) bound = binder(value);
+		} catch {
+			// A value read through what is not known: a binder reads the object it binds.
+		}
+		Object.defineProperty(scope, name, {
+			configurable: true,
+			get: () => read(bound),
+			set: unknown,
+		});
+	}
+
+	/** What V8 does of a pattern at each step, by the realm's classes. */
+	readonly #steps: {
+		get(value: unknown, key: unknown): unknown;
+		copy(value: object): object;
+		iterate(value: unknown): Iterator<unknown>;
+		rest(items: Iterator<unknown>): unknown[];
+	} = vm.runInContext(
+		`({
+			get: (value, key) => value[key],
+			copy: (value) => ({ ...value }),
+			iterate: (value) => value[Symbol.iterator](),
+			rest: (items) => [...{ [Symbol.iterator]: () => items }],
+		})`,
+		this.context,
+	);
+
+	/**
+	 * Runs each declaration of a statement, and each step of its pattern, in turn, as JavaScript
+	 * does: what is not known at one leaves the names of the others known.
+	 */
+	async #declareEach(
+		module: Module,
+		scope: object,
+		declarators: Node[],
+		binders: Map<string, Binder>,
+	): Promise<Ran> {
+		/** The names given since the last step not known, with their values. */
+		const given = new Map<string, unknown>();
+		const bindGiven = () => {
+			for (const [name, value] of given)
+				this.#bind(scope, name, value, binders.get(name) as Binder);
+			given.clear();
+		};
+		/** What the declaration that runs takes its names from, where that is written `as const`. */
+		let fixed: unknown;
+		/** The steps not known, each of which may change any other object the statement has made. */
+		let unknowns = 0;
+		const lost = () => {
+			unknowns++;
+			bindGiven();
+			attempt(
+				() => this.#frozen(fixed),
+				() => undefined,
+			);
+			return NOT_KNOWN;
+		};
+		/** What an expression gives, in an array: a promise is a value. A name names a function. */
+		const evaluate = async (node: Node, name?: unknown): Promise<unknown[]> => {
+			const code = module.edits.slice(node.start, node.end);
+			const { known, value } = name
+				? await this.run(scope, `const ${name}=${code}`, [`${name}`])
+				: await this.run(scope, "", [code]);
+			return known ? (value as unknown[]) : [lost()];
+		};
+		const give = async (pattern: Node, value: unknown): Promise<void> => {
+			if (pattern.type === "Identifier") {
+				given.set(pattern.name as string, value);
+				return this.#bind(scope, pattern.name as string, value, asIs);
+			}
+			if (pattern.type === "AssignmentPattern") {
+				const left = pattern.left as Node;
+				const [own] =
+					value === undefined
+						? await evaluate(pattern.right as Node, left.name)
+						: [value];
+				return give(left, own);
+			}
+			const before = unknowns;
+			const step = (run: () => unknown) =>
+				attempt(() => {
+					if (unknowns > before && !this.#isSteady(value)) unknown();
+					return run();
+				}, lost);
+			if (pattern.type === "ObjectPattern") {
+				const keys: unknown[] = [];
+				for (const p of pattern.properties as Node[]) {
+					if (p.type === "RestElement") {
+						const rest = step(() => {
+							const taken = keys.map(read);
+							const from = Object(read(value));
+							const own = Reflect.ownKeys(from).filter(
+								(key) =>
+									!taken.includes(key) &&
+									Object.prototype.propertyIsEnumerable.call(from, key),
+							);
+							const rest = this.#steps.copy(
+								Object.fromEntries(own.map((key) => [key, from[key]])),
+							);
+							// The rest of what is known as it is, a frame's props, is too.
+							if (this.#isKnown(value)) this.#rests.add(rest);
+							return rest;
+						});
+						return give(p.argument as Node, rest);
+					}
+					const node = p.key as Node;
+					const [name] = p.computed
+						? await evaluate(node)
+						: [node.name ?? node.value];
+					// The key a value names, a string or a symbol.
+					const key = step(
+						() => Reflect.ownKeys({ [read(name) as string]: name })[0],
+					);
+					keys.push(key);
+					await give(
+						p.value as Node,
+						step(() => this.#steps.get(read(value), read(key))),
+					);
+				}
+				return;
+			}
+			const items = step(() =>
+				this.#steps.iterate(read(value)),
+			) as Iterator<unknown>;
+			let done: boolean | undefined = false;
+			for (const element of pattern.elements as (Node | null)[]) {
+				const isRest = element?.type === "RestElement";
+				const item = step(() => {
+					const next = isRest
+						? { done: true, value: this.#steps.rest(items) }
+						: items.next();
+					done = next.done;
+					return next.value;
+				});
+				if (element)
+					await give((isRest ? element.argument : element) as Node, item);
+			}
+			if (!done) step(() => items.return?.());
+		};
+		for (const d of declarators) {
+			const id = d.id as Node;
+			const init = d.init as Node | null;
+			const [value] = init ? await evaluate(init, id.name) : [undefined];
+			const isFixed = patternNames(id).some(
+				(name) => binders.get(name) === this.#frozen,
+			);
+			fixed = isFixed ? value : undefined;
+			await give(id, value);
+		}
+		bindGiven();
+		return { value: undefined, known: unknowns === 0, returned: false };
 	}
 
 	/** The prototypes of what an object or array literal writes, without `__proto__:`. */
@@ -772,11 +916,21 @@ export class Realm {
 		return value;
 	};
 
-	/** The rests taken from what is known as it is, and the initializers that are passed in. */
+	/** The rests taken from what is known as it is. */
 	readonly #rests = new WeakSet<object>();
-	readonly #taken = new WeakSet<Node>();
 	#isKnown = (value: unknown) =>
 		this.#rests.has(value as object) || this.hooks.isKnown(value);
+
+	/** What the names Astro, Vite and TypeScript write are bound to: `Astro`, say. */
+	readonly #written = new WeakSet<object>();
+	#plain: Binder = (value) => {
+		this.#written.add(Object(value));
+		return value;
+	};
+
+	/** Whether a value stays what it is, whatever runs: a name is bound to it as it is. */
+	#isSteady = (value: unknown) =>
+		this.#written.has(value as object) || this.#bound(value) === value;
 
 	/**
 	 * A value of the template's own, bound to a name: frozen, primitive, known as itself, or
@@ -786,8 +940,9 @@ export class Realm {
 		(typeof value !== "object" && typeof value !== "function") ||
 		value === null ||
 		views.has(value) ||
-		Object.isFrozen(value) ||
-		this.#isKnown(value)
+		// A page's props with one not known among them do not say whether they are frozen.
+		this.#isKnown(value) ||
+		Object.isFrozen(value)
 			? value
 			: opaque(value);
 
@@ -798,7 +953,7 @@ export class Realm {
 			const imported = (statement.declarations as Node[] | undefined)?.every(
 				(d) => runnerImport(module, d) !== undefined,
 			);
-			return names.map(() => (imported ? plain : this.#bound));
+			return names.map(() => (imported ? this.#plain : this.#bound));
 		}
 		const source = declarationAt(module, statement.start);
 		switch (source?.type) {
@@ -830,7 +985,7 @@ export class Realm {
 			}
 			default:
 				// An import, an enum or namespace, or what Astro or Vite writes.
-				return names.map(() => plain);
+				return names.map(() => this.#plain);
 		}
 	}
 
