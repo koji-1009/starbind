@@ -5,6 +5,7 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { isDeepStrictEqual } from "node:util";
 import type {
 	AstroConfig,
 	AstroIntegration,
@@ -98,8 +99,8 @@ export default function starbind(): AstroIntegration {
 		file.endsWith(".astro") &&
 		path.resolve(file).startsWith(path.resolve(srcDir) + path.sep);
 
-	/** The diagnostics last reported, by file and by page: unchanged, they are not reported again. */
-	let reported = new Map<string, string>();
+	/** The diagnostics last found, by file and by page: unchanged, they are not logged again. */
+	let reported = new Map<string, string[]>();
 	/** The files the templates and pages read, as they were last checked, as Vite names them. */
 	let watched = new Set<string>();
 	/**
@@ -117,22 +118,19 @@ export default function starbind(): AstroIntegration {
 	const formatDiagnostic = (absFile: string, diag: BindingDiagnostic) =>
 		`${relFromRoot(absFile)}:${diag.line}: ${diag.message}`;
 
-	/** A diagnostic fails the build; in dev it is logged, so the server starts. */
+	/** Keeps diagnostics for the check's end, which fails a build on them; in dev it logs them. */
 	function report(
 		absFile: string,
 		diagnostics: BindingDiagnostic[],
 		logger: AstroIntegrationLogger,
-		next: Map<string, string>,
+		next: Map<string, string[]>,
 		/** What they are of: the template, or the page it is. */
 		of = absFile,
 	): void {
-		const key = JSON.stringify(diagnostics);
-		next.set(of, key);
-		if (reported.get(of) === key) return;
-		for (const diag of diagnostics) {
-			if (dev) logger.error(formatDiagnostic(absFile, diag));
-			else throw new Error(`[starbind] ${formatDiagnostic(absFile, diag)}`);
-		}
+		const messages = diagnostics.map((d) => formatDiagnostic(absFile, d));
+		next.set(of, messages);
+		if (!dev || isDeepStrictEqual(reported.get(of), messages)) return;
+		for (const message of messages) logger.error(message);
 	}
 
 	/**
@@ -151,7 +149,7 @@ export default function starbind(): AstroIntegration {
 			compiled,
 		);
 		try {
-			const next = new Map<string, string>();
+			const next = new Map<string, string[]>();
 			const blocks = [...HEADER];
 			// Only the templates there are: a removed one's module is not found.
 			const found = new Map<string, Checked>();
@@ -216,6 +214,9 @@ export default function starbind(): AstroIntegration {
 		} finally {
 			await templates.close();
 		}
+		const messages = [...reported.values()].flat();
+		if (!dev && messages.length > 0)
+			throw new Error(messages.map((m) => `[starbind] ${m}`).join("\n"));
 	}
 
 	/**

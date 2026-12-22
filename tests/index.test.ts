@@ -272,9 +272,21 @@ declare module "starbind:x.astro.d/Card" {
 		expect(before).toEqual([written]);
 	});
 
-	test("a diagnostic fails the build", async () => {
-		await write({ "src/Broken.astro": BROKEN("x") });
-		await expect(astroBuild()).rejects.toThrow(`[starbind] ${COLLIDE("x")}`);
+	test("diagnostics fail the build, in one error with all of them, after the declarations are written", async () => {
+		await write({
+			"src/Broken.astro": BROKEN("x"),
+			"src/Twice.astro": `<p id="t"></p>\n<p id="t"></p>`,
+			"src/pages/index.astro": `---\nimport Card from "../components/Card.astro";\n---\n<Card /><Card />`,
+		});
+		await expect(astroBuild()).rejects.toThrow(
+			[
+				`[starbind] ${COLLIDE("x")}`,
+				'[starbind] src/Twice.astro:2: `id="t"` on <p> repeats the id of <p> on line 1: both always render, and an id must be unique.',
+				'[starbind] src/pages/index.astro:4: id "title" renders twice on this page: <h2> at src/components/Card.astro:1 through <Card> on line 4, and <h2> at src/components/Card.astro:1 through <Card> on line 4.',
+			].join("\n"),
+		);
+		for (const name of ["Broken", "Twice", "components/Card", "pages/index"])
+			expect(await types()).toContain(`declare module "starbind:${name}"`);
 	});
 
 	test("in dev a diagnostic is logged, so the server starts; loading the module fails, with the template's line for the error overlay", async () => {
@@ -955,24 +967,27 @@ import Missing from "../components/ui/nested.ts"; import Tree from "../component
 		});
 	});
 
-	test("a build fails on a page that renders an id twice through its components, found as Vite finds them", async () => {
-		// Astro's routes put the injected page first: the build fails on the first page checked.
-		await expect(astroBuild(PAGES)).rejects.toThrow(`[starbind] ${SITE_TITLE}`);
+	/** In the order of Astro's routes, each page's in the order its elements render. */
+	const ALL = [
+		INJECTED,
+		TWICE,
+		SITE_TITLE,
+		BADGE("UI.Badge"),
+		BADGE("Def"),
+		WIDGET,
+		TITLE,
+		SITE_FOOTER,
+	];
+
+	test("a build fails on the pages that render an id twice through their components, found as Vite finds them", async () => {
+		await expect(astroBuild(PAGES, INJECT)).rejects.toThrow(
+			ALL.map((message) => `[starbind] ${message}`).join("\n"),
+		);
 	});
 
 	test("the dev server logs them, and checks again as files change", async () => {
 		const { errors } = await astroDev(PAGES, INJECT);
-		// In the order of Astro's routes, each page's in the order its elements render.
-		expect(errors).toEqual([
-			INJECTED,
-			TWICE,
-			SITE_TITLE,
-			BADGE("UI.Badge"),
-			BADGE("Def"),
-			WIDGET,
-			TITLE,
-			SITE_FOOTER,
-		]);
+		expect(errors).toEqual(ALL);
 
 		// A module the components are found through changes: the page is reported again. Its
 		// `<UI.nested.Card />` is no component, whose HTML is not known: the footer after it
