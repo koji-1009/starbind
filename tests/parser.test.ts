@@ -809,6 +809,28 @@ class Card {
 			]);
 		});
 
+		test("what the server makes, not the template (a `URL`, a copy of `structuredClone`, an error), is an instance of the standard library's classes; the namespace of an import is of none", async () => {
+			const parsed = await parse(`---
+import * as path from "node:path";
+try { new URL("no url"); } catch (err) { if (!(err instanceof TypeError)) return; }
+---
+<p id={\`namespace-\${path instanceof Object}\`}></p>
+<p id={\`url-\${new URL("https://a.example") instanceof URL}-\${new URL("https://a.example") instanceof Object}\`}></p>
+<p id={\`copy-\${structuredClone(["a"]) instanceof Array}-\${structuredClone(["a"]) instanceof Map}\`}></p>
+<p id={\`own-\${[] instanceof Array}-\${[] instanceof Map}-\${"a" instanceof String}-\${URL instanceof Function}\`}></p>
+{structuredClone(["a"]) instanceof Array ? <ul id="list"></ul> : <p id="text"></p>}`);
+			expect(parsed.diagnostics).toEqual([]);
+			expect(
+				parsed.bindings.map((b) => [b.propName, idOf(b), b.isNullable]),
+			).toEqual([
+				["namespaceFalse", "namespace-false", false],
+				["urlTrueTrue", "url-true-true", false],
+				["copyTrueFalse", "copy-true-false", false],
+				["ownTrueFalseFalseTrue", "own-true-false-false-true", false],
+				["list", "list", false],
+			]);
+		});
+
 		test("a constant is not used where a function or class around the element declares its name: that name is a value set at run time", async () => {
 			const parsed = await parse(`---
 const ARROW = "arrow", OBJECT = "object", ARRAY = "array", REST = "rest", REST_PROP = "rest-prop";

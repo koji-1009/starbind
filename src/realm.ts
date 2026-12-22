@@ -525,6 +525,24 @@ export class Realm {
 				if (/^(toLocale|localeCompare)/.test(key))
 					(prototype as Record<string, unknown>)[key] = unknown;
 		}
+		// What the server makes (a `URL`, what `structuredClone` copies, the errors they throw) is of
+		// the server's classes, not the realm's of the same names: `instanceof` takes both for one.
+		const isInstance = global.Function.prototype[Symbol.hasInstance];
+		for (const name of Object.getOwnPropertyNames(global)) {
+			const own = global[name];
+			if (own?.prototype === undefined) continue;
+			const server = globalThis[
+				name as keyof typeof globalThis
+			] as NewableFunction;
+			Object.defineProperty(own, Symbol.hasInstance, {
+				value(value: unknown) {
+					return (
+						isInstance.call(this, value) ||
+						(this === own && value instanceof server)
+					);
+				},
+			});
+		}
 		global.Math.random = unknown;
 		for (const name of ["Date", "Intl"])
 			Object.defineProperty(global, name, { get: unknown });
@@ -900,8 +918,12 @@ export class Realm {
 			if (imported === undefined) {
 				imported =
 					this.hooks.external(exports as Record<string, unknown>) ??
-					Object.fromEntries(
-						Object.entries(exports).map(([k, v]) => [k, this.#bound(v)]),
+					// A module's namespace has no prototype.
+					Object.assign(
+						Object.create(null) as object,
+						Object.fromEntries(
+							Object.entries(exports).map(([k, v]) => [k, this.#bound(v)]),
+						),
 					);
 				this.#imported.set(exports, imported);
 			}
