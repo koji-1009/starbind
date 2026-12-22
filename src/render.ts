@@ -929,6 +929,11 @@ export class Renderer {
 			if (!writesMarkup(value))
 				edits.wrap(value.start, value.end, `$sb.${helper}(()=>(`, "))");
 		};
+		/**
+		 * The props that write no markup. A test in one, if not known, leaves the prop not known: to
+		 * go each way would render the component, and those in it, for each way of them all together.
+		 */
+		const plain = new Set<Node>();
 
 		/**
 		 * The props of a component's tag: props and spreads not known marked, ids made of their
@@ -945,6 +950,7 @@ export class Renderer {
 			for (const p of props.properties as Node[]) {
 				const value = (p.argument ?? p.value) as Node;
 				known(value, p.type === "SpreadElement" ? "spread" : "prop");
+				if (p.type === "Property" && !writesMarkup(value)) plain.add(p);
 				// The compiler writes each key a tag gives as a string.
 				const key = p.key as Node | undefined;
 				if (
@@ -997,7 +1003,12 @@ export class Renderer {
 			if (node.type === "MemberExpression" && !node.computed)
 				return visit(node.object, inHole, shadowed, inner);
 			if (node.type === "Property" && !node.computed)
-				return visit(node.value, inHole, shadowed, inner);
+				return visit(
+					node.value,
+					plain.has(node) ? null : inHole,
+					shadowed,
+					inner,
+				);
 			// A slot named by an expression: `{ [name]: ($$result) => … }`.
 			const slot = node.value as Node | undefined;
 			if (

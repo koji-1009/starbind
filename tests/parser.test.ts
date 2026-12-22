@@ -2580,6 +2580,29 @@ const { show = ON } = Astro.props;
 			}
 		});
 
+		test("an `id` a test not known decides is set at run time, also on an element a string names", async () => {
+			const parsed = await parse(`---
+const Tag = "div";
+---
+<div id={a ? "x" : "y"}></div>
+<Tag id={a ? "x" : "y"}></Tag>
+<Tag id="written" title={a && "t"} {...(a ? { hidden: true } : {})}></Tag>
+<Tag id="spread" {...(a && { hidden: true })}></Tag>
+<Tag id="own" {...(a && { id: "other" })}></Tag>
+<Tag id="beside" data-x={a && <i></i>}></Tag>`);
+			expect(parsed.diagnostics).toEqual([]);
+			expect(
+				parsed.bindings.map((b) => [b.propName, b.params, b.isNullable]),
+			).toEqual([
+				["value", ["value"], false],
+				["written", [], false],
+				["spread", [], false],
+				["own", [], true],
+				["other", [], true],
+				["beside", [], false],
+			]);
+		});
+
 		test("a string a tag names renders an element of that name", async () => {
 			const parsed = await parse(`---
 const Tag = "h1";
