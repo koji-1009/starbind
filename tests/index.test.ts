@@ -247,11 +247,12 @@ declare module "starbind:x.astro.d/Card" {
 		);
 	});
 
-	/** The modules the types file declares. */
-	const declared = async () =>
-		[...(await types()).matchAll(/^declare module "(.+)"/gm)].map(
-			([, id]) => id,
-		);
+	/** The modules the types file declares, of the project or of one in a folder of it. */
+	const declared = async (folder = ".") => {
+		const file = path.join(root, folder, path.relative(root, typesFile));
+		const text = await readFile(file, "utf8");
+		return [...text.matchAll(/^declare module "(.+)"/gm)].map(([, id]) => id);
+	};
 
 	test("a link to a component, or to a folder of them, is the component it leads to, by the link's path; the page check counts the ids of one as of any other", async () => {
 		await write({
@@ -296,6 +297,18 @@ declare module "starbind:x.astro.d/Card" {
 			"starbind:Own",
 			"starbind:src/components/Card",
 		]);
+	});
+
+	test("the characters of a glob in the project's path are those of a name: the components are found, and a package's left out", async () => {
+		const folder = "[client] {a,b}/site+(x)";
+		await write({
+			[`${folder}/ui/Own.astro`]: `<p id="own"></p>`,
+			[`${folder}/node_modules/pkg/package.json`]: `{ "name": "pkg", "type": "module" }`,
+			[`${folder}/node_modules/pkg/Broken.astro`]: BROKEN("x"),
+			[`${folder}/ui/node_modules/pkg/Broken.astro`]: BROKEN("x"),
+		});
+		await astroBuild({ root: path.join(root, folder), srcDir: "." });
+		expect(await declared(folder)).toEqual(["starbind:ui/Own"]);
 	});
 
 	test.each([

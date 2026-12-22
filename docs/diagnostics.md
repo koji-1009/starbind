@@ -46,7 +46,7 @@ Unlike a component's own types, the page check knows what each tag passes:
 - **A slot's fallback** counts when nothing is passed to that slot.
 - **A slot named at run time** (`slot={name}`) may be any slot, so neither it nor any fallback counts.
 - **Markup passed as a prop** counts where the component renders that prop.
-- **Templates outside `srcDir`**, which have no check of their own, have their own repeated ids counted here.
+- **Templates outside `srcDir`**, or in a `node_modules` in it, which have no check of their own, have their own repeated ids counted here.
 
 ## Reported by Astro
 

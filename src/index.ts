@@ -61,13 +61,13 @@ const HEADER = [
 ];
 
 export default function starbind(): AstroIntegration {
-	// Set by astro:config:setup, which Astro runs first, and as Vite names them once it has its
-	// config: by where a link leads, as it names every file.
+	// Set as Vite has its config, before it starts, and named as it names every file: by where a
+	// link leads.
 	let srcDir: string;
 	let rootDir: string;
 	/**
 	 * A path as Vite names a file, in its ids and in the file hotUpdate is passed: with `/`, on
-	 * Windows too.
+	 * Windows too. Set by astro:config:setup, which Astro runs first.
 	 */
 	let viteFile: typeof import("vite").normalizePath;
 	/**
@@ -149,7 +149,7 @@ export default function starbind(): AstroIntegration {
 		// Where srcDir holds node_modules, a package's components are not the project's.
 		for await (const file of fs.glob("**/*.astro", {
 			cwd: srcDir,
-			exclude: ["**/node_modules/**"],
+			exclude: (file) => path.basename(file) === "node_modules",
 			followSymlinks: true,
 		}))
 			files.push(path.join(srcDir, file));
@@ -335,15 +335,8 @@ export default function starbind(): AstroIntegration {
 	return {
 		name: "starbind",
 		hooks: {
-			"astro:config:setup": async ({
-				command,
-				config,
-				updateConfig,
-				logger,
-			}) => {
+			"astro:config:setup": async ({ command, updateConfig, logger }) => {
 				dev = command === "dev";
-				srcDir = fileURLToPath(config.srcDir);
-				rootDir = fileURLToPath(config.root);
 				viteFile = (await fromAstro("vite")).normalizePath;
 				updateConfig({
 					vite: {
