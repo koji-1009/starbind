@@ -687,11 +687,13 @@ export class Renderer {
 				this.#known.add(template);
 				return template;
 			},
-			createComponent: (...args: never[]) => {
-				const component = real.createComponent(...args) as object;
+			// Without what it adds to the page's head (`server:defer`, `transition:*`), which Astro would
+			// run it for before the page, outside the tag that renders it.
+			createComponent: (factory: never, file: never) => {
+				const component = real.createComponent(factory, file) as object;
 				// Its text is the runtime's code, as a function's is the compiler's: not known.
 				Object.defineProperty(component, "toString", { value: unknown });
-				this.#components.set(component, args[1] as unknown as string);
+				this.#components.set(component, file);
 				this.#known.add(component);
 				return component;
 			},
@@ -752,6 +754,12 @@ export class Renderer {
 						),
 					);
 				if (unnamed !== -1) unknown();
+				// A server island renders its fallback: its component renders in a request of its own.
+				if (
+					"server:component-directive" in (props as object) &&
+					this.#components.has(component as object)
+				)
+					return slots.fallback?.(result);
 				const file = this.#components.get(component as object);
 				if (file !== undefined && ctx.ancestry.includes(file)) return "";
 				const n =
@@ -760,19 +768,19 @@ export class Renderer {
 						name: name as string,
 						hole: (this.#frames.at(-1) as Frame).hole,
 					}) - 1;
-				return [
-					mark("c", n),
-					real.renderComponent(
-						...([
-							result,
-							name,
-							component,
-							this.#passed(props as Record<string, unknown>),
-							slots,
-						] as never[]),
-					),
-					mark("C"),
-				];
+				const rendered = real.renderComponent(
+					...([
+						result,
+						name,
+						component,
+						this.#passed(props as Record<string, unknown>),
+						slots,
+					] as never[]),
+				);
+				// A component not known (Vite gives `undefined` for an export whose value is not) makes the
+				// `{…}` not known, and no one reads what Astro rejects it with.
+				Promise.resolve(rendered).catch(() => {});
+				return [mark("c", n), rendered, mark("C")];
 			},
 		};
 	}
