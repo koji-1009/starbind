@@ -78,7 +78,7 @@ Ids, as the browser reads them, become camelCase identifiers:
 
 Unknown HTML is:
 
-- what a `{…}` renders whose value is not a build-time constant (`{content}`, `{f()}`, `{items.map(…)}`, `{label || …}` where it renders `label`, a `{…}` with `await` in it);
+- what a `{…}` renders whose value is not a build-time constant (`{content}`, `{f()}`, `{items.map(…)}`, `{label || …}` where it renders `label`), and any `{…}` with `await` in it;
 - what `set:html` renders of such a value;
 - what `define:vars` writes of such a value into a `<script>` (`<script define:vars={{ theme }}>`);
 - a `<slot>`;
@@ -86,7 +86,12 @@ Unknown HTML is:
 
 It may be any HTML, so it may leave markup unfinished: a comment, an element whose content is text, a tag, `<svg>` or `<math>`. Whether the browser makes an element of what follows, and in which namespace, is then not known. So every element after it is nullable, typed in each namespace it may be made in ([Tag types and namespaces](#tag-types-and-namespaces)), and renders for certain nowhere ([Ids rendered twice](#ids-rendered-twice)).
 
-Not unknown HTML: a falsy value `&&` renders (`{a && …}`), which is no HTML; an element with an attribute whose value is not known (`<my-el data-kind={kind}>`), which Astro escapes; a ternary, whose sides are known.
+Not unknown HTML:
+
+- What a `{…}` writes that can only be a primitive, which Astro renders as text: a template literal (``{`${count} items`}``), `String(…)`, and what an arithmetic, bitwise or comparison operator gives, or `!`, `typeof`, `void`, `delete`, `in` or `instanceof` (`{count + 1}`, `{a > b}`). Bound to a name (``const label = `${count} items`;``), it is a value like any other: `{label}` is unknown HTML, and `{String(label)}` is not. After a tag, an end tag or a comment [left unfinished](#markup-left-unfinished), which it may finish, it is unknown HTML.
+- A falsy value `&&` renders (`{a && …}`), which is no HTML.
+- An element with an attribute whose value is not known (`<my-el data-kind={kind}>`), which Astro escapes.
+- A ternary, whose sides are known.
 
 ### Markup left unfinished
 
