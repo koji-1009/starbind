@@ -181,6 +181,15 @@ function typesWrites() {
 	return () => write.mock.calls.filter(([file]) => file === typesFile).length;
 }
 
+/** The checks begun: each lists the templates, through the `fs` starbind reads with. */
+function checksBegun() {
+	const glob = vi.spyOn(fs, "glob");
+	return () => glob.mock.calls.length;
+}
+
+/** Waits until Vite has run its hooks for the changes it has passed on. */
+const settled = () => new Promise((resolve) => setTimeout(resolve, 500));
+
 test("the integration is named starbind, and its Vite plugin vite-plugin-starbind", async () => {
 	expect(starbind().name).toBe("starbind");
 	const { server } = await astroDev();
@@ -467,12 +476,15 @@ describe("the Vite plugin", () => {
 
 	test("names the ids it resolves and loads in its hooks' filters, so that Vite calls them for no other", async () => {
 		const { server } = await astroDev();
-		expect(
-			server.config.plugins.find((p) => p.name === "vite-plugin-starbind"),
-		).toMatchObject({
-			resolveId: { filter: { id: /^starbind:/ } },
-			load: { filter: { id: /^\0starbind:/ } },
-		});
+		const { resolveId, load } = server.config.plugins.find(
+			(p) => p.name === "vite-plugin-starbind",
+		) as Plugin;
+		const filterOf = (hook: unknown) =>
+			(hook as { filter: { id: RegExp } }).filter.id.source;
+		expect([filterOf(resolveId), filterOf(load)]).toEqual([
+			"^starbind:",
+			"^\0starbind:",
+		]);
 	});
 
 	test("loads the module of a component and, in astro dev, watches its file", async () => {
@@ -620,8 +632,9 @@ export function bind(root) {
 	});
 
 	describe("dev server", () => {
-		test("an edited component rewrites the types once", async () => {
+		test("an edited component is checked once, and rewrites the types once", async () => {
 			await astroDev();
+			const checks = checksBegun();
 			const writes = typesWrites();
 			await write({
 				"src/components/Card.astro": CARD.replace('"title"', '"heading"'),
@@ -629,15 +642,21 @@ export function bind(root) {
 			await eventually(async () => {
 				expect(await types()).toContain('readonly "heading"');
 			});
-			// Vite runs the hook once in each environment for one change: one rewrite.
+			// Vite runs the hook once in each environment for one change, one after another.
+			await settled();
+			expect(checks()).toBe(1);
 			expect(writes()).toBe(1);
 		});
 
 		test("an edit that changes no declaration leaves the types file as it is, which an editor reads again each time it is written", async () => {
 			await astroDev();
+			const checks = checksBegun();
 			const writes = typesWrites();
 			await write({ "src/components/Card.astro": `${CARD}<p></p>` });
-			// Changes are checked in the order Vite passes them: one after, then.
+			await eventually(() => {
+				expect(checks()).toBe(1);
+			});
+			await settled();
 			await write({ "src/New.astro": `<p id="fresh"></p>` });
 			await eventually(async () => {
 				expect(await types()).toContain('declare module "starbind:New"');
@@ -818,7 +837,7 @@ export function bind(root) {
 
 		test("files that are not components under srcDir, nor read by one, are left alone", async () => {
 			await astroDev();
-			const writes = typesWrites();
+			const checks = checksBegun();
 			await write({ "src/a.ts": `export {};`, "Outside.astro": `<p></p>` });
 			// Changes are checked in the order Vite passes them: one after, then.
 			await write({
@@ -827,7 +846,7 @@ export function bind(root) {
 			await eventually(async () => {
 				expect(await types()).toContain('readonly "heading"');
 			});
-			expect(writes()).toBe(1);
+			expect(checks()).toBe(1);
 		});
 
 		test("a types file that cannot be written is logged", async () => {
