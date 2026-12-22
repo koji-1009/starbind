@@ -149,9 +149,27 @@ async function astroBuild(
 	return errors;
 }
 
-/** `astro dev` started, its Vite server, and the messages starbind logs. */
+/** Waits for the checks asked for, as Vitest does before it runs the tests. */
+async function checksEnded(server: ViteDevServer) {
+	const plugin = server.config.plugins.find(
+		({ name }) => name === "vite-plugin-starbind",
+	) as { configureVitest?(...args: never[]): unknown };
+	await plugin.configureVitest?.();
+}
+
+/** `astro dev` started, its first check ended. */
 async function astroDev(
 	config: AstroInlineConfig = {},
+	integrations: AstroIntegration[] = [],
+) {
+	const started = await astroDevStarted(config, integrations);
+	await checksEnded(started.server);
+	return started;
+}
+
+/** `astro dev` as it has started, its Vite server, and the messages starbind logs. */
+async function astroDevStarted(
+	config: AstroInlineConfig,
 	integrations: AstroIntegration[] = [],
 ) {
 	const errors: string[] = [];
@@ -189,8 +207,9 @@ async function astroDev(
 }
 
 /**
- * `astro dev` started with an `astro.config.mjs`, which Astro reads again, integrations and all,
- * as `edit` writes another word in it: `config` gives the config of a word.
+ * `astro dev` started with an `astro.config.mjs`, its first check ended. Astro reads the file
+ * again, integrations and all, as `edit` writes another word in it: `config` gives the config of
+ * a word.
  */
 async function astroDevOfFile(
 	word: string,
@@ -218,7 +237,9 @@ async function astroDevOfFile(
 	}));
 	await edit(word);
 	running.push(await dev({ root, logLevel: "silent", server: { port: 0 } }));
-	return { edit, server: server as ViteDevServer };
+	const vite = server as ViteDevServer;
+	await checksEnded(vite);
+	return { edit, server: vite };
 }
 
 /** Waits for `check` to pass, as the dev server sees a change. */
@@ -252,6 +273,23 @@ function hold() {
 	const { promise: held, resolve: release } = Promise.withResolvers<void>();
 	holds.push(release);
 	return { held, release };
+}
+
+/** Holds the next write of the types file until `release`; `begun` waits for it. */
+function heldWrite() {
+	const { held, release } = hold();
+	const original = fs.writeFile;
+	const write = vi
+		.spyOn(fs, "writeFile")
+		.mockImplementationOnce(async (...args) => {
+			await held;
+			return original(...args);
+		});
+	const begun = () =>
+		eventually(() => {
+			expect(write).toHaveBeenCalled();
+		});
+	return { begun, release };
 }
 
 /**
@@ -456,6 +494,7 @@ export default getViteConfig(
 				server: { middlewareMode: true, ws: false },
 			});
 			running.push({ stop: () => server.close() });
+			await checksEnded(server);
 			expect(await declared()).toEqual(["starbind:components/Card"]);
 		},
 	);
@@ -1221,8 +1260,10 @@ export function bind(root) {
 					],
 				},
 			});
+			await eventually(async () => {
+				expect(await types()).toContain('readonly "title"');
+			});
 			expect(starts).toBe(2);
-			expect(await types()).toContain('readonly "title"');
 			expect(await module("starbind:components/Card")).toContain(
 				'"title": _e0',
 			);
@@ -1447,6 +1488,107 @@ export function bind(root) {
 			});
 		});
 
+		test("astro dev starts as its first check goes on; the browser's request for a component's module waits for that check", {
+			timeout: 20_000,
+		}, async () => {
+			let release = () => {};
+			const { request } = await astroDevStarted({
+				vite: {
+					plugins: [
+						{
+							name: "holds",
+							configureServer(s) {
+								({ release } = heldModule(s, "src/components/Card.astro"));
+							},
+						},
+					],
+				},
+			});
+			expect(await types()).toBe(HEADER);
+			const requested = request("/@id/__x00__starbind:components/Card");
+			await settled();
+			release();
+			expect(await requested).toContain('"title": _e0');
+			await eventually(async () => {
+				expect(await types()).toContain('readonly "title"');
+			});
+		});
+
+		test("the browser has the update of an edit as its check goes on; its request for the component's module waits for that check", async () => {
+			const { request, server } = await astroDev();
+			const url = "/@id/__x00__starbind:components/Card";
+			expect(await request(url)).toContain('"title": _e0');
+			const sent = vi.spyOn(server.environments.client.hot, "send");
+			const { begun, release } = heldModule(
+				server,
+				"src/components/Card.astro",
+			);
+			await write({
+				"src/components/Card.astro": CARD.replace('"title"', '"heading"'),
+			});
+			await begun();
+			await eventually(() => {
+				expect(sent).toHaveBeenCalledWith(
+					expect.objectContaining({ type: "full-reload" }),
+				);
+			});
+			const requested = request(url);
+			await settled();
+			expect(await types()).toContain('readonly "title"');
+			release();
+			expect(await requested).toContain('"heading": _e0');
+		});
+
+		test("the browser is given a page added in astro dev as its check goes on", async () => {
+			// With it, Astro's server gives no page.
+			delete process.env.VITEST;
+			const { request } = await astroDev();
+			expect(await request("/added")).toContain("Not found");
+			const { begun, release } = heldWrite();
+			await write({ "src/pages/added.astro": `<h1 id="added"></h1>` });
+			await begun();
+			await eventually(async () => {
+				expect(await request("/added")).toContain(`<h1 id="added"`);
+			});
+			expect(await types()).not.toContain('readonly "added"');
+			release();
+			await eventually(async () => {
+				expect(await types()).toContain('readonly "added"');
+			});
+		});
+
+		test("the browser is answered between two templates of a check", async () => {
+			const names = Array.from({ length: 100 }, (_, i) => `src/T${i}.astro`);
+			await write(
+				Object.fromEntries(names.map((name) => [name, `<p id="x"></p>`])),
+			);
+			const { request, server } = await astroDev();
+			const { ssr } = server.environments;
+			const original = ssr.fetchModule;
+			const checked: string[] = [];
+			/** How many the check had come to as the browser was answered. */
+			let answered: Promise<number> | undefined;
+			vi.spyOn(ssr, "fetchModule").mockImplementation(function (
+				this: DevEnvironment,
+				...args
+			) {
+				if (/\/T\d+\.astro$/.test(args[0])) {
+					checked.push(args[0]);
+					answered ??= request("/src/a.ts").then(() => checked.length);
+				}
+				return original.apply(this, args);
+			});
+			await write({
+				"src/a.ts": "",
+				"src/components/Card.astro": CARD.replace('"title"', '"heading"'),
+			});
+			await eventually(async () => {
+				expect(await types()).toContain('readonly "heading"');
+			});
+			expect(checked).toHaveLength(names.length);
+			expect(await answered).toBeLessThan(names.length);
+		});
+
 		test("an edited component is checked once, and rewrites the types once", async () => {
 			await astroDev();
 			const checks = checksBegun();
@@ -1488,24 +1630,12 @@ export function bind(root) {
 		test("a rewrite waits for the one before it, so that the last change is the one written", async () => {
 			await astroDev();
 			// The first rewrite reads the files, then its write is held.
-			let release = () => {};
-			const held = new Promise<void>((resolve) => {
-				release = resolve;
-			});
-			const original = fs.writeFile;
-			const spy = vi
-				.spyOn(fs, "writeFile")
-				.mockImplementationOnce(async (...args) => {
-					await held;
-					return original(...args);
-				});
+			const { begun, release } = heldWrite();
 			const checks = checksBegun();
 			await write({
 				"src/components/Card.astro": CARD.replace('"title"', '"first"'),
 			});
-			await eventually(() => {
-				expect(spy).toHaveBeenCalled();
-			});
+			await begun();
 			// Another file: Vite drops a second change of one within 50 ms of the first.
 			await write({ "src/New.astro": `<p id="second"></p>` });
 			await settled();
@@ -1668,7 +1798,7 @@ export function bind(root) {
 		test("a component that imports a module not found is Astro's to report until Vite transforms it again: once the module is created, an edit to the component binds it and reloads its module", async () => {
 			const USES = `---\nimport { LATER } from "./later";\n---\n<p id={LATER}></p>`;
 			await write({ "src/Uses.astro": USES });
-			const { module, reloaded } = await astroDev();
+			const { module, reloaded, request } = await astroDev();
 			// Astro reports the template: it binds nothing.
 			expect(await module("starbind:Uses")).toBe(
 				"export function bind(root) {\n\treturn {\n\t};\n}\n",
@@ -1681,7 +1811,9 @@ export function bind(root) {
 			await eventually(async () => {
 				expect(await reloaded("starbind:Uses")).toBeGreaterThan(0);
 			});
-			expect(await module("starbind:Uses")).toContain('"later": _e0');
+			expect(await request("/@id/__x00__starbind:Uses")).toContain(
+				'"later": _e0',
+			);
 		});
 
 		test("an edit to a module a component's imports came to name in the change before, while that change is still checked, rewrites the types", async () => {
@@ -1691,25 +1823,13 @@ export function bind(root) {
 			});
 			await astroDev();
 			// The check of the change before has read the files; its write is held.
-			let release = () => {};
-			const held = new Promise<void>((resolve) => {
-				release = resolve;
-			});
-			const original = fs.writeFile;
-			const spy = vi
-				.spyOn(fs, "writeFile")
-				.mockImplementationOnce(async (...args) => {
-					await held;
-					return original(...args);
-				});
+			const { begun, release } = heldWrite();
 			await write({
 				"src/Uses.astro": `---\nimport { PLAN } from "./ids";\n---\n<p id={PLAN}></p>`,
 			});
-			await eventually(() => {
-				expect(spy).toHaveBeenCalled();
-			});
+			await begun();
 			await write({ "src/ids.ts": `export const PLAN = "second";` });
-			await new Promise((resolve) => setTimeout(resolve, 500));
+			await settled();
 			release();
 			await eventually(async () => {
 				expect(await types()).toContain('readonly "second"');
@@ -1722,7 +1842,7 @@ export function bind(root) {
 				"src/Uses.astro": `---\nimport { IDS } from "./ids";\n---\n<p id={IDS.a}></p><p id={IDS.b}></p>`,
 				"src/entry.ts": `import "starbind:Uses";`,
 			});
-			const { module, reloaded } = await astroDev();
+			const { module, reloaded, request } = await astroDev();
 			// A script imports it: Vite's graph then holds it, though it fails to load.
 			await module("/src/entry.ts");
 			await expect(module("starbind:Uses")).rejects.toThrow("collide");
@@ -1733,7 +1853,9 @@ export function bind(root) {
 			await eventually(async () => {
 				expect(await reloaded("starbind:Uses")).toBeGreaterThan(0);
 			});
-			expect(await module("starbind:Uses")).toContain('"planKind": _e1');
+			expect(await request("/@id/__x00__starbind:Uses")).toContain(
+				'"planKind": _e1',
+			);
 		});
 
 		test("a module that failed to load on a diagnostic is reloaded by an edit to its own template, which Vite does not link to it", async () => {
@@ -1741,7 +1863,7 @@ export function bind(root) {
 				"src/Broken.astro": BROKEN("x"),
 				"src/entry.ts": `import "starbind:Broken";`,
 			});
-			const { module, reloaded } = await astroDev();
+			const { module, reloaded, request } = await astroDev();
 			await module("/src/entry.ts");
 			await expect(module("starbind:Broken")).rejects.toThrow(COLLIDE("x"));
 			expect(await reloaded("starbind:Broken")).toBe(0);
@@ -1749,7 +1871,9 @@ export function bind(root) {
 			await eventually(async () => {
 				expect(await reloaded("starbind:Broken")).toBeGreaterThan(0);
 			});
-			expect(await module("starbind:Broken")).toContain('"fixed": _e0');
+			expect(await request("/@id/__x00__starbind:Broken")).toContain(
+				'"fixed": _e0',
+			);
 		});
 
 		test("each diagnostic is logged once, until it changes", async () => {
