@@ -11,8 +11,8 @@ src/components/OrderForm.astro:3: …
 ## When they are reported
 
 - **`astro build`, `astro check` and `astro sync`** write the [types](guide.md#generated-types), then fail with every diagnostic, each on its own line.
-- **`astro dev`** still starts. The diagnostics are logged, and a script that imports the module of a component with one fails to load, so the error shows in the browser, with the template's code at its line.
-- **Code the server runs** (a frontmatter, or a module it imports) may import a `starbind:` module too. starbind runs that code to read the templates, so the import gets the references from the last check, and never fails on a diagnostic.
+- **`astro dev`** starts without waiting for them. They are logged once found, and a script that imports the module of a component with one fails to load, so the error shows in the browser, with the template's code at its line.
+- **Code the server runs** (a frontmatter, or a module it imports) may import a `starbind:` module too. starbind runs that code to read the templates, so the import waits for no check: it gets the references from the last one that ended, and never fails on a diagnostic. In `astro dev`, a page whose server code uses them has none until the first check ends, and after an edit has those from before it until the page is loaded again.
 
 ## In a template
 

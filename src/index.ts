@@ -4,6 +4,7 @@
 
 import fs from "node:fs/promises";
 import path from "node:path";
+import { setImmediate as nextTurn } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { isDeepStrictEqual } from "node:util";
 import type {
@@ -209,6 +210,8 @@ export default function starbind(): AstroIntegration {
 			compiled,
 		);
 		const render: typeof templates.render = async (...args) => {
+			// The server answers the browser between two.
+			await nextTurn();
 			const rendered = await templates.render(...args);
 			if (server !== running()) throw new Error("the server closed");
 			return rendered;
@@ -356,19 +359,18 @@ export default function starbind(): AstroIntegration {
 				},
 			},
 			// The templates are checked as a server starts: a build's, before any module is built, for
-			// which Vite calls it as well.
+			// which Vite calls it as well. `astro dev` starts without waiting for the check.
 			async buildStart() {
 				const server = servers.find(
 					({ environments }) => environments.client === this.environment,
 				);
 				if (server === undefined) return;
 				server.started = true;
-				// An adapter that starts the server as it is given it waits for this hook: the check
-				// begins once the plugins after it have been given the server too.
+				// Where an adapter starts the server as it is given it, the check begins once the plugins
+				// after it have been given the server too.
 				if (!server.accepted) return;
-				await (dev
-					? queued(() => checkInDev(server, logger))
-					: check(server, logger));
+				if (dev) queued(() => checkInDev(server, logger));
+				else await check(server, logger);
 			},
 			// Vite calls it as a server closes, also one a plugin refuses as it starts: the types are
 			// then of a server that is no more, and the one before it, which goes on, is checked again.
@@ -380,8 +382,8 @@ export default function starbind(): AstroIntegration {
 				const server = running();
 				if (server !== before) queued(() => checkInDev(server, logger));
 			},
-			// Vitest calls it once its server is there, and waits for it to run the tests, whose code
-			// waits for no check: where an adapter has started the server, the first still goes on.
+			// Vitest calls it once its server has started, and waits for it to run the tests, whose code
+			// waits for no check: the first may still go on.
 			configureVitest: () => steps,
 			resolveId: {
 				filter: { id: new RegExp(`^${VIRTUAL_PREFIX}`) },
@@ -425,19 +427,17 @@ export default function starbind(): AstroIntegration {
 					return generateRuntimeModule(moduleKey, result.bindings);
 				},
 			},
-			// Vite calls it for an edited, added or removed file.
-			async hotUpdate({ file, timestamp: at, modules }) {
+			// Vite calls it for an edited, added or removed file, and waits for it to send the browser
+			// the update: the check comes after.
+			hotUpdate({ file, timestamp: at, modules }) {
 				const server = running();
-				const relevant = await queued(async () => {
-					if (!isSourceFile(file) && !watched.has(file)) return false;
+				queued(async () => {
+					if (!isSourceFile(file) && !watched.has(file)) return;
 					// The hook runs once per environment for one change: check once.
-					if (at !== timestamp) {
-						timestamp = at;
-						await checkInDev(server, logger);
-					}
-					return true;
+					if (at === timestamp) return;
+					timestamp = at;
+					await checkInDev(server, logger);
 				});
-				if (!relevant) return;
 				// The modules Vite's graph does not link to the file, in this environment.
 				const awaiting = [...(awaitedBy.get(file) ?? [])].flatMap(
 					(id) => this.environment.moduleGraph.getModuleById(id) ?? [],
@@ -495,8 +495,9 @@ export default function starbind(): AstroIntegration {
 					.writeFile(typesPath, HEADER.join("\n"), { flag: "wx" })
 					.catch(() => {});
 			},
-			// Before Vite starts, and again in dev when pages are added or removed.
-			"astro:routes:resolved": async ({ routes, logger }) => {
+			// Before Vite starts, and again in dev when pages are added or removed: Astro waits for it to
+			// give the browser an added one.
+			"astro:routes:resolved": ({ routes, logger }) => {
 				// Astro's own routes (`origin: "internal"`) render no template of the project.
 				const resolved = routes.filter(
 					(r) =>
@@ -534,7 +535,7 @@ export default function starbind(): AstroIntegration {
 					}),
 				);
 				const server = running();
-				await queued(() => checkInDev(server, logger));
+				queued(() => checkInDev(server, logger));
 			},
 		},
 	};

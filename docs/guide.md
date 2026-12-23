@@ -155,7 +155,9 @@ export class OrderFormController {
 
 ## Generated types
 
-The declarations are written to `.astro/integrations/starbind/bindings.d.ts` whenever Astro starts Vite (`astro dev`, `astro build`, `astro check`, `astro sync`), because starbind needs Vite to run what the templates import. `astro dev` checks them again when a `.astro` file is edited, added or removed, or when a module a template imports or an env file is edited. The file is written only when a declaration changes.
+The declarations are written to `.astro/integrations/starbind/bindings.d.ts` whenever Astro starts Vite (`astro dev`, `astro build`, `astro check`, `astro sync`), because starbind needs Vite to run what the templates import. The file is written only when a declaration changes.
+
+`astro dev` does not wait for them. starbind reads the templates once the server has started, and again when a `.astro` file is edited, added or removed, or when a module a template imports or an env file is edited, once Vite has sent the browser the update.
 
 starbind injects `.astro/integrations/starbind/types.d.ts`, which references that file, and Astro references it from `.astro/types.d.ts`, which Astro's tsconfigs include:
 
