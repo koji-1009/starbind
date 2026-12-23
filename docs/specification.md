@@ -49,7 +49,7 @@ An `id` with values that are not known is a function of them: `ui.row(item.id)` 
 
 - The text that is a build-time constant stays in the function. Each value that is not known is a parameter, typed `string | number`, and joins the id as its text (`String(value)`).
 - In a template literal, each `${…}` is a value. `+` joins a value when a string is on its other side (`"row-" + item.id`). `+` between values that may both be numbers may add them, so the whole is one value (`1 + count`). Any other expression is one value.
-- A parameter is named for its expression's words (`item.id` → `itemId`, `getId(item)` → `getId`, `item["kind"]` → `itemKind`), else `value`. A name a module cannot declare, as Vite's parser reads it (a reserved word, one reserved in strict code, `eval`, `arguments`), gets `Value` after it: `this.default` → `defaultValue`, `this.yield` → `yieldValue`. A repeated name gets a number: `a`, `a2`, `a3`.
+- A parameter is named for its expression's words (`item.id` → `itemId`, `getId(item)` and `await getId(item)` → `getId`, `item["kind"]` → `itemKind`), else `value`. A name a module cannot declare, as Vite's parser reads it (a reserved word, one reserved in strict code, `eval`, `arguments`), gets `Value` after it: `this.default` → `defaultValue`, `this.yield` → `yieldValue`. A repeated name gets a number: `a`, `a2`, `a3`.
 - The function finds the element on each call, so it returns `T | null`. For an empty id, which no element has, it returns `null`.
 
 ## Identifiers
@@ -78,7 +78,7 @@ Ids, as the browser reads them, become camelCase identifiers:
 
 Unknown HTML is:
 
-- what a `{…}` renders whose value is not a build-time constant (`{content}`, `{f()}`, `{items.map(…)}`, `{label || …}` where it renders `label`), and any `{…}` with `await` in it;
+- what a `{…}` renders whose value is not a build-time constant (`{content}`, `{f()}`, `{items.map(…)}`, `{label || …}` where it renders `label`), and any `{…}` that awaits a value outside the markup it writes (`{await f()}`, `{(await user) && …}`, but not `{user && <img src={await user.avatar()} />}`);
 - what `set:html` renders of such a value;
 - what `define:vars` writes of such a value into a `<script>` (`<script define:vars={{ theme }}>`);
 - a `<slot>`;
@@ -90,7 +90,7 @@ Not unknown HTML:
 
 - What a `{…}` writes that can only be a primitive, which Astro renders as text: a template literal (``{`${count} items`}``), `String(…)`, and what an arithmetic, bitwise or comparison operator gives, or `!`, `typeof`, `void`, `delete`, `in` or `instanceof` (`{count + 1}`, `{a > b}`). Bound to a name (``const label = `${count} items`;``), it is a value like any other: `{label}` is unknown HTML, and `{String(label)}` is not. After a tag, an end tag or a comment [left unfinished](#markup-left-unfinished), which it may finish, it is unknown HTML.
 - A falsy value `&&` renders (`{a && …}`), which is no HTML.
-- An element with an attribute whose value is not known (`<my-el data-kind={kind}>`), which Astro escapes.
+- An element with an attribute whose value is not known (`<my-el data-kind={kind}>`, `<img src={await user.avatar()} />`), which Astro escapes.
 - A ternary, whose sides are known.
 
 ### Markup left unfinished
@@ -285,7 +285,7 @@ starbind evaluates every expression the build decides, and leaves to run time on
   - arithmetic, bitwise and comparison operators (`==` and `!=` converting as JavaScript does), `in`, `instanceof`, `!`, `-`, `+`, `~`, `typeof`, `void` and `delete`;
   - `?:`, `&&`, `||` and `??`, each decided by its test, or left side, when that is a constant; otherwise the whole is not a constant;
   - `?.`, `( )`, `,`, `new` of the standard library, or of a class without a constructor where it is written (`new (class { id = "card"; })().id`), and `=`, whose value is the value it assigns (`(Astro.extra = "e")` is `"e"`);
-  - in the frontmatter, `await` of a value that is a build-time constant (`await Promise.resolve("a")` is `"a"`); what a `{…}` awaits is the request's, so the `{…}` is not known;
+  - in the frontmatter, `await` of a value that is a build-time constant (`await Promise.resolve("a")` is `"a"`); what the template awaits is the request's, so the `{…}`, attribute, spread, value in an `id`, prop or slot's name that awaits it is not known;
   - template literals, also tagged with `String.raw`; spreads into arrays, objects and calls;
   - destructuring (nested, of arrays, with defaults, a property `undefined` taking its default) of any value, each name bound only to the part it destructures (`const [first] = ["a", "b"];`, `const [, b] = "a-b".split("-");`). Of an initializer that is not known, no part is (`const { id } = { id: "x", label: t("label") };`). A property, a key or a default not known leaves the other names known (`const { id, label = t("label") } = Astro.props;`), but for the rest of an object, if a key before it or a property in it is not known, and, after the part not known, what is taken from an object that may change ([Left to run time](#left-to-run-time));
   - `as`, `satisfies`, `!` and `<T>`, which change nothing.

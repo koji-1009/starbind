@@ -66,6 +66,36 @@ const OPTS = { id: "y" };
 		).toEqual([twice("x", "p", "C.astro:1", "C", 6)]);
 	});
 
+	test("a prop or a spread the page awaits is not known, as any other: the component renders", async () => {
+		const C = `<p id="x"></p><p id={Astro.props.id}></p><slot />`;
+		for (const given of [`id={await load()}`, `id="z" {...await load()}`])
+			expect(
+				await check({
+					"C.astro": C,
+					"page.astro": `---
+import C from "./C.astro";
+---
+<C ${given}><i id="y"></i></C>
+<b id="x"></b><b id="y"></b><b id="z"></b>`,
+				}),
+				given,
+			).toEqual([
+				twice("x", "p", "C.astro:1", "C", 4),
+				`5: id "y" renders twice on this page: <i> on line 4, and <b> on line 5.`,
+			]);
+		// What a function awaits is not what the page does.
+		expect(
+			await check({
+				"C.astro": `{Astro.props.load && <p id="x"></p>}`,
+				"page.astro": `---
+import C from "./C.astro";
+---
+<C load={async () => await load()} />
+<b id="x"></b>`,
+			}),
+		).toEqual([twice("x", "p", "C.astro:1", "C", 4)]);
+	});
+
 	test("a component whose frontmatter returns in its frame renders no template; one that does not, its template", async () => {
 		const C = `---
 if (!Astro.props.ok) return Astro.redirect("/");

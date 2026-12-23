@@ -257,6 +257,8 @@ function words(node: Node | null): string[] {
 		}
 		case "CallExpression":
 			return words(node.callee as Node);
+		case "AwaitExpression":
+			return words(node.argument as Node);
 		case "ChainExpression":
 		case "ParenthesizedExpression":
 		case "TSAsExpression":

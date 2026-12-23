@@ -919,6 +919,40 @@ export class Renderer {
 		const piece = (source: Node) => this.pieces.push(source) - 1;
 
 		/**
+		 * The values components' tags give that write no markup: each is not known on its own. So a
+		 * test in a prop, if not known, leaves the prop not known: to go each way would render the
+		 * component, and those in it, for each way of them all together.
+		 */
+		const given = new Set<Node>();
+		/**
+		 * Whether code awaits a value, or yields one, but in what is not known on its own: a
+		 * template's `{…}`, or what a component's tag gives.
+		 */
+		const awaits = (node: unknown): boolean => {
+			if (Array.isArray(node)) return node.some(awaits);
+			if (
+				!isNode(node) ||
+				FUNCTIONS.has(node.type) ||
+				given.has(node) ||
+				(node.type === "TaggedTemplateExpression" && run.includes(node))
+			)
+				return false;
+			return (
+				/^(Await|Yield)Expression$/.test(node.type) ||
+				Object.values(node).some(awaits)
+			);
+		};
+		/**
+		 * Has a helper, whose call `call` starts, give the value of some code, marked if not known:
+		 * one the code awaits is the request's, and the function a helper calls may not await it.
+		 */
+		const guard = (code: Node, call: string) => {
+			if (awaits(code))
+				edits.replace(code.start, code.end, `${call}$sb.unknown)`);
+			else edits.wrap(code.start, code.end, `${call}()=>(`, "))");
+		};
+
+		/**
 		 * Wraps the values of an id's expression, each of which may be a parameter: the source
 		 * writes the same expression.
 		 */
@@ -936,8 +970,7 @@ export class Renderer {
 				edits.replace(left.end, right.start, "),()=>(");
 				pieces(left, src.left as Node);
 				pieces(right, src.right as Node);
-			} else
-				edits.wrap(node.start, node.end, `$sb.piece(${piece(src)},()=>(`, "))");
+			} else guard(node, `$sb.piece(${piece(src)},`);
 		};
 
 		/** Whether code writes markup: a `render` template in it. */
@@ -945,17 +978,17 @@ export class Renderer {
 			run.some((t) => t.start >= node.start && t.end <= node.end);
 		/**
 		 * Passes on a value a tag gives (a prop, a spread, a slot's name), marked if not known; one
-		 * that writes markup it may render is not known as the hole it is in.
+		 * that writes markup it may render is not known as the hole it is in. `id`: the expression
+		 * the source writes for an `id`, each value of which is marked on its own.
 		 */
-		const known = (value: Node, helper: string) => {
-			if (!writesMarkup(value))
+		const known = (value: Node, helper: string, id?: Node) => {
+			const isPlain = !writesMarkup(value);
+			if (isPlain && id)
 				edits.wrap(value.start, value.end, `$sb.${helper}(()=>(`, "))");
+			else if (isPlain) guard(value, `$sb.${helper}(`);
+			if (id) pieces(value, id);
+			if (isPlain) given.add(value);
 		};
-		/**
-		 * The props that write no markup. A test in one, if not known, leaves the prop not known: to
-		 * go each way would render the component, and those in it, for each way of them all together.
-		 */
-		const plain = new Set<Node>();
 		/** The names the module declares, and its component: `String` may be one. */
 		const own = new Set((module.program.body as Node[]).flatMap(declaredNames));
 		/** Whether a node's value can only be a primitive. */
@@ -983,21 +1016,18 @@ export class Renderer {
 			);
 			let i = 0;
 			for (const p of props.properties as Node[]) {
-				const value = (p.argument ?? p.value) as Node;
-				known(value, p.type === "SpreadElement" ? "spread" : "prop");
-				if (p.type === "Property" && !writesMarkup(value)) plain.add(p);
-				// The compiler writes each key a tag gives as a string.
-				const key = p.key as Node | undefined;
-				if (
-					key === undefined ||
-					p.computed ||
-					String(key.value).toLowerCase() !== "id"
-				)
+				if (p.type === "SpreadElement") {
+					known(p.argument as Node, "spread");
 					continue;
-				const source = (sources[i++]?.value as Node | null | undefined)
-					?.expression as Node | undefined;
+				}
+				// The compiler writes each key a tag gives as a string.
+				const isId =
+					!p.computed && String((p.key as Node).value).toLowerCase() === "id";
+				const source = isId
+					? (sources[i++]?.value as Node | null | undefined)
+					: null;
 				// A value written in HTML, a string or none, is known.
-				if (source !== undefined) pieces(value, source);
+				known(p.value as Node, "prop", source?.expression as Node | undefined);
 			}
 		};
 
@@ -1048,23 +1078,14 @@ export class Renderer {
 			if (node.type === "Property" && !node.computed)
 				return visit(
 					node.value,
-					plain.has(node) ? null : inHole,
+					given.has(node.value as Node) ? null : inHole,
 					shadowed,
 					inner,
 				);
-			// A slot named by an expression: `{ [name]: ($$result) => … }`.
-			const slot = node.value as Node | undefined;
-			if (
-				node.type === "Property" &&
-				FUNCTIONS.has(slot?.type as string) &&
-				(((slot as Node).params as Node[])[0]?.name as string) === "$$result"
-			)
-				known(node.key as Node, "slot");
 			if (node.type === "CallExpression") {
-				const name = runtimeName(node.callee);
-				const [fn, , , props] = node.arguments as Node[];
+				const [fn] = node.arguments as Node[];
 				if (
-					name === "createComponent" &&
+					runtimeName(node.callee) === "createComponent" &&
 					fn?.type === "ArrowFunctionExpression"
 				) {
 					const body = fn.body as Node;
@@ -1087,8 +1108,6 @@ export class Renderer {
 					);
 					return visit(body.body, null, []);
 				}
-				if (name === "renderComponent" && props?.type === "ObjectExpression")
-					componentProps(node, props);
 			}
 			if (node.type === "ParenthesizedExpression")
 				return visit(node.expression, inHole, shadowed, reads);
@@ -1106,7 +1125,7 @@ export class Renderer {
 							DECIDED[reads].includes(node.operator as string))))
 			) {
 				const test = (node.test ?? node.left) as Node;
-				edits.wrap(test.start, test.end, `$sb.test(${test.end},()=>(`, "))");
+				guard(test, `$sb.test(${test.end},`);
 				const from = inHole.nested.length;
 				visit(
 					test,
@@ -1171,17 +1190,40 @@ export class Renderer {
 			}
 			if (named !== undefined || name === "spreadAttributes") {
 				const k = hole(named ?? null);
-				edits.wrap(e.start, e.end, `$sb.attr(${k},()=>(`, "))");
+				guard(e, `$sb.attr(${k},`);
 				return visit(e, null, shadowed);
 			}
 			const k = hole("");
 			// A value a hole awaits is the request's: the hole is not known.
-			const awaits = ownNodes(e, "AwaitExpression").length > 0;
-			if (awaits) edits.replace(e.start, e.end, `$sb.hole(${k},null,$$scope)`);
+			const isAwaited = awaits(e);
+			if (isAwaited)
+				edits.replace(e.start, e.end, `$sb.hole(${k},null,$$scope)`);
 			else edits.wrap(e.start, e.end, `$sb.hole(${k},()=>(`, "),$$scope)");
-			visit(e, this.holes[k] as Hole, shadowed, awaits ? null : "html");
+			visit(e, this.holes[k] as Hole, shadowed, isAwaited ? null : "html");
 		};
 
+		// What a component's tag gives, before the `{…}` the tag is in.
+		for (const call of nodesOf(module.program, "CallExpression")) {
+			const props = (call.arguments as Node[])[3];
+			if (
+				runtimeName(call.callee) === "renderComponent" &&
+				props?.type === "ObjectExpression"
+			)
+				componentProps(call, props);
+		}
+		for (const { computed, key, value } of nodesOf(
+			module.program,
+			"Property",
+		)) {
+			// A slot named by an expression: `{ [name]: ($$result) => … }`.
+			const slot = value as Node;
+			if (
+				computed &&
+				FUNCTIONS.has(slot.type) &&
+				((slot.params as Node[])[0]?.name as string) === "$$result"
+			)
+				known(key as Node, "slot");
+		}
 		visit(module.program.body, null, []);
 	}
 }
