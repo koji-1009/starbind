@@ -11,6 +11,7 @@ import {
 import { promiseHooks } from "node:v8";
 import vm from "node:vm";
 import type { ModuleRunner } from "vite/module-runner";
+import { GIVEN_UP, Waits } from "./waits.ts";
 
 /** A node of the ESTree ASTs Vite's `parseSync` and compiler-rs give. */
 export interface Node {
@@ -26,12 +27,13 @@ export function isNode(value: unknown): value is Node {
 
 /**
  * What the evaluation running did: read what the build does not decide; reach, before that, a
- * `return` of a component's function; reach the end of the code run.
+ * `return` of a component's function; reach the end of the code run; wait for what nothing settled.
  */
 interface Evaluation {
 	unknown: boolean;
 	returned: boolean;
 	ended: boolean;
+	givenUp?: boolean;
 }
 /** None outside the templates' code. */
 const evaluation = new AsyncLocalStorage<Evaluation | undefined>();
@@ -153,7 +155,8 @@ class Edits {
 
 	/**
 	 * The code from `from` to `to` with the edits in it; `inside`: without those of exactly that
-	 * code, which are its parents'.
+	 * code, which are its parents'. What is put where it starts or ends is beside it: before the
+	 * statement a template starts, say.
 	 */
 	slice(from: number, to: number, inside = false): string {
 		let text = "";
@@ -175,6 +178,8 @@ class Edits {
 				(edit) =>
 					edit.from >= from &&
 					edit.to <= to &&
+					edit.to > from &&
+					edit.from < to &&
 					!(inside && edit.from === from && edit.to === to),
 			)
 			.sort((a, b) => a.from - b.from);
@@ -420,6 +425,7 @@ export const FUNCTIONS = new Set([
 	"ArrowFunctionExpression",
 	"FunctionDeclaration",
 ]);
+const STATEMENT = /(Statement|Declaration)$/;
 const TS_DECLARATIONS = new Set(["TSEnumDeclaration", "TSModuleDeclaration"]);
 
 const WRAPPERS = new Set([
@@ -476,9 +482,11 @@ export function inOrder(statements: Node[]): Node[] {
  * Makes a call of a function the source declares not known (docs/guide.md, "Build-time constants"):
  * every function in the code but those Vite (the getters of exports), Astro (a component's and
  * its slots', passed `$$result`) and TypeScript (the function that makes an enum or a namespace)
- * write.
+ * write. And puts `goOn` where code may go on after it waited, but around each `await`, which it
+ * returns: that is inside any other edit that starts where the `await` does.
  */
-function instrumentFunctions(module: Module) {
+function instrumentFunctions(module: Module): Node[] {
+	const awaits: Node[] = [];
 	const visit = (
 		node: unknown,
 		statement: Node,
@@ -486,7 +494,12 @@ function instrumentFunctions(module: Module) {
 		inTypeScript: boolean,
 	): void => {
 		if (Array.isArray(node)) {
-			for (const item of node) visit(item, statement, true, inTypeScript);
+			for (const item of node) {
+				// In a block: maybe a `catch`, or after a loop that waits.
+				if (isNode(item) && STATEMENT.test(item.type))
+					module.edits.replace(item.start, item.start, "$sb.goOn();");
+				visit(item, statement, true, inTypeScript);
+			}
 			return;
 		}
 		if (!isNode(node)) return;
@@ -496,8 +509,13 @@ function instrumentFunctions(module: Module) {
 			((node.id as Node | null)?.name as string | undefined)?.startsWith("$$")
 		)
 			return;
+		if (node.type === "AwaitExpression") awaits.push(node);
+		if (node.type === "ForOfStatement" && node.await) {
+			const { start, end } = node.body as Node;
+			module.edits.wrap(start, end, "{$sb.goOn();", "}");
+		}
 		// The innermost statement: a frontmatter's are in its component's function.
-		if (/(Statement|Declaration)$/.test(node.type)) statement = node;
+		if (STATEMENT.test(node.type)) statement = node;
 		if (node.type === "CallExpression") {
 			const callee = node.callee as Node;
 			const keyed = module.keys.includes(callee.name as string);
@@ -528,6 +546,7 @@ function instrumentFunctions(module: Module) {
 	};
 	for (const statement of module.program.body as Node[])
 		visit(statement, statement, true, false);
+	return awaits;
 }
 
 /** What Astro's compile wrote for an `.astro` module: its code, and its map to the source. */
@@ -563,7 +582,16 @@ export class Realm {
 		end: () => {
 			(evaluation.getStore() as Evaluation).ended = true;
 		},
+		/**
+		 * Where code may go on after it waited: code given up stops there, which other code of the
+		 * check has settled what it waited for, and which might change what is known by then.
+		 */
+		goOn: (value: unknown) => {
+			if (evaluation.getStore()?.givenUp) unknown();
+			return value;
+		},
 	};
+	readonly waits = new Waits();
 	/** The modules run, by their ids. */
 	readonly modules = new Map<string, Module>();
 	/** The modules run, by the object of their exports. */
@@ -650,7 +678,7 @@ export class Realm {
 			let result: Promise<unknown>;
 			// Called with no `this`, as a module's code runs.
 			[result, store] = tracked(() => fn());
-			const value = await result;
+			const value = await this.waits.for(result);
 			const known = !store.unknown;
 			return {
 				value,
@@ -661,6 +689,11 @@ export class Realm {
 			// What the server could not transform, which Vite's runner marks, is Astro's to report.
 			if ((err as { runnerError?: Error } | null)?.runnerError !== undefined)
 				throw err;
+			if (err === GIVEN_UP) {
+				(store as Evaluation).givenUp = true;
+				// It may go on at any time, and make promises.
+				enter();
+			}
 			return { value: undefined, known: false, returned: !!store?.returned };
 		} finally {
 			leave();
@@ -1126,7 +1159,13 @@ export class Realm {
 	#importing(request: (...args: unknown[]) => Promise<object>) {
 		return async (...args: unknown[]) => {
 			// The server, and the Vite plugins it transforms the module with, are not the template's code.
-			const exports = await evaluation.run(undefined, () => request(...args));
+			const end = this.waits.importing();
+			let exports: object;
+			try {
+				exports = await evaluation.run(undefined, () => request(...args));
+			} finally {
+				end();
+			}
 			if (!this.#native.has(exports)) return exports;
 			let imported = this.#imported.get(exports);
 			if (imported === undefined) {
@@ -1156,7 +1195,9 @@ export class Realm {
 		return {
 			startOffset: vite.startOffset,
 			runExternalModule: async (file: string) => {
-				const exports = await vite.runExternalModule(file);
+				const exports = await this.waits.load(file, () =>
+					this.waits.for(vite.runExternalModule(file)),
+				);
 				this.#native.add(exports);
 				return exports;
 			},
@@ -1203,10 +1244,14 @@ export class Realm {
 					context[moduleRunner.ssrModuleExportsKey] as object,
 					module,
 				);
-				instrumentFunctions(module);
+				const awaits = instrumentFunctions(module);
 				this.hooks.instrument(module, scope);
-				for (const statement of inOrder(module.program.body as Node[]))
-					await this.declare(module, scope, statement);
+				for (const { start, end } of awaits)
+					module.edits.wrap(start, end, "$sb.goOn(", ")");
+				await this.waits.load(node.id, async () => {
+					for (const statement of inOrder(module.program.body as Node[]))
+						await this.declare(module, scope, statement);
+				});
 			},
 		};
 	}

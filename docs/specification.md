@@ -332,7 +332,7 @@ These are not build-time constants:
 - `this` in a function around the expression, which its call gives: `{items.map(function () { return <p id={this.id} />; }, options)}`. In an arrow function, it is the one around that function; in a class, it is known where the build makes the class or its object.
 - A name that a function or class around the expression declares, which hides the frontmatter's: `{items.map((PLAN) => <p id={PLAN} />)}`. A function or class declares its name (a declaration's, also in the function around it), its parameters, and the variables, function and class declarations and `catch` parameters in it; not those of the functions and classes in it.
 
-What throws, as JavaScript would (reading a property of `null`, `2n + 1`, `"a" in "b"`), is not a build-time constant either: it is left to run time, where it fails the render (`id={2n + 1}` is bound as the function `ui.value(value)`).
+What throws, as JavaScript would (reading a property of `null`, `2n + 1`, `"a" in "b"`), is not a build-time constant either: it is left to run time, where it fails the render (`id={2n + 1}` is bound as the function `ui.value(value)`). In a build, so is what waits for a promise that nothing settles (`await Promise.race([])`).
 
 ### Classes
 

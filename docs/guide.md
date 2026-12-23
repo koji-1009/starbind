@@ -93,7 +93,7 @@ starbind evaluates every expression whose value the build decides, as JavaScript
 - **Where the template renders:** the props and slots it is passed (`Astro.props`, `Astro.slots.has(name)`), and the route that renders its page (`Astro.routePattern`, `Astro.isPrerendered`, `Astro.params` of a route with no parameter).
 - **Operators** on these: arithmetic, comparisons, `!`, `typeof`, `?:`, `&&`, `||`, `??`, `?.`, `new`, template literals, and destructuring with defaults.
 
-Everything else is left to run time: a call of the template's own functions (`make()`), a `let`, an object that may change (one not written `as const`, bound to a name), anything from the request (`Astro.url`), and anything that throws.
+Everything else is left to run time: a call of the template's own functions (`make()`), a `let`, an object that may change (one not written `as const`, bound to a name), anything from the request (`Astro.url`), anything that throws, and, in a build, what waits for a promise that nothing settles.
 
 Two consequences:
 
