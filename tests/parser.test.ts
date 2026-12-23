@@ -3000,6 +3000,88 @@ const ON = true;
 			]);
 		});
 
+		test("a value awaited in an attribute, a spread, an `id`, or a component's prop, spread or slot's name is as any other not known: only that value is not", async () => {
+			const cases: [source: string, bound: [string, string, boolean][]][] = [
+				...[
+					`<img id="x" src={await user.avatar()} />`,
+					`<p id="x" class:list={["a", await a]}></p>`,
+					`<p id="x" title={\`of \${String(await a)}\`}></p>`,
+					`<p id="x" title={f(<i title={await a}></i>)}></p>`,
+					`<p id="x" {...await a}></p>`,
+					`<Tag id="x" title={await a} />`,
+					`<Tag {...await a} title="t"><i id="x"></i></Tag>`,
+				].map((source): [string, [string, string, boolean][]] => [
+					source,
+					[
+						["x", "x", false],
+						["after", "after", false],
+					],
+				]),
+				// In a `{…}`, whose own value awaits nothing.
+				[
+					`{b && <p id="x" title={await a}></p>}`,
+					[
+						["x", "x", true],
+						["after", "after", false],
+					],
+				],
+				[
+					`{b ? <p id="x" title={await a}></p> : <i id="x" {...await a}></i>}`,
+					[
+						["x", "x", false],
+						["after", "after", false],
+					],
+				],
+				...[
+					`{items.map(async (i) => <p id="x" title={await i.title}></p>)}`,
+					// What a function awaits in a test, which is not known on its own either.
+					`{items.map(async (i) => (await i.on) && <p id="x"></p>)}`,
+					`{items.map(async (i) => (await i.on) ? <p id="x"></p> : null)}`,
+					`{items.map(async (i) => { const t = (await i.t) ?? "t"; return <p id="x">{t}</p>; })}`,
+					`{b && <i>{await a}{items.map(async (i) => (await i.off) || <p id="x"></p>)}</i>}`,
+					`{[...(function* () { (yield 1) && (yield <p id="x" title={yield 2}></p>); })()]}`,
+					`<C value={await a} {...await a}><p id="x" slot={await a}></p></C>`,
+				].map((source): [string, [string, string, boolean][]] => [
+					source,
+					[
+						["x", "x", true],
+						["after", "after", true],
+					],
+				]),
+				[
+					`<p id={await getId(a)}></p>`,
+					[
+						["getId", "{getId}", true],
+						["after", "after", false],
+					],
+				],
+				[
+					`<p id={\`row-\${await a.id}\`}></p>`,
+					[
+						["row", "row-{aId}", true],
+						["after", "after", false],
+					],
+				],
+				[
+					`<Tag id={"row-" + (await a)} />`,
+					[
+						["row", "row-{a}", true],
+						["after", "after", false],
+					],
+				],
+			];
+			for (const [source, bound] of cases) {
+				const parsed = await parse(
+					`---\nconst Tag = "h2";\n---\n<i id="before"></i>${source}<b id="after"></b>`,
+				);
+				expect(parsed.diagnostics, source).toEqual([]);
+				expect(
+					parsed.bindings.map((b) => [b.propName, idOf(b), b.isNullable]),
+					source,
+				).toEqual([["before", "before", false], ...bound]);
+			}
+		});
+
 		test("operators evaluate as JavaScript evaluates them, and a test of any value picks its side", async () => {
 			const parsed = await parse(`---
 const N = -2;
