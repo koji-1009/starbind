@@ -268,6 +268,13 @@ function checksBegun() {
 /** Waits until Vite has run its hooks for the changes it has passed on. */
 const settled = () => new Promise((resolve) => setTimeout(resolve, 500));
 
+/** Waits until Vite watches a file, by its path from the root: an edit made before is never seen. */
+const watching = (server: ViteDevServer, file: string) =>
+	eventually(() => {
+		const { dir, base } = path.parse(path.join(root, file));
+		expect(server.watcher.getWatched()[dir]).toContain(base);
+	});
+
 /** What waits for `held` waits until `release`, or the test's end. */
 function hold() {
 	const { promise: held, resolve: release } = Promise.withResolvers<void>();
@@ -1196,12 +1203,38 @@ export function bind(root) {
 				"starbind:components/Card",
 			);
 			expect(onServer?.code).toContain("function bind(root)");
+			await watching(server, "src/components/Card.astro");
 			await write({
 				"src/components/Card.astro": CARD.replace('"title"', '"heading"'),
 			});
 			await eventually(async () => {
 				expect(await types()).toContain('readonly "heading"');
 			});
+			expect(await module("starbind:components/Card")).toContain(
+				'"heading": _e0',
+			);
+			await expect(module("starbind:Nowhere")).rejects.toThrow(
+				'[starbind] Cannot find Astro component for "starbind:Nowhere".',
+			);
+		});
+
+		test("the error of a check that failed is given for a missing component until the next one has read the templates: as that one goes on, a component's module gives what it found, and the missing one is not found", async () => {
+			vi.spyOn(fs, "glob").mockImplementationOnce(() => {
+				throw new Error("glob failed");
+			});
+			const { module, server } = await astroDev();
+			await watching(server, "src/components/Card.astro");
+			const reading = heldModule(server, "src/components/Card.astro");
+			const writing = heldWrite();
+			await write({
+				"src/components/Card.astro": CARD.replace('"title"', '"heading"'),
+			});
+			await reading.begun();
+			await expect(module("starbind:Nowhere")).rejects.toThrow(
+				"[starbind] glob failed",
+			);
+			reading.release();
+			await writing.begun();
 			expect(await module("starbind:components/Card")).toContain(
 				'"heading": _e0',
 			);

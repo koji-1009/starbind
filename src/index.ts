@@ -142,7 +142,10 @@ export default function starbind(): AstroIntegration {
 	 * checks them before any module loads, and changes no file.
 	 */
 	let checked = new Map<string, Checked>();
-	/** The error of the last check in the dev server, where it failed. */
+	/**
+	 * The error of the last check that failed in the dev server, until a later one has read every
+	 * template.
+	 */
 	let failure: string | undefined;
 	/**
 	 * By file, as Vite names it, the ids of the modules that failed to load on a diagnostic after reading it:
@@ -252,6 +255,7 @@ export default function starbind(): AstroIntegration {
 			for (const c of found.values())
 				c.files = c.files.filter((file) => present.has(file));
 			checked = found;
+			failure = undefined;
 			const declarations = blocks.join("\n");
 			// Left as it is when they do not change: an editor reads it again each time it is written.
 			const written = await fs.readFile(typesPath, "utf8").catch(() => null);
@@ -315,7 +319,6 @@ export default function starbind(): AstroIntegration {
 		if (server === undefined || server !== running()) return;
 		try {
 			await check(server, logger);
-			failure = undefined;
 		} catch (err) {
 			if (server !== running()) return;
 			// An error of starbind's own names it, for a build; here the logger does, and `load`.
