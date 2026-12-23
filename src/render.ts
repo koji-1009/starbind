@@ -7,10 +7,10 @@ import { createRequire } from "node:module";
 import { pathToFileURL } from "node:url";
 import type { AstroConfig } from "astro";
 import type {
-	DevEnvironment,
 	Environment,
 	Plugin,
 	ResolvedConfig,
+	RunnableDevEnvironment,
 	ViteDevServer,
 } from "vite";
 import type { ModuleRunner } from "vite/module-runner";
@@ -1227,8 +1227,10 @@ export type Compiled = WeakMap<Environment, Map<string, Compile>>;
 export function templateEnvironment(
 	vite: typeof import("vite"),
 	{ environments: { ssr, astro } }: ViteDevServer,
-): DevEnvironment {
-	return (vite.isRunnableDevEnvironment(ssr) ? ssr : astro) as DevEnvironment;
+): RunnableDevEnvironment {
+	return (
+		vite.isRunnableDevEnvironment(ssr) ? ssr : astro
+	) as RunnableDevEnvironment;
 }
 
 /**
@@ -1298,7 +1300,7 @@ export function fromAstro(specifier: string) {
  * Astro's compile wrote for them (`compiledTemplates`).
  */
 export async function openTemplates(
-	environment: DevEnvironment,
+	environment: RunnableDevEnvironment,
 	astroConfig: AstroConfig,
 	compiled: Compiled,
 ): Promise<Templates> {
@@ -1313,12 +1315,36 @@ export async function openTemplates(
 		moduleRunner,
 		compiled: (id) => templates.get(id) as Compile,
 	});
+	const { idToModuleMap } = environment.moduleGraph;
+	/**
+	 * What the runner the pages run in keeps: the modules it ran, and since Vite 8.4, private in
+	 * its types, the `import.meta.hot` of each by the module's URL.
+	 */
+	const { evaluatedModules, moduleHotContexts } =
+		environment.runner as unknown as Pick<ModuleRunner, "evaluatedModules"> & {
+			moduleHotContexts?: Map<string, unknown>;
+		};
+	/**
+	 * Has the pages' runner run again each module that has changed since it ran, as it does where
+	 * the server says so. The server says so only to the first runner that asks for the module,
+	 * and this one is about to ask.
+	 */
+	const passOnChanges = () => {
+		for (const [id, ran] of evaluatedModules.idToModuleMap)
+			if (idToModuleMap.get(id)?.transformResult === null) {
+				evaluatedModules.invalidateModule(ran);
+				moduleHotContexts?.delete(ran.url);
+			}
+	};
 	const runner: ModuleRunner = new moduleRunner.ModuleRunner(
 		{
 			// It asks the environment itself: the channel `createServerModuleRunner` asks through
 			// closes with the server, and what a check then waits for never comes.
 			transport: {
-				invoke: (payload) => environment.hot.handleInvoke(payload),
+				invoke(payload) {
+					passOnChanges();
+					return environment.hot.handleInvoke(payload);
+				},
 			},
 			createImportMeta: moduleRunner.createNodeImportMeta,
 			hmr: false,

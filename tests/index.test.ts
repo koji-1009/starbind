@@ -1544,6 +1544,78 @@ export function bind(root) {
 			});
 		});
 
+		test("a page loaded once an edit has been checked shows it where the browser has loaded what is edited: a component's module, or one a component imports, as through a plugin's or by a path it computes", async () => {
+			// Set, Astro's dev server gives no page.
+			delete process.env.VITEST;
+			const USES = `---\nimport { PLAN } from "virtual:ids";\nconst at = "./named";\nconst { NAMED } = await import(/* @vite-ignore */ at);\n---\n<p id={PLAN}></p><p id={NAMED}></p>`;
+			await write({
+				"src/ids.ts": `export const PLAN = "first";`,
+				"src/named.ts": `export const NAMED = "named";`,
+				"src/Uses.astro": USES,
+				"src/pages/index.astro": `---\nimport Uses from "../Uses.astro";\n---\n<Uses />`,
+			});
+			const { request } = await astroDev({
+				vite: {
+					plugins: [
+						{
+							name: "ids",
+							resolveId: (id) => (id === "virtual:ids" ? `\0${id}` : null),
+							load: (id) =>
+								id === "\0virtual:ids" ? `export * from "/src/ids.ts";` : null,
+						},
+					],
+				},
+			});
+			/** The page's ids; the browser then loads what a script of it imports. */
+			const load = async () => {
+				const page = await request("/");
+				await request("/@id/__x00__starbind:Uses");
+				await request("/src/ids.ts");
+				await request("/src/named.ts");
+				return [...page.matchAll(/ id="(.*?)"/g)].map(([, id]) => id);
+			};
+			expect(await load()).toEqual(["first", "named"]);
+			await write({ "src/Uses.astro": `${USES}<p id="added"></p>` });
+			await eventually(async () => {
+				expect(await types()).toContain('readonly "added"');
+			});
+			expect(await load()).toEqual(["first", "named", "added"]);
+			await write({ "src/ids.ts": `export const PLAN = "second";` });
+			await eventually(async () => {
+				expect(await types()).toContain('readonly "second"');
+			});
+			expect(await load()).toEqual(["second", "named", "added"]);
+			await write({ "src/named.ts": `export const NAMED = "renamed";` });
+			await eventually(async () => {
+				expect(await types()).toContain('readonly "renamed"');
+			});
+			expect(await load()).toEqual(["second", "renamed", "added"]);
+		});
+
+		test("once an edit has been checked and the page loaded, `import.meta.hot` in the server's code calls the edited module's listeners, not those of the version before", async () => {
+			// Set, Astro's dev server gives no page.
+			delete process.env.VITEST;
+			const called: string[] = [];
+			vi.stubGlobal("called", called);
+			const ids = (id: string) =>
+				`export const PLAN = "${id}";\nimport.meta.hot?.on("test:event", () => globalThis.called.push(PLAN));`;
+			await write({
+				"src/ids.ts": ids("first"),
+				"src/pages/index.astro": `---\nimport { PLAN } from "../ids";\n---\n<p id={PLAN}></p>`,
+			});
+			const { request, server } = await astroDev();
+			await request("/");
+			// Loaded by the browser too, Astro does not have the pages run it again.
+			await request("/src/ids.ts");
+			await write({ "src/ids.ts": ids("second") });
+			await eventually(async () => {
+				expect(await types()).toContain('readonly "second"');
+			});
+			await request("/");
+			server.environments.ssr.hot.send("test:event", {});
+			expect(called).toEqual(["second"]);
+		});
+
 		test("an edit to a component a link leads to rewrites the types of the link's", async () => {
 			await write({
 				"shared/Chip.astro": `<i id="chip"></i>`,
