@@ -27,6 +27,7 @@ import {
 	DevEnvironment,
 	type EnvironmentOptions,
 	type Plugin,
+	type RunnableDevEnvironment,
 	type ViteDevServer,
 } from "vite";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
@@ -299,6 +300,19 @@ function heldWrite() {
 	return { begun, release };
 }
 
+/** Holds the next check as it begins, by listing the templates, until `release`. */
+function heldCheck() {
+	const { held, release } = hold();
+	const { glob } = fs;
+	vi.spyOn(fs, "glob").mockImplementationOnce(async function* (
+		...args: Parameters<typeof glob>
+	) {
+		await held;
+		yield* glob(...args);
+	} as typeof glob);
+	return { release };
+}
+
 /**
  * Holds what the server gives the templates' environment for a module, once it is asked for,
  * until `release`; `begun` waits for it.
@@ -321,6 +335,31 @@ function heldModule(server: ViteDevServer, file: string) {
 	const begun = () =>
 		eventually(() => {
 			expect(asked).toBe(true);
+		});
+	return { begun, release };
+}
+
+/**
+ * Holds the server's answer to the next runner of the templates' environment that asks for a
+ * module, as it is about to be given it, until `release`; `begun` waits for it.
+ */
+function heldAnswer(server: ViteDevServer, file: string) {
+	const { held, release } = hold();
+	const { ssr } = server.environments;
+	const original = ssr.fetchModule;
+	let answered = false;
+	// Not a spy: a test may hold the answers about two modules.
+	ssr.fetchModule = async (...args) => {
+		const answer = await original.apply(ssr, args);
+		if (args[0].endsWith(file) && !answered) {
+			answered = true;
+			await held;
+		}
+		return answer;
+	};
+	const begun = () =>
+		eventually(() => {
+			expect(answered).toBe(true);
 		});
 	return { begun, release };
 }
@@ -1777,6 +1816,389 @@ export function bind(root) {
 			await request("/");
 			server.environments.ssr.hot.send("test:event", {});
 			expect(called).toEqual(["second"]);
+		});
+
+		test("Astro's router takes the routes of each page added as checks go on, however soon after a check the pages' runner is given them", async () => {
+			// Set, Astro's dev server gives no page.
+			delete process.env.VITEST;
+			const logged = vi.spyOn(process.stderr, "write").mockReturnValue(true);
+			const { request, server } = await astroDev({ logLevel: "error" });
+			await request("/");
+			await watching(server, "src/components/Card.astro");
+			const { ssr } = server.environments;
+			/** Gives the routes to who waits for them: the pages' runner, which had them, and a check's. */
+			const waiting = new Map<boolean | undefined, () => void>();
+			const original = ssr.fetchModule;
+			vi.spyOn(ssr, "fetchModule").mockImplementation(async function (
+				this: DevEnvironment,
+				...args
+			) {
+				const answer = await original.apply(this, args);
+				const [id, , { cached } = {}] = args;
+				if (id.endsWith("virtual:astro:routes") && !waiting.has(cached)) {
+					const { held, release } = hold();
+					waiting.set(cached, release);
+					await held;
+				}
+				return answer;
+			});
+			const changed = () =>
+				ssr.moduleGraph.getModuleById("\0virtual:astro:routes")
+					?.lastInvalidationTimestamp;
+			// So many steps apart, the check asks for the next module as the pages' runner, which has
+			// been given the routes, is about to run them.
+			for (let steps = 0; steps < 10; steps++) {
+				waiting.clear();
+				await write({ [`src/pages/a${steps}.astro`]: `<p></p>` });
+				await eventually(() => {
+					expect(waiting.size).toBe(2);
+				});
+				const before = changed();
+				await write({ [`src/pages/b${steps}.astro`]: `<p></p>` });
+				await eventually(() => {
+					expect(changed()).not.toBe(before);
+				});
+				waiting.get(false)?.();
+				for (let step = 0; step < steps; step++) await null;
+				waiting.get(true)?.();
+				await eventually(async () => {
+					for (const page of [`/a${steps}`, `/b${steps}`])
+						expect(await request(page)).not.toContain("Not found");
+				});
+				await checksEnded(server);
+			}
+			expect(logged.mock.calls.flat().join("")).not.toContain("[router]");
+		});
+
+		/** What a page uses: its file, its text with an id, and the URL a script loads it by. */
+		const USED = {
+			component: {
+				file: "src/components/Card.astro",
+				text: (id: string) => `<h2 id="${id}"></h2>`,
+				url: "/@id/__x00__starbind:components/Card",
+			},
+			module: {
+				file: "src/ids.ts",
+				text: (id: string) => `export const PLAN = "${id}";`,
+				url: "/src/ids.ts",
+			},
+		};
+
+		test.each([
+			["component", USED.component],
+			["module", USED.module],
+		])(
+			"where a %s is edited and checked as the server's answer about it is on its way to a page, the page is given, and the next one shows the edit",
+			async (_, { file, text, url }) => {
+				// Set, Astro's dev server gives no page.
+				delete process.env.VITEST;
+				const PAGE = `---\nimport Card from "../components/Card.astro";\nimport { PLAN } from "../ids";\n---\n<Card /><p id={PLAN}></p>`;
+				await write({
+					"src/ids.ts": USED.module.text("plan"),
+					"src/pages/index.astro": PAGE,
+					[file]: text("first"),
+				});
+				const { request, server } = await astroDev();
+				expect(await request("/")).toContain('id="first"');
+				// Loaded by the browser too, Astro does not have the pages run it again.
+				await request(url);
+				await watching(server, "src/pages/index.astro");
+				await watching(server, file);
+				// Edited, the page is run again, and asks for what it imports.
+				await write({ "src/pages/index.astro": `${PAGE}<p id="more"></p>` });
+				await eventually(async () => {
+					expect(await types()).toContain('readonly "more"');
+				});
+				await checksEnded(server);
+				const { begun, release } = heldAnswer(server, `/${file}`);
+				const page = request("/");
+				await begun();
+				await write({ [file]: text("second") });
+				await eventually(async () => {
+					expect(await types()).toContain('readonly "second"');
+				});
+				release();
+				expect(await page).toContain('id="more"');
+				expect(await request("/")).toContain('id="second"');
+			},
+		);
+
+		test("where a module that two pages' components import is edited and checked as the server's answers about it and about one of the components are on their way, the next pages show the edit", async () => {
+			// Set, Astro's dev server gives no page.
+			delete process.env.VITEST;
+			const { text } = USED.module;
+			const USES = `---\nimport { PLAN } from "./ids";\n---\n<p id={PLAN}></p>`;
+			await write({
+				"src/ids.ts": text("first"),
+				"src/A.astro": USES,
+				"src/B.astro": USES,
+				"src/pages/a.astro": `---\nimport A from "../A.astro";\n---\n<A />`,
+				"src/pages/b.astro": `---\nimport B from "../B.astro";\n---\n<B />`,
+			});
+			const { request, server } = await astroDev();
+			await watching(server, "src/ids.ts");
+			const ids = heldAnswer(server, "/src/ids.ts");
+			const component = heldAnswer(server, "/src/B.astro");
+			const a = request("/a");
+			await ids.begun();
+			const b = request("/b");
+			await component.begun();
+			await write({ "src/ids.ts": text("second") });
+			await eventually(async () => {
+				expect(await types()).toContain('readonly "second"');
+			});
+			await checksEnded(server);
+			// Given the component, the runner waits for the answer about the module it has asked for.
+			component.release();
+			await settled();
+			ids.release();
+			await Promise.all([a, b]);
+			expect(await request("/a")).toContain('id="second"');
+			expect(await request("/b")).toContain('id="second"');
+		});
+
+		test("where a module the pages have asked for is edited before the first check, which ends before they are given it, the next page shows the edit", async () => {
+			// Set, Astro's dev server gives no page.
+			delete process.env.VITEST;
+			const { file, text } = USED.module;
+			await write({
+				"src/pages/index.astro": `---\nimport { PLAN } from "../ids";\n---\n<p id={PLAN}></p>`,
+				[file]: text("first"),
+			});
+			const asked = hold();
+			const given = hold();
+			const check = heldCheck();
+			let pages: Promise<unknown> | undefined;
+			const { request, server } = await astroDevStarted({
+				vite: {
+					plugins: [
+						{
+							name: "slow",
+							async configureServer({ environments }) {
+								const { runner } = environments.ssr as RunnableDevEnvironment;
+								pages = runner.import(`/${file}`);
+								await asked.held;
+							},
+							async transform(code) {
+								if (!code.includes(text("first"))) return;
+								asked.release();
+								await given.held;
+							},
+						},
+					],
+				},
+			});
+			await watching(server, file);
+			await write({ [file]: text("second") });
+			await settled();
+			check.release();
+			await eventually(async () => {
+				expect(await types()).toContain('readonly "second"');
+			});
+			await checksEnded(server);
+			given.release();
+			await pages;
+			expect(await request("/")).toContain('id="second"');
+		});
+
+		test("where a plugin has Vite reload a module before the first check, which ends before the pages are given it as it was, the next page shows what the plugin gives now", async () => {
+			// Set, Astro's dev server gives no page.
+			delete process.env.VITEST;
+			const { file, text } = USED.module;
+			await write({
+				"src/pages/index.astro": `---\nimport { PLAN } from "../ids";\n---\n<p id={PLAN}></p>`,
+				[file]: text("file"),
+			});
+			let id = "first";
+			const check = heldCheck();
+			let answer: ReturnType<typeof heldAnswer> | undefined;
+			let pages: Promise<unknown> | undefined;
+			const { request, server } = await astroDevStarted({
+				vite: {
+					plugins: [
+						{
+							name: "gives",
+							load: (module) =>
+								module.endsWith(`/${file}`) ? text(id) : undefined,
+							async configureServer(server) {
+								const { runner } = server.environments
+									.ssr as RunnableDevEnvironment;
+								answer = heldAnswer(server, `/${file}`);
+								pages = runner.import(`/${file}`);
+								await answer.begun();
+							},
+						},
+					],
+				},
+			});
+			const { ssr } = server.environments;
+			id = "second";
+			for (const module of ssr.moduleGraph.getModulesByFile(
+				vitePath(path.join(root, file)),
+			) ?? [])
+				await ssr.reloadModule(module);
+			check.release();
+			await eventually(async () => {
+				expect(await types()).toContain('readonly "second"');
+			});
+			await checksEnded(server);
+			answer?.release();
+			await pages;
+			expect(await request("/")).toContain('id="second"');
+		});
+
+		test("where a module the pages have asked for before the first check is edited, and checked, before they are given it, the next page shows the edit", async () => {
+			// Set, Astro's dev server gives no page.
+			delete process.env.VITEST;
+			const { file, text } = USED.module;
+			await write({
+				"src/pages/index.astro": `---\nimport { PLAN } from "../ids";\n---\n<p id={PLAN}></p>`,
+				[file]: text("first"),
+			});
+			const asked = hold();
+			const given = hold();
+			const checking = hold();
+			const checked = hold();
+			let pages: Promise<unknown> | undefined;
+			const { request, server } = await astroDevStarted({
+				vite: {
+					plugins: [
+						{
+							name: "slow",
+							async configureServer({ environments }) {
+								const { runner } = environments.ssr as RunnableDevEnvironment;
+								pages = runner.import(`/${file}`);
+								await asked.held;
+							},
+							async transform(code, id) {
+								if (code.includes(text("first"))) {
+									asked.release();
+									await given.held;
+								}
+								// The first check comes to it before it asks for the module.
+								if (id.endsWith("/src/components/Card.astro")) {
+									checking.release();
+									await checked.held;
+								}
+							},
+						},
+					],
+				},
+			});
+			await checking.held;
+			await watching(server, file);
+			await write({ [file]: text("second") });
+			await settled();
+			checked.release();
+			await eventually(async () => {
+				expect(await types()).toContain('readonly "second"');
+			});
+			given.release();
+			await pages;
+			expect(await request("/")).toContain('id="second"');
+		});
+
+		test("the pages run a component once for each version, also where a check has the server make it at the same time, asking for it by another path", async () => {
+			// Set, Astro's dev server gives no page.
+			delete process.env.VITEST;
+			const ran: string[] = [];
+			vi.stubGlobal("ran", ran);
+			const card = (id: string) => ({
+				"src/components/Card.astro": `---\nexport const ran = globalThis.ran?.push("${id}");\n---\n<p id="${id}"></p>`,
+			});
+			await write({
+				...card("first"),
+				"src/pages/index.astro": `---\nimport Card from "../components/Card.astro";\n---\n<Card />`,
+			});
+			/** Has each time the server has begun to make the component go on. */
+			const making: (() => void)[] = [];
+			const begun = (times: number) =>
+				eventually(() => {
+					expect(making.length).toBe(times);
+				});
+			const { request, server } = await astroDevStarted({
+				vite: {
+					plugins: [
+						{
+							name: "slow",
+							// The pages' runner has asked for it before the first check begins.
+							async configureServer({ environments }) {
+								const { runner } = environments.ssr as RunnableDevEnvironment;
+								runner.import("/src/components/Card.astro");
+								await begun(1);
+							},
+							async transform(_, id) {
+								if (!id.endsWith("/src/components/Card.astro")) return;
+								const { held, release } = hold();
+								making.push(release);
+								await held;
+							},
+						},
+					],
+				},
+			});
+			await begun(2);
+			for (const release of making) release();
+			await checksEnded(server);
+			expect(await request("/")).toContain('id="first"');
+			// Loaded by the browser too, Astro does not have the pages run it again.
+			await request("/@id/__x00__starbind:components/Card");
+			await watching(server, "src/components/Card.astro");
+			// The page is given it before the check, and then after it.
+			for (const [times, id, first, last] of [
+				[4, "second", 3, 2],
+				[6, "third", 4, 5],
+			] as const) {
+				await write(card(id));
+				await begun(times - 1);
+				const page = request("/");
+				await begun(times);
+				making[first]?.();
+				await settled();
+				making[last]?.();
+				expect(await page).toContain(`id="${id}"`);
+				expect(await request("/")).toContain(`id="${id}"`);
+				// Still at the page as the next edit comes, it would ask by the path the page does.
+				await checksEnded(server);
+			}
+			expect(ran).toEqual(["first", "second", "third"]);
+		});
+
+		test("once an edit has been checked and the page loaded, `import.meta.hot` calls only the edited module's listeners also where the browser has not loaded the module, which Astro then has the pages run again", async () => {
+			// Set, Astro's dev server gives no page.
+			delete process.env.VITEST;
+			const called: string[] = [];
+			vi.stubGlobal("called", called);
+			const ids = (id: string) =>
+				`export const PLAN = "${id}";\nimport.meta.hot?.on("test:event", () => globalThis.called.push(PLAN));`;
+			await write({
+				"src/ids.ts": ids("first"),
+				"src/pages/index.astro": `---\nimport { PLAN } from "../ids";\n---\n<p id={PLAN}></p>`,
+			});
+			const { request, server } = await astroDev();
+			await request("/");
+			await watching(server, "src/ids.ts");
+			await write({ "src/ids.ts": ids("second") });
+			await eventually(async () => {
+				expect(await types()).toContain('readonly "second"');
+			});
+			await request("/");
+			server.environments.ssr.hot.send("test:event", {});
+			expect(called).toEqual(["second"]);
+		});
+
+		test("what has the pages told of changes is added to a server once, not with each check", async () => {
+			const { server } = await astroDev();
+			const { moduleGraph } = server.environments.ssr;
+			const { invalidateModule } = moduleGraph;
+			await watching(server, "src/components/Card.astro");
+			await write({
+				"src/components/Card.astro": CARD.replace('"title"', '"heading"'),
+			});
+			await eventually(async () => {
+				expect(await types()).toContain('readonly "heading"');
+			});
+			expect(moduleGraph.invalidateModule).toBe(invalidateModule);
 		});
 
 		test("an edit to a component a link leads to rewrites the types of the link's", async () => {
