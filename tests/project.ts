@@ -11,7 +11,6 @@ import {
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { performance } from "node:perf_hooks";
 import { fileURLToPath } from "node:url";
 import {
 	type AstroConfig,
@@ -75,9 +74,13 @@ export async function unhandled(run: () => Promise<void>): Promise<unknown[]> {
 	return rejected;
 }
 
+/** How many modules the projects' servers have been asked for and have not given yet. */
+let unanswered = 0;
+
 /**
- * Runs `run` as in a process that has nothing else to do: each time this one stands still, it is
- * told, as Node tells it, that it is about to end.
+ * Runs `run` as in a process that has nothing else to do: each time nothing goes on that Node
+ * would wait for, a server's answer or the read of a file, it is told, as Node tells it, that it
+ * is about to end.
  */
 export async function ending<T>(run: () => Promise<T>): Promise<T> {
 	let ended = false;
@@ -85,10 +88,11 @@ export async function ending<T>(run: () => Promise<T>): Promise<T> {
 		ended = true;
 	});
 	while (!ended) {
-		const before = performance.eventLoopUtilization();
-		await new Promise((later) => setTimeout(later, 200));
-		const { utilization } = performance.eventLoopUtilization(before);
-		if (!ended && utilization < 0.05) process.emit("beforeExit", 0);
+		await new Promise((later) => setTimeout(later, 10));
+		const reads = process
+			.getActiveResourcesInfo()
+			.some((name) => name.startsWith("FSReq"));
+		if (!ended && unanswered === 0 && !reads) process.emit("beforeExit", 0);
 	}
 	return done;
 }
@@ -109,6 +113,26 @@ export const withoutOptimizer: AstroIntegration = {
 							noDiscovery: true,
 							include: [],
 						});
+				},
+			};
+			updateConfig({ vite: { plugins: [plugin] } });
+		},
+	},
+};
+
+/**
+ * Has Vite's own watcher say nothing: a test tells the server of each change itself, once. The
+ * system may tell of one write twice, or of one made before the server started.
+ */
+export const unwatched: AstroIntegration = {
+	name: "unwatched",
+	hooks: {
+		"astro:config:setup": ({ updateConfig }) => {
+			const plugin: vite.Plugin = {
+				name: "unwatched",
+				configResolved({ server }) {
+					// Astro's `server.watch` stands over a `null` given in its config.
+					Object.assign(server, { watch: null });
 				},
 			};
 			updateConfig({ vite: { plugins: [plugin] } });
@@ -157,7 +181,17 @@ export async function project(
 					},
 					"astro:server:setup": ({ server: s }) => {
 						server = s;
-						compiled.set(templateEnvironment(vite, s), new Map());
+						const environment = templateEnvironment(vite, s);
+						compiled.set(environment, new Map());
+						const { fetchModule } = environment;
+						environment.fetchModule = async (...args) => {
+							unanswered++;
+							try {
+								return await fetchModule.apply(environment, args);
+							} finally {
+								unanswered--;
+							}
+						};
 					},
 				},
 			},

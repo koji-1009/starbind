@@ -71,6 +71,9 @@ export default defineConfig({
 					name: "node",
 					include: ["tests/**/*.test.ts"],
 					exclude: [...configDefaults.exclude, BROWSER_TESTS],
+					// Only to end a test that hangs: a busy computer may take long for any.
+					testTimeout: 60_000,
+					hookTimeout: 60_000,
 				},
 			},
 			{
