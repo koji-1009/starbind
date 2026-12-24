@@ -31,7 +31,7 @@ An element is **nullable** (`T | null`) when it may be absent: inside `{a && …
 - a `<slot>`;
 - a component.
 
-Unknown HTML may leave a comment, a `<textarea>` or an `<svg>` open. So every element after it is nullable, and is typed in each namespace the browser may create it in (`HTMLButtonElement | SVGElement | MathMLElement`).
+Unknown HTML may leave a comment, a `<textarea>` or an `<svg>` open. So every element after it is nullable, and is typed in each namespace the browser may create it in (`HTMLButtonElement | SVGElement | MathMLElement`). The check of a page for [ids rendered twice](diagnostics.md#in-a-page) takes it to leave nothing open, and counts what follows.
 
 Put the elements your script needs before unknown HTML. In the [README's example](../README.md), `<output id="selected-count">` comes before the `<ul>` with the `.map`, so it stays required.
 

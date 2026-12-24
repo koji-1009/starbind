@@ -84,7 +84,7 @@ Unknown HTML is:
 - a `<slot>`;
 - a component, whose template the types do not read.
 
-It may be any HTML, so it may leave markup unfinished: a comment, an element whose content is text, a tag, `<svg>` or `<math>`. Whether the browser makes an element of what follows, and in which namespace, is then not known. So every element after it is nullable, typed in each namespace it may be made in ([Tag types and namespaces](#tag-types-and-namespaces)), and renders for certain nowhere ([Ids rendered twice](#ids-rendered-twice)). In an element the template writes as `<template>…</template>`, it may also end that element, so the elements after the `</template>` are typed in each namespace they may be made in, whatever comes between that HTML and the `</template>`.
+It may be any HTML, so it may leave markup unfinished: a comment, an element whose content is text, a tag, `<svg>` or `<math>`. Whether the browser makes an element of what follows, and in which namespace, is then not known. So every element after it is nullable, typed in each namespace it may be made in ([Tag types and namespaces](#tag-types-and-namespaces)), and renders for certain nowhere, but in the check of a page ([Ids rendered twice](#ids-rendered-twice)). In an element the template writes as `<template>…</template>`, it may also end that element, so the elements after the `</template>` are typed in each namespace they may be made in, whatever comes between that HTML and the `</template>`.
 
 Not unknown HTML:
 
@@ -170,7 +170,7 @@ Not diagnostics, since whether the id renders twice is decided at run time or by
 - `{a ? <i id="x" /> : <><i id="x" /><s id="x" /></>}` (twice only when `a` is false)
 - `<p id="x" />{a && <b id="x" />}`
 - `{items.map(() => <li id="x" />)}`
-- `{content}<p id="x" /><b id="x" />` (`content` may leave a comment open)
+- `{content}<p id="x" /><b id="x" />`, in the template's own check (`content` may leave a comment open; a page counts them, see [Pages](#pages))
 - `<tr id="x" /><tr id="x" />` (outside a table, the browser drops them), `<form id="x" /><form id="x" />` (in the page's `<form>`, it drops the first)
 - Ids set at run time, or made of props, in the template's own check.
 - Elements that scripts or other components add.
@@ -178,6 +178,8 @@ Not diagnostics, since whether the id renders twice is decided at run time or by
 ### Pages
 
 A page (the `.astro` template of a page route Astro resolves, in `src/pages` or added by an integration) is checked with the components it renders, each in its frame: the props and slots the tag that renders it passes, which are build-time constants there ([Build-time constants](#build-time-constants)). A page itself is passed props not known, and no slot. What renders for certain is as above, each value and test evaluated in the frame it is written in, with the rules below.
+
+[Unknown HTML](#unknown-html) is taken to leave nothing open here, so what follows it renders for certain as if it were not there: `{content}<p id="x" /><b id="x" />` is a diagnostic of the page. If that HTML does leave a comment or an element open (`<List items={[<Fragment set:html="<!--" />]} />`, where `List` renders `items.map(…)`), what the browser then drops is counted all the same. After markup [left unfinished](#markup-left-unfinished), which unknown HTML may finish, nothing renders for certain.
 
 #### Components
 

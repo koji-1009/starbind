@@ -282,8 +282,11 @@ function isBindable(name: string, renderer: Renderer): boolean {
 	);
 }
 
-/** Reads what a template rendered: its elements, in each state the browser may be in. */
-function read(rendered: Rendered) {
+/**
+ * Reads what a template rendered: its elements, in each state the browser may be in. In a page's
+ * check, HTML not known is taken to leave nothing open.
+ */
+function read(rendered: Rendered, isPage = false) {
 	const { renderer } = rendered;
 	const { clean, inline, root } = regions(rendered.html);
 	const occurrences = new Map<number, Occurrence>();
@@ -575,7 +578,7 @@ function read(rendered: Rendered) {
 				continue;
 			}
 			if (item.kind === "x") {
-				states = UNKNOWN;
+				if (!isPage || states.some((s) => s.tail.length > 0)) states = UNKNOWN;
 				continue;
 			}
 			// Text not known, which Astro escapes, makes no markup, but may finish what is not.
@@ -815,7 +818,7 @@ export function pageDiagnostics(
 	name: (file: string) => string,
 ): BindingDiagnostic[] {
 	const { renderer, module: page } = rendered;
-	const { list } = read(rendered);
+	const { list } = read(rendered, true);
 	/**
 	 * The component written in the page that renders an element of another file: a page renders
 	 * another file's elements only through a component.

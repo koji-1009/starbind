@@ -25,7 +25,7 @@ src/components/OrderForm.astro:3: …
 What depends on run time is not checked:
 
 - an id in one branch of a ternary, or in `{a && …}`, whose test is not a build-time constant;
-- an id in `.map`, after [unknown HTML](guide.md#elements-after-unknown-html), or set from a value;
+- an id in `.map`, or set from a value; or after [unknown HTML](guide.md#elements-after-unknown-html), which [a page](#in-a-page) counts;
 - elements that scripts or other components add;
 - elements the browser may drop or merge depending on where the component is placed (`<form>`, `<select>`, `<tr>`, `<body>`, …), unless the template itself opens the element that keeps them, such as a `<tr>` inside its own `<table>`.
 
@@ -41,7 +41,8 @@ Every page is checked with the components it renders, including pages that integ
 Unlike a component's own types, the page check knows what each tag passes:
 
 - **Props and slots.** Each component is read with the props and slots its tag passes: `id={Astro.props.id}` with `<Toast id={Ids.toast} />`, a prop's default with `<Notice />`, `{Astro.slots.has("aside") && …}`. This follows components that pass them on (`<Toast id={Astro.props.target} />`, `<Toast {...Astro.props} />`, the `...rest` of `Astro.props`, `{...DEFAULTS}`).
-- **Which components count.** A component counts when it renders for certain and its file is found as Vite finds it (relative path, alias, package, or a module that re-exports it, as in `<UI.Card />`), or when a constant chooses it (`const Comp = WIDE ? Wide : Narrow;`). A tag whose value is a string renders that element (`const { as: Tag = "div" } = Astro.props;`), and `Fragment` renders its default slot. An `.astro` component with `server:defer` renders its `fallback` slot. One imported from an SVG file is [unknown HTML](guide.md#elements-after-unknown-html): nothing after it counts.
+- **Which components count.** A component counts when it renders for certain and its file is found as Vite finds it (relative path, alias, package, or a module that re-exports it, as in `<UI.Card />`), or when a constant chooses it (`const Comp = WIDE ? Wide : Narrow;`). A tag whose value is a string renders that element (`const { as: Tag = "div" } = Astro.props;`), and `Fragment` renders its default slot. An `.astro` component with `server:defer` renders its `fallback` slot. One imported from an SVG file is [unknown HTML](guide.md#elements-after-unknown-html).
+- **What follows unknown HTML** (`<title>{title}</title>`, `{posts.map(…)}`) counts: the page check takes that HTML to leave nothing open. If it does, as when a component maps `items={[<Fragment set:html="<!--" />]}`, an element the browser drops into the comment is counted all the same.
 - **Markup passed to a slot** counts each time the component renders that `<slot>` for certain, including ids it repeats itself (`<Layout><h1 id="x" /><h2 id="x" /></Layout>`). Children fill slots as Astro's compiler assigns them: `{SHOW && <p slot="aside" />}` fills `aside`, not the default slot, and `{OPEN ? <p slot="a" /> : <p slot="b" />}` fills the slot of the side its test takes.
 - **A slot's fallback** counts when nothing is passed to that slot.
 - **A slot named at run time** (`slot={name}`) may be any slot, so neither it nor any fallback counts.

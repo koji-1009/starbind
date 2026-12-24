@@ -2957,8 +2957,7 @@ import Missing from "../components/ui/nested.ts"; import Tree from "../component
 		expect(errors).toEqual(ALL);
 
 		// A module the components are found through changes: the page is reported again. Its
-		// `<UI.nested.Card />` is no component, whose HTML is not known: the footer after it
-		// renders nothing certain.
+		// `<UI.nested.Card />` is no component, whose HTML is not known: its title is not counted.
 		errors.length = 0;
 		await write({ "src/components/ui/nested.ts": `export {};` });
 		await eventually(() => {
@@ -2967,6 +2966,7 @@ import Missing from "../components/ui/nested.ts"; import Tree from "../component
 				BADGE("UI.Badge"),
 				BADGE("Def"),
 				WIDGET,
+				SITE_FOOTER,
 			]);
 		});
 
