@@ -61,12 +61,11 @@ interface Server {
 	/** The one of them the templates run in. */
 	templates: RunnableDevEnvironment;
 	/**
-	 * Has it watch a file: of itself it watches its root, and elsewhere the files no plugin reads.
-	 * Asked with each check, as the watcher lets go of a file that is removed.
+	 * Has Vite watch a file outside its root (`addWatchFile`): of itself it watches its root, and
+	 * elsewhere the files no plugin reads. Asked with each check, as the watcher lets go of a file
+	 * that is removed. Null until the build of `client` starts, which Vite starts with the server.
 	 */
-	watch(file: string): void;
-	/** Whether the build of `client` has started, which Vite starts with the server. */
-	started: boolean;
+	watch: ((file: string) => void) | null;
 	/**
 	 * Whether every plugin has been given it: until then one may refuse it, and the server before
 	 * it goes on. A build has none before it, and starts with one accepted.
@@ -133,7 +132,7 @@ export default function starbind(): AstroIntegration {
 	 * is.
 	 */
 	const running = () =>
-		servers.findLast(({ started, accepted }) => started && accepted);
+		servers.findLast(({ watch, accepted }) => watch !== null && accepted);
 	/** What Astro's compile wrote for each template, as the environments they run in transformed it. */
 	const compiled: Compiled = new WeakMap();
 
@@ -317,7 +316,8 @@ export default function starbind(): AstroIntegration {
 			);
 			for (const c of found.values())
 				c.files = c.files.filter((file) => present.has(file));
-			for (const file of present) server.watch(file);
+			const watch = server.watch as NonNullable<Server["watch"]>;
+			for (const file of present) watch(file);
 			checked = found;
 			failure = undefined;
 			renew(before);
@@ -457,10 +457,7 @@ export default function starbind(): AstroIntegration {
 					const server: Server = {
 						environments: s.environments,
 						templates,
-						watch(file) {
-							if (!file.startsWith(`${s.config.root}/`)) s.watcher.add(file);
-						},
-						started: false,
+						watch: null,
 						accepted: !dev,
 					};
 					servers.push(server);
@@ -472,7 +469,7 @@ export default function starbind(): AstroIntegration {
 					});
 					// Vite calls it once every plugin has been given the server.
 					return () => {
-						const waits = server.started && !server.accepted;
+						const waits = server.watch !== null && !server.accepted;
 						server.accepted = true;
 						if (waits) queueCheck(server, logger);
 					};
@@ -485,7 +482,7 @@ export default function starbind(): AstroIntegration {
 					({ environments }) => environments.client === this.environment,
 				);
 				if (server === undefined) return;
-				server.started = true;
+				server.watch = (file) => this.addWatchFile(file);
 				// Where an adapter starts the server as it is given it, the check begins once the plugins
 				// after it have been given the server too.
 				if (!server.accepted) return;
