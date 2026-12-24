@@ -29,6 +29,7 @@ import {
 	type Module,
 	NOT_KNOWN,
 	type Node,
+	nodesOf,
 	opaque,
 	patternNames,
 	Realm,
@@ -244,28 +245,6 @@ function namesDeclaredBy(fn: Node): string[] {
 	return names;
 }
 
-/** The nodes of a tree, by type, in the order they start. */
-const nodesByType = new WeakMap<Node, Map<string, Node[]>>();
-
-/** The nodes of a type in a tree, which has some, in the order they start. */
-function nodesOf(root: Node, type: string): Node[] {
-	let nodes = nodesByType.get(root);
-	if (nodes === undefined) {
-		const all: Node[] = [];
-		const visit = (node: unknown): void => {
-			if (Array.isArray(node)) node.forEach(visit);
-			if (!isNode(node)) return;
-			all.push(node);
-			Object.values(node).forEach(visit);
-		};
-		visit(root);
-		all.sort((a, b) => a.start - b.start);
-		nodes = Map.groupBy(all, (node) => node.type);
-		nodesByType.set(root, nodes);
-	}
-	return nodes.get(type) as Node[];
-}
-
 /** The code Astro's compile wrote for a template's module, and where it is in the source. */
 export const compiledOf = (module: Module) =>
 	module.compiled as NonNullable<Module["compiled"]>;
@@ -279,16 +258,15 @@ export const compiledOf = (module: Module) =>
 export function sourceNode(
 	module: Module,
 	codeAt: number,
-	type: string,
+	type: keyof NonNullable<Module["template"]>,
 ): Node | null {
 	const { positions } = compiledOf(module);
 	const at = afterSpace(
 		positions.source,
 		positions.sourceOf(codeAt, false) as number,
 	);
-	return (
-		nodesOf(module.template as Node, type).find((n) => n.start === at) ?? null
-	);
+	const nodes = (module.template as NonNullable<Module["template"]>)[type];
+	return nodes.find((n) => n.start === at) ?? null;
 }
 
 /** Where the HTML whitespace at `from` ends: the compiler leaves it out before an element. */
@@ -942,11 +920,15 @@ export class Renderer {
 		// map Vite passes on may place no element of them, as when `vite:define` prints the
 		// module again.
 		// It may write TypeScript: read it into the AST the code that runs is read into.
-		const { parseSync } = this.realm.dependencies;
-		const compiled = parseSync(module.id, compiledOf(module).code, {
-			lang: "ts",
-			astType: "js",
-		}).program as unknown as Node;
+		const { dependencies } = this.realm;
+		const compiled = dependencies.parseSync(
+			module.id,
+			compiledOf(module).code,
+			{
+				lang: "ts",
+				astType: "js",
+			},
+		).program as unknown as Node;
 		// Its first statement imports the runtime.
 		const runtimeImport = (compiled.body as Node[])[0] as Node;
 		const render = (
@@ -954,10 +936,12 @@ export class Renderer {
 				(x) => (x.imported as Node).name === "render",
 			) as Node
 		).local as Node;
-		const written = nodesOf(compiled, "TaggedTemplateExpression").filter(
+		const templatesOf = (program: Node) =>
+			nodesOf(dependencies, "TaggedTemplateExpression", program);
+		const written = templatesOf(compiled).filter(
 			(t) => (t.tag as Node).name === render.name,
 		);
-		const run = nodesOf(module.program, "TaggedTemplateExpression").filter(
+		const run = templatesOf(module.program).filter(
 			(t) => runtimeName(t.tag) === "render",
 		);
 		const raws = (templates: Node[]) =>
@@ -1312,7 +1296,11 @@ export class Renderer {
 		};
 
 		// What a component's tag gives, before the `{…}` the tag is in.
-		for (const call of nodesOf(module.program, "CallExpression")) {
+		for (const call of nodesOf(
+			dependencies,
+			"CallExpression",
+			module.program,
+		)) {
 			const props = (call.arguments as Node[])[3];
 			if (
 				runtimeName(call.callee) === "renderComponent" &&
@@ -1321,8 +1309,9 @@ export class Renderer {
 				componentProps(call, props);
 		}
 		for (const { computed, key, value } of nodesOf(
-			module.program,
+			dependencies,
 			"Property",
+			module.program,
 		)) {
 			// A slot named by an expression: `{ [name]: ($$result) => … }`.
 			const slot = value as Node;
@@ -1539,13 +1528,14 @@ export async function openTemplates(
 	astroConfig: AstroConfig,
 	compiled: Compiled,
 ): Promise<Templates> {
-	const { parseSync }: typeof import("vite") = await fromAstro("vite");
+	const { parseSync, Visitor }: typeof import("vite") = await fromAstro("vite");
 	const compiler = await fromAstro("@astrojs/compiler-rs");
 	const moduleRunner: typeof import("vite/module-runner") =
 		await fromAstro("vite/module-runner");
 	const templates = compiled.get(environment) as Map<string, Compile>;
 	const renderer = new Renderer({
 		parseSync,
+		Visitor,
 		parseAstro: (source) => compiler.parse(source),
 		moduleRunner,
 		compiled: (id) => templates.get(id) as Compile,
