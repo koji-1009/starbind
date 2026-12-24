@@ -27,6 +27,7 @@ import {
 	inOrder,
 	isNode,
 	type Module,
+	NOT_KNOWN,
 	type Node,
 	opaque,
 	patternNames,
@@ -54,8 +55,6 @@ const hasParam = (x: unknown) => typeof x === "string" && x.includes("\uE000p");
 const SPREAD = "\uE000s";
 /** The key each slot named by what is not known gives. */
 const UNNAMED = "\uE000n";
-/** A prop whose value is not known: reading it is not known. */
-const NOT_KNOWN = opaque({});
 /** Text not known, which Astro escapes. */
 const TEXT = mark("t");
 
@@ -453,6 +452,10 @@ export class Renderer {
 				instrument: (module, scope) => this.#instrument(module, scope),
 				external: (namespace) => this.#external(namespace),
 				isKnown: (value) => this.#known.has(value as object),
+				passed: (props) => {
+					const known = this.#passed(props);
+					return this.#views.get(known) ?? known;
+				},
 			},
 			dependencies,
 		);
