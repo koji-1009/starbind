@@ -2981,6 +2981,25 @@ import Missing from "../components/ui/nested.ts"; import Tree from "../component
 		});
 	});
 
+	test("in astro dev, the browser's request for a component's module waits until the templates are read, not until the pages are checked", async () => {
+		await write({
+			"outside/Page.astro": `---\nimport Card from "../src/components/Card.astro";\n---\n<Card />`,
+		});
+		const { request, server } = await astroDev(PAGES, [
+			injected("/outside", "./outside/Page.astro"),
+		]);
+		// Outside srcDir, it is read only as a page.
+		const { begun, release } = heldModule(server, "outside/Page.astro");
+		await write({ "src/components/Card.astro": `<h2 id="heading"></h2>` });
+		await begun();
+		// Vite tells of the types, which starbind has written, as of any file.
+		await settled();
+		expect(await request("/@id/__x00__starbind:components/Card")).toContain(
+			'"heading": _e0',
+		);
+		release();
+	});
+
 	test("a page Astro cannot build, as it imports a module not found, is Astro's to report", async () => {
 		await write({
 			"src/pages/gone.astro": `---\nimport Gone from "./Nowhere.astro";\n---\n<Gone /><p id="x"></p><p id="x"></p>`,
