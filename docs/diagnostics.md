@@ -1,6 +1,6 @@
 # Diagnostics
 
-starbind reports a diagnostic where a template's types would not match what it renders, or where a template or a page renders the same id twice for certain. For the exact rules, see the [specification](specification.md#ids-rendered-twice).
+starbind reports a diagnostic where a template's types would not match what it renders, or where a template, on its own or with the components it renders, renders the same id twice for certain. For the exact rules, see the [specification](specification.md#ids-rendered-twice).
 
 Each diagnostic names its file and line:
 
@@ -29,12 +29,21 @@ What depends on run time is not checked:
 - elements that scripts or other components add;
 - elements the browser may drop or merge depending on where the component is placed (`<form>`, `<select>`, `<tr>`, `<body>`, …), unless the template itself opens the element that keeps them, such as a `<tr>` inside its own `<table>`.
 
+## In a component with those it renders
+
+A component is also checked with the components it renders, whether a page renders it or not, as [a page](#in-a-page) is. It fails when they render an id twice for certain, for example:
+
+- `<Label for="email" /><Input id="email" /><Input id="email" />`, where the input renders `<input id={Astro.props.id} />`;
+- `<Card /><Card />`, where the card renders `<h2 id="title" />`.
+
+What depends on the props and slots it is given (`{Astro.props.open && <Card />}`, a slot's fallback) or on the page's route is not known in it: the page that renders it is checked for that. What a component reports, no component or page that renders it reports again. Its types match what it renders, so its module loads.
+
 ## In a page
 
 Every page is checked with the components it renders, including pages that integrations add. In `astro dev`, pages are checked again as files change. A page fails when it renders an id twice for certain, for example:
 
 - `<Layout><h1 id="site-title" /></Layout>`, where the layout also renders `<h1 id="site-title" />`;
-- `<Card /><Card />`, where the card renders `<h2 id="title" />`;
+- `<Card /><Card />` in the page, where the card renders `<h2 id="title" />`;
 - `<Toast id={Ids.toast} />` beside `<p id="toast" />`;
 - `<Cond open />` beside `<dialog id="dlg" />`, where `Cond` renders `{Astro.props.open && <dialog id="dlg" />}`.
 

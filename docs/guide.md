@@ -31,7 +31,7 @@ An element is **nullable** (`T | null`) when it may be absent: inside `{a && …
 - a `<slot>`;
 - a component.
 
-Unknown HTML may leave a comment, a `<textarea>` or an `<svg>` open. So every element after it is nullable, and is typed in each namespace the browser may create it in (`HTMLButtonElement | SVGElement | MathMLElement`). The check of a page for [ids rendered twice](diagnostics.md#in-a-page) takes it to leave nothing open, and counts what follows.
+Unknown HTML may leave a comment, a `<textarea>` or an `<svg>` open. So every element after it is nullable, and is typed in each namespace the browser may create it in (`HTMLButtonElement | SVGElement | MathMLElement`). The check of a page, or of a component with those it renders, for [ids rendered twice](diagnostics.md#in-a-page) takes it to leave nothing open, and counts what follows.
 
 Put the elements your script needs before unknown HTML. In the [README's example](../README.md), `<output id="selected-count">` comes before the `<ul>` with the `.map`, so it stays required.
 
@@ -120,7 +120,7 @@ bind(root: ParentNode): Refs;
 
 ### A component used more than once
 
-A page that renders the same id twice for certain fails its [check](diagnostics.md#in-a-page), so a component placed more than once has to make its ids from its props. Its references are then [functions](#ids-set-at-run-time) of those props.
+A page or a component that renders the same id twice for certain, with the components it renders, fails its [check](diagnostics.md#in-a-component-with-those-it-renders), so a component placed more than once has to make its ids from its props. Its references are then [functions](#ids-set-at-run-time) of those props.
 
 starbind does not find the copies for you. The script runs once for all copies: it has to find each copy itself, read the value its ids are made from, and pass it to the function. The template can expose that value in an attribute, such as `data-id={id}`.
 

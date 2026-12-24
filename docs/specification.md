@@ -247,18 +247,25 @@ A `<slot>` renders for certain, each time:
 
 A `<slot>` whose name is not known renders unknown HTML. `Astro.slots.has(name)` is whether the tag passes that slot.
 
+#### Components checked as pages
+
+A template under `srcDir` that is no page and renders components is checked as a page is, whether a page renders it or not. Its props and slots, and the route, are not known in it: each `<slot>` of it renders unknown HTML, in which its fallback may render, and `Astro.slots.has(name)` is not known.
+
+- `<Label id="x" /><Input id="x" />`, where each renders an element with `id={Astro.props.id}`, and `{Astro.props.a ? <Card /> : <Card />}<Card />`, where the card renders `<h2 id="title" />`, are its diagnostics.
+- `{Astro.props.a ? <Card /> : <><Card /><Card /></>}` and `<Card /><slot><Card /></slot>` are not: the page that passes the props and slots is checked for them.
+
 #### What the page check reports
 
-When a template under `srcDir` renders one id twice in its own elements, rendered once, that is the template's own diagnostic, and the page check counts only the first of the two. What a template renders from its props or its slots, or as markup another passed it, is no template's own, and the page check checks it. A template outside `srcDir`, or in a `node_modules` in it (a page an integration adds, a package's component), has no check of its own: the page check checks the ids it renders twice (`<i id="x" /><b id="x" />` in a package's component the page renders).
+When a template under `srcDir` renders one id twice in its own elements, rendered once, that is the template's own diagnostic, and the page check counts only the first of the two. So it does with what a component [checked as a page](#components-checked-as-pages) renders twice with those it renders, and so does the check of each component that renders it. What a template renders from its props or its slots, or as markup another passed it, is no template's own, and the page check checks it. A template outside `srcDir`, or in a `node_modules` in it (a page an integration adds, a package's component), has no check of its own: the page check checks the ids it renders twice (`<i id="x" /><b id="x" />` in a package's component the page renders).
 
-Each is reported in the page's lines, for example:
+Each is reported in the lines of the page, or of the component, for example:
 
 - `<Layout><h1 id="site-title" /></Layout>`, where the layout renders `<h1 id="site-title" />`;
 - `<Card /><Card />`, where the card renders `<h2 id="title" />`;
 - `<Toast id={Ids.toast} />` beside `<p id="toast" />`;
 - `<Cond open />` beside `<dialog id="dlg" />`, where `Cond` renders `{Astro.props.open && <dialog id="dlg" />}`.
 
-`astro build`, `astro check` and `astro sync` fail with all of them, after those of the templates. `astro dev` logs them, and checks the pages again when a file or the routes change.
+`astro build`, `astro check` and `astro sync` fail with all of them, after those of the templates. `astro dev` logs them, and checks the components and pages again when a file or the routes change.
 
 ## Build-time constants
 

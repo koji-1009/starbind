@@ -1482,7 +1482,7 @@ const { LATER } = await import("./later.ts");
 					expect(await parsed).toEqual({
 						bindings: [],
 						diagnostics: [],
-						counted: [],
+						counted: new Map(),
 					});
 				} finally {
 					closing.resolve(null);
@@ -1519,7 +1519,7 @@ const R = Astro.extra;
 			])
 				expect(
 					await parse(`---\n${frontmatter}\n---\n<p id="ok"></p>`),
-				).toEqual({ bindings: [], diagnostics: [], counted: [] });
+				).toEqual({ bindings: [], diagnostics: [], counted: new Map() });
 		});
 
 		describe("imported from modules", () => {
@@ -1749,7 +1749,7 @@ export namespace Ids { export const again = card; }
 							`---\nimport { ${name} } from "${from}";\n---\n<p id="a"></p><p id={${name}}></p>`,
 							modules,
 						),
-					).toEqual({ bindings: [], diagnostics: [], counted: [] });
+					).toEqual({ bindings: [], diagnostics: [], counted: new Map() });
 			});
 
 			test("a module's default export may be a named class or function; a namespace imported twice is one object; an export of a name not declared is not known", async () => {
@@ -2590,7 +2590,7 @@ const words = "a b c".split(" "), full = Astro.props.on ? words.shift() : "", re
 			expect(await template(frontmatter)).toEqual({
 				bindings: [],
 				diagnostics: [],
-				counted: [],
+				counted: new Map(),
 			});
 		// Maybe: by a test not known, or with a value a `catch` may catch.
 		for (const frontmatter of [
@@ -2782,7 +2782,7 @@ const { items } = Astro.props;
 		expect(await parse(`<p></p>\n<div id="a">{`)).toEqual({
 			bindings: [],
 			diagnostics: [],
-			counted: [],
+			counted: new Map(),
 		});
 	});
 

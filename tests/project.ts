@@ -20,15 +20,18 @@ import {
 } from "astro";
 import * as vite from "vite";
 import {
-	type BindingDiagnostic,
+	type Combined,
+	type Counted,
+	combine,
 	type ParsedAstroBindings,
-	pageDiagnostics,
 	parseAstroBindings,
+	repeatedIds,
 } from "../src/parser.ts";
 import {
 	type Compiled,
 	compiledTemplates,
 	openTemplates,
+	type Rendered,
 	type Route,
 	templateEnvironment,
 } from "../src/render.ts";
@@ -54,6 +57,11 @@ export interface Project {
 	 * checked on its own, then the page rendered with the components it renders.
 	 */
 	page(files: Record<string, string>, route?: Route | null): Promise<string[]>;
+	/**
+	 * The diagnostics of ids rendered twice, `file:line: message`, as the integration finds them:
+	 * each component of `files` with the components it renders, then the page `page.astro`.
+	 */
+	repeated(files: Record<string, string>): Promise<string[]>;
 	/** A template's HTML, as Astro's container renders it in the server with `props`. */
 	html(source: string, props?: Record<string, unknown>): Promise<string>;
 	close(): Promise<void>;
@@ -233,7 +241,7 @@ export async function project(
 	): Promise<ParsedAstroBindings> => {
 		const rendered = await templates.render(file, false, null);
 		return rendered.html === null
-			? { bindings: [], diagnostics: [], counted: [] }
+			? { bindings: [], diagnostics: [], counted: new Map() }
 			: parseAstroBindings(rendered);
 	};
 	return {
@@ -248,27 +256,52 @@ export async function project(
 		page: async (files, route = null) => {
 			const folder = await write(files);
 			return withTemplates(async (templates) => {
-				const counted = new Map<string, Set<number>>();
+				const counted = new Map<string, Counted[]>();
 				for (const name of Object.keys(files).filter((f) =>
 					f.endsWith(".astro"),
 				)) {
 					const file = path.posix.join(folder, name);
-					counted.set(file, new Set((await own(templates, file)).counted));
+					counted.set(file, [(await own(templates, file)).counted]);
 				}
 				const rendered = await templates.render(
 					path.posix.join(folder, "page.astro"),
 					true,
 					route,
 				);
-				const diagnostics: BindingDiagnostic[] =
-					rendered.html === null
-						? []
-						: pageDiagnostics(
-								rendered,
-								(file, at) => counted.get(file)?.has(at) ?? false,
-								(file) => path.posix.relative(folder, file),
-							);
-				return diagnostics.map((d) => `${d.line}: ${d.message}`);
+				if (rendered.html === null) return [];
+				return repeatedIds(combine(rendered), "page", counted, (file) =>
+					path.posix.relative(folder, file),
+				).map((d) => `${d.line}: ${d.message}`);
+			});
+		},
+		repeated: async (files) => {
+			const folder = await write(files);
+			return withTemplates(async (templates) => {
+				const counted = new Map<string, Counted[]>();
+				const names = Object.keys(files).filter((f) => f.endsWith(".astro"));
+				for (const name of names) {
+					const file = path.posix.join(folder, name);
+					counted.set(file, [(await own(templates, file)).counted]);
+				}
+				const read: [string, "page" | "component", Combined][] = [];
+				for (const name of names) {
+					const file = path.posix.join(folder, name);
+					const where = name === "page.astro" ? "page" : "component";
+					const combined = combine(
+						(await templates.render(
+							file,
+							where === "page" ? true : where,
+							null,
+						)) as Rendered,
+					);
+					if (where === "component") counted.get(file)?.push(combined.counted);
+					read.push([name, where, combined]);
+				}
+				return read.flatMap(([name, where, combined]) =>
+					repeatedIds(combined, where, counted, (file) =>
+						path.posix.relative(folder, file),
+					).map((d) => `${name}:${d.line}: ${d.message}`),
+				);
 			});
 		},
 		html: async (source, props = {}) => {
