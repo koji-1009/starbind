@@ -522,7 +522,9 @@ export default function starbind(): AstroIntegration {
 					// What the last check found. It waits for none that goes on: that one runs the server's
 					// code and waits for Vite's plugins, and either may be what loads this module.
 					const result = checked.get(absFile);
-					if (dev) {
+					// The one that fails watches none: once fixed, nothing imports it, and Vite reloads the
+					// page for an edit to a file of such a module.
+					if (dev && !isDiagnostic) {
 						// An edit to the file, or to a module it reads, then reloads this module. It goes by a
 						// name of its own: by the file's, Vite takes it for one the browser has loaded, and of
 						// those Astro keeps what the server has made as a file is added or removed. The page

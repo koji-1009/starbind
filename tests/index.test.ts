@@ -2808,6 +2808,30 @@ export function bind(root) {
 			);
 		});
 
+		test("once a diagnostic is fixed, a script that accepts its updates is updated in place by an edit to a module it and its component read", async () => {
+			await write({
+				"src/ids.ts": `export const IDS = { a: "one" } as const;`,
+				"src/Uses.astro": `---\nimport { IDS } from "./ids";\n---\n<p id={IDS.a}></p>`,
+				"src/entry.ts": `import "starbind:Uses";\nimport "./ids";\nimport.meta.hot?.accept();`,
+			});
+			const { module, server } = await astroDev();
+			for (const id of ["/src/entry.ts", "/src/ids.ts", "starbind:Uses"])
+				await module(id);
+			// As the fix arrives, Vite may ask for it once more: it then fails no longer.
+			await module("starbind:Uses?diagnostic");
+			const sent = vi.spyOn(server.environments.client.hot, "send");
+			await write({
+				"src/ids.ts": `export const IDS = { a: "two" } as const;`,
+			});
+			await eventually(() => {
+				expect(sent).toHaveBeenCalled();
+			});
+			expect(sent).toHaveBeenCalledWith(
+				expect.objectContaining({ type: "update" }),
+			);
+			expect(sent).not.toHaveBeenCalledWith(FULL_RELOAD);
+		});
+
 		test("each diagnostic is logged once, until it changes", async () => {
 			await write({ "src/Broken.astro": BROKEN("x") });
 			const { errors } = await astroDev();
