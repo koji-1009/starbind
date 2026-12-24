@@ -1539,10 +1539,7 @@ export function bind(root) {
 			const { edit, server } = await astroDevOfFile("first", (word) => ({
 				vite: { define: { __WORD__: JSON.stringify(word) } },
 			}));
-			const { begun, release } = heldModule(
-				server,
-				"src/components/Card.astro",
-			);
+			const { begun, release } = heldModule(server, "src/Word.astro");
 			await write({
 				"src/Word.astro": `<p id={__WORD__}></p><b id="added"></b>`,
 			});
@@ -1778,9 +1775,15 @@ export function bind(root) {
 
 		test("the browser is answered between two templates of a check", async () => {
 			const names = Array.from({ length: 100 }, (_, i) => `src/T${i}.astro`);
-			await write(
-				Object.fromEntries(names.map((name) => [name, `<p id="x"></p>`])),
-			);
+			await write({
+				"src/ids.ts": `export const ID = "first";`,
+				...Object.fromEntries(
+					names.map((name) => [
+						name,
+						`---\nimport { ID } from "./ids";\n---\n<p id={ID}></p>`,
+					]),
+				),
+			});
 			const { request, server } = await astroDev();
 			const { ssr } = server.environments;
 			const original = ssr.fetchModule;
@@ -1799,10 +1802,10 @@ export function bind(root) {
 			});
 			await write({
 				"src/a.ts": "",
-				"src/components/Card.astro": CARD.replace('"title"', '"heading"'),
+				"src/ids.ts": `export const ID = "second";`,
 			});
 			await eventually(async () => {
-				expect(await types()).toContain('readonly "heading"');
+				expect(await types()).toContain('readonly "second"');
 			});
 			expect(checked).toHaveLength(names.length);
 			expect(await answered).toBeLessThan(names.length);
@@ -3000,6 +3003,151 @@ import Missing from "../components/ui/nested.ts"; import Tree from "../component
 		release();
 	});
 
+	/** The templates the checks ask the server for from now on, by name, each time. */
+	function asked(server: ViteDevServer) {
+		const { ssr } = server.environments;
+		const original = ssr.fetchModule;
+		const names: string[] = [];
+		vi.spyOn(ssr, "fetchModule").mockImplementation(function (
+			this: DevEnvironment,
+			...args
+		) {
+			if (args[0].endsWith(".astro")) names.push(path.basename(args[0]));
+			return original.apply(this, args);
+		});
+		return names;
+	}
+
+	test("in astro dev, an edit has checked again what reads the file: the component, and what imports it", async () => {
+		await write({
+			// The one of these tests needs an alias: Astro cannot build it here.
+			"src/pages/index.astro": "<p></p>",
+			"src/components/Other.astro": `<p id="other"></p>`,
+			"outside/Page.astro": `---\nimport Card from "../src/components/Card.astro";\n---\n<Card /><Card />`,
+			"outside/Apart.astro": `---\nimport Other from "../src/components/Other.astro";\n---\n<Other />`,
+		});
+		const { errors, server } = await astroDev({}, [
+			injected("/page", "./outside/Page.astro"),
+			injected("/apart", "./outside/Apart.astro"),
+		]);
+		errors.length = 0;
+		const names = asked(server);
+		await write({ "src/components/Card.astro": `<h2 id="edited"></h2>` });
+		await eventually(() => {
+			expect(errors).toEqual([
+				`outside/Page.astro:4: id "edited" renders twice on this page: <h2> at src/components/Card.astro:1 through <Card> on line 4, and <h2> at src/components/Card.astro:1 through <Card> on line 4.`,
+			]);
+		});
+		await checksEnded(server);
+		expect(new Set(names)).toEqual(new Set(["Card.astro", "Page.astro"]));
+		expect(await types()).toContain('readonly "other"');
+	});
+
+	describe("in astro dev, what Astro cannot build, as something it imports through another is broken, is checked again once the one between them drops it", () => {
+		const twice = (file: string) =>
+			`${file}:4: id "mended" renders twice on this page: <p> on line 4, and <b> on line 4.`;
+
+		test("a component, through a module", async () => {
+			await write({
+				"src/deep.ts": "export const ID = ;",
+				"src/mid.ts": `export { ID } from "./deep";`,
+				"src/Top.astro": `---\nimport { ID } from "./mid";\n---\n<p id={ID}></p>`,
+			});
+			await astroDev();
+			expect(await types()).not.toContain('readonly "mended"');
+			await write({ "src/mid.ts": `export const ID = "mended";` });
+			await eventually(async () => {
+				expect(await types()).toContain('readonly "mended"');
+			});
+		});
+
+		test("a component, through another", async () => {
+			const top = (id: string) =>
+				`---\nimport Mid from "./Mid.astro";\n---\n<p id="${id}"></p><Mid />`;
+			await write({
+				"src/Deep.astro": "---\nconst = ;\n---\n<i></i>",
+				"src/Mid.astro": `---\nimport Deep from "./Deep.astro";\n---\n<Deep />`,
+				"src/Top.astro": top("mended"),
+			});
+			await astroDev();
+			expect(await types()).not.toContain('readonly "mended"');
+			await write({ "src/Mid.astro": "<i></i>" });
+			await eventually(async () => {
+				expect(await types()).toContain('readonly "mended"');
+			});
+		});
+
+		test("a page", async () => {
+			await write({
+				"outside/deep.ts": "export const ID = ;",
+				"outside/mid.ts": `export { ID } from "./deep";`,
+				"outside/Page.astro": `---\nimport { ID } from "./mid";\n---\n<p id={ID}></p><b id="mended"></b>`,
+			});
+			const { errors } = await astroDev({}, [
+				injected("/page", "./outside/Page.astro"),
+			]);
+			errors.length = 0;
+			await write({ "outside/mid.ts": `export const ID = "mended";` });
+			await eventually(() => {
+				expect(errors).toEqual([twice("outside/Page.astro")]);
+			});
+		});
+	});
+
+	test("in astro dev, a component is checked again as a module changes that one it renders imports as it runs", async () => {
+		await write({
+			"src/ids.ts": `export const ID = "first";`,
+			"src/Outer.astro": `---\nimport Inner from "./Inner.astro";\n---\n<Inner /><b id="second"></b>`,
+			"src/Inner.astro": `---\nconst { ID } = await import("./ids");\n---\n<p id={ID}></p>`,
+		});
+		const { errors, server } = await astroDev();
+		// Checked alone: what it renders has not run before.
+		await write({
+			"src/Outer.astro": `---\nimport Inner from "./Inner.astro";\n---\n<Inner /><i id="second"></i>`,
+		});
+		await eventually(async () => {
+			expect(await types()).toContain('"i": infer');
+		});
+		await checksEnded(server);
+		errors.length = 0;
+		await write({ "src/ids.ts": `export const ID = "second";` });
+		await eventually(() => {
+			expect(errors).toEqual([
+				`src/Outer.astro:4: id "second" renders twice in this component: <p> at src/Inner.astro:4 through <Inner> on line 4, and <i> on line 4.`,
+			]);
+		});
+	});
+
+	test("in astro dev, an edit made as the pages are checked is checked before the pages left", async () => {
+		const page = `---\nimport Card from "../src/components/Card.astro";\n---\n<Card />`;
+		await write({
+			"src/pages/index.astro": "<p></p>",
+			"outside/A.astro": page,
+			"outside/B.astro": page,
+		});
+		const { server } = await astroDev({}, [
+			injected("/a", "./outside/A.astro"),
+			injected("/b", "./outside/B.astro"),
+		]);
+		const { begun, release } = heldModule(server, "outside/A.astro");
+		await write({ "src/components/Card.astro": `<h2 id="first"></h2>` });
+		await begun();
+		await write({ "src/components/Card.astro": `<h2 id="second"></h2>` });
+		await settled();
+		const names = asked(server);
+		release();
+		await eventually(() => {
+			expect(names).toContain("B.astro");
+		});
+		await checksEnded(server);
+		// The check of the first edit, which had come to A, has left B.
+		expect(names.filter((name) => name !== "Card.astro")).toEqual([
+			"A.astro",
+			"B.astro",
+		]);
+		expect(await types()).toContain('readonly "second"');
+	});
+
 	test("a page Astro cannot build, as it imports a module not found, is Astro's to report", async () => {
 		await write({
 			"src/pages/gone.astro": `---\nimport Gone from "./Nowhere.astro";\n---\n<Gone /><p id="x"></p><p id="x"></p>`,
@@ -3106,16 +3254,19 @@ import Missing from "../components/ui/nested.ts"; import Tree from "../component
 
 		test("is left to the next check where it is saved broken in astro dev, once it has rendered on its own", async () => {
 			const form = FILES["src/components/Form.astro"];
-			await write({ ...FILES, "src/components/Late.astro": "<p></p>" });
+			await write({
+				...FILES,
+				"src/components/Late.astro": `---\nimport Field from "./Field.astro";\n---\n<Field />`,
+			});
 			const { errors, server } = await astroDev();
 			errors.length = 0;
 			const { begun, release } = heldModule(
 				server,
 				"src/components/Late.astro",
 			);
+			// Both read it: the check has rendered the form as it comes to the other.
 			await write({
-				"src/components/Form.astro": `${form}<p></p>`,
-				"src/components/Late.astro": "<b></b>",
+				"src/components/Field.astro": `<input id="field" name="field" />`,
 			});
 			await begun();
 			await write({

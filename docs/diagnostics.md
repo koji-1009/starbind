@@ -40,7 +40,7 @@ What depends on the props and slots it is given (`{Astro.props.open && <Card />}
 
 ## In a page
 
-Every page is checked with the components it renders, including pages that integrations add. In `astro dev`, pages are checked again as files change. A page fails when it renders an id twice for certain, for example:
+Every page is checked with the components it renders, including pages that integrations add. In `astro dev`, a page is checked again as a file it reads changes. A page fails when it renders an id twice for certain, for example:
 
 - `<Layout><h1 id="site-title" /></Layout>`, where the layout also renders `<h1 id="site-title" />`;
 - `<Card /><Card />` in the page, where the card renders `<h2 id="title" />`;

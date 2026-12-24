@@ -1371,8 +1371,6 @@ interface Templates {
 		page: Context["page"],
 		route: Route | null,
 	): Promise<Rendered | Reported>;
-	/** The files of the templates' modules run, as Vite names them. */
-	files(): string[];
 	close(): Promise<void>;
 }
 
@@ -1633,7 +1631,6 @@ export async function openTemplates(
 			const { nests } = renderer;
 			return { html, nests, renderer, module, files: filesOf(module.id) };
 		},
-		files: () => [...modules.values()].map((m) => m.file),
 		close: () => {
 			process.off("beforeExit", waits.onExit);
 			return runner.close();
