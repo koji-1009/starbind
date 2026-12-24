@@ -188,6 +188,56 @@ const POST = { slug: "slug" };
 		]);
 	});
 
+	test("what a pattern iterates, copies or awaits that is not known leaves the names after it known", async () => {
+		for (const [pattern, taken] of [
+			["list: [first]", "first"],
+			["list: [, ...others]", "others[0]"],
+			["list: { ...others }", "others.id"],
+			["list: { first, ...others }", "others.id"],
+			[`posts = await getCollection("blog")`, "posts"],
+			[`posts = (await getCollection("blog")).length`, "posts"],
+		])
+			expect(
+				await check({
+					"C.astro": `---
+const { ${pattern}, id, ...rest } = Astro.props;
+---
+<p id={id}></p><p id={rest.kind}></p><i id={${taken}}></i>`,
+					"page.astro": `---
+import C from "./C.astro";
+---
+<C id="id" kind="kind" list={Astro.props.list} />
+<b id="id"></b><b id="kind"></b><b id="undefined"></b>`,
+				}),
+				pattern,
+			).toEqual([
+				twice("id", "p", "C.astro:4", "C", 4),
+				twice("kind", "p", "C.astro:4", "C", 4),
+			]);
+		// An object that may change is known only as an object.
+		for (const pattern of [
+			"range: [from, to]",
+			"range: [from, ...to]",
+			"image: { src, ...to }",
+		])
+			expect(
+				await check({
+					"C.astro": `---
+const { ${pattern}, id = "id" } = Astro.props;
+---
+<p id={id}></p><i id={to}></i>`,
+					"page.astro": `---
+import C from "./C.astro";
+const RANGE = ["from", "to"];
+const IMAGE = { src: "src", alt: "alt" };
+---
+<C range={RANGE} image={IMAGE} />
+<b id="id"></b><b id="to"></b>`,
+				}),
+				pattern,
+			).toEqual([twice("id", "p", "C.astro:4", "C", 6)]);
+	});
+
 	test("a prop not known that the component's pattern takes is not in the rest, which is known; one in the rest leaves it not known", async () => {
 		expect(
 			await check({
