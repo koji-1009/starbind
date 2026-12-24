@@ -115,6 +115,14 @@ const BREAKOUT_TAGS = new Set(
 );
 const FONT_BREAKOUT_ATTRS = ["color", "face", "size"];
 
+/** The open elements once a tag has closed the SVG and MathML ones up to one whose content is HTML. */
+function leave(open: OpenElements): OpenElements {
+	const kept = open.findLastIndex(
+		(e) => e.ns === "html" || e.takes === "html" || e.takes === "text",
+	);
+	return open.slice(0, kept + 1);
+}
+
 /** HTML elements the parser closes as it makes them. */
 const VOID_ELEMENTS = new Set(
 	"area base basefont bgsound br col embed frame hr img input keygen link meta param source track wbr".split(
@@ -205,11 +213,7 @@ export function start(
 				droppable: false,
 			};
 		}
-		// An HTML tag closes SVG and MathML elements up to one whose content is HTML.
-		const kept = open.findLastIndex(
-			(e) => e.ns === "html" || e.takes === "html" || e.takes === "text",
-		);
-		rest = open.slice(0, kept + 1);
+		rest = leave(open);
 	}
 	const ns: Namespace =
 		tag === "svg" ? "svg" : tag === "math" ? "mathml" : "html";
@@ -225,10 +229,12 @@ export function start(
 
 /**
  * The open elements after an end tag, `tag` in lower case. Among SVG and MathML elements it
- * closes the nearest of that name; in HTML, the nearest HTML element of that name, as in
- * markup whose end tags match its start tags, but none around the `<template>` it is in.
+ * closes the nearest of that name, and `</p>` closes them as an HTML start tag does; in HTML,
+ * the nearest HTML element of that name, as in markup whose end tags match its start tags, but
+ * none around the `<template>` it is in.
  */
-export function end(open: OpenElements, tag: string): OpenElements {
+export function end(before: OpenElements, tag: string): OpenElements {
+	const open = tag === "p" ? leave(before) : before;
 	for (let i = open.length - 1; i >= 0; i--) {
 		const element = open[i] as OpenElement;
 		if (element.ns === "html") break;
