@@ -179,7 +179,7 @@ Not diagnostics, since whether the id renders twice is decided at run time or by
 
 A page (the `.astro` template of a page route Astro resolves, in `src/pages` or added by an integration) is checked with the components it renders, each in its frame: the props and slots the tag that renders it passes, which are build-time constants there ([Build-time constants](#build-time-constants)). A page itself is passed props not known, and no slot. What renders for certain is as above, each value and test evaluated in the frame it is written in, with the rules below.
 
-[Unknown HTML](#unknown-html) is taken to leave nothing open here, so what follows it renders for certain as if it were not there: `{content}<p id="x" /><b id="x" />` is a diagnostic of the page. If that HTML does leave a comment or an element open (`<List items={[<Fragment set:html="<!--" />]} />`, where `List` renders `items.map(…)`), what the browser then drops is counted all the same. After markup [left unfinished](#markup-left-unfinished), which unknown HTML may finish, nothing renders for certain.
+[Unknown HTML](#unknown-html) is taken to leave nothing open here, so what follows it renders for certain as if it were not there: `{content}<p id="x" /><b id="x" />` is a diagnostic of the page. If that HTML does leave a comment or an element open (`<List items={[<Fragment set:html="<!--" />]} />`, where `List` renders `items.map(…)`), what the browser then drops is counted all the same. After a comment, a tag or an end tag [left unfinished](#markup-left-unfinished), which unknown HTML may finish, nothing renders for certain.
 
 #### Components
 
