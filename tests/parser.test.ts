@@ -235,6 +235,18 @@ const PREFIX = "row";
 			]);
 		});
 
+		test("an id a spread gives is its value, with the characters Astro escapes; a spread of nothing gives none", async () => {
+			const parsed = await parse(
+				`<p {...{ id: "a&b" }}></p><p {...{ ID: 'c"d' }}></p><p {...undefined} id="kept"></p>`,
+			);
+			expect(parsed.diagnostics).toEqual([]);
+			expect(ids(parsed)).toEqual([
+				["aB", "a&b"],
+				["cD", 'c"d'],
+				["kept", "kept"],
+			]);
+		});
+
 		test("an element in what a `{…}` is known to give is required", async () => {
 			const parsed = await parse(
 				`{[<p id="a"></p>, <b id="b"></b>]}{({ nav: <nav id="nav"></nav> }).nav}`,
