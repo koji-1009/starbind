@@ -3047,6 +3047,49 @@ const SHOW = false;
 			]);
 		});
 
+		test("much data may be passed beside markup under conditions", async () => {
+			const countries = Array.from({ length: 250 }, (_, i) => ({
+				code: `c${i}`,
+				name: `Country ${i}`,
+				dial: `+${i}`,
+				currency: `C${i}`,
+			}));
+			const ids = Array.from({ length: 8 }, (_, i) => `p${i}`);
+			const parsed = await parse(
+				`---
+import Form from "./Form.astro";
+import { COUNTRIES } from "./countries";
+const { a } = Astro.props;
+---
+<Form countries={COUNTRIES} ${ids.map((id) => `${id}={a.${id} && <p id="${id}" />}`).join(" ")} />`,
+				{
+					"Form.astro": "<slot />",
+					"countries.ts": `export const COUNTRIES = ${JSON.stringify(countries)} as const;`,
+				},
+			);
+			expect(parsed.bindings.map((b) => b.propName).sort()).toEqual(ids);
+		});
+
+		test("data in a component's props may refer to itself", async () => {
+			const parsed = await parse(
+				`---
+import { menu } from "menu";
+import Tabs from "./Tabs.astro";
+---
+<Tabs items={[menu, <p id="panel" />]} />`,
+				{
+					"Tabs.astro": "<slot />",
+					"node_modules/menu/package.json": `{ "name": "menu", "type": "module", "exports": "./index.js" }`,
+					"node_modules/menu/index.js": `export const menu = { children: [] };
+for (const label of ["a", "b", "c"]) menu.children.push({ label, parent: menu });
+Object.freeze(menu);`,
+				},
+			);
+			expect(parsed.bindings.map((b) => [b.propName, b.isNullable])).toEqual([
+				["panel", true],
+			]);
+		});
+
 		test("markup in a component's props is nullable: the component renders it where and if it chooses", async () => {
 			const parsed = await parse(`<div>
 	<Layout sidebar={<nav id="side-nav"><a id="home" /></nav>} footer={a ? <p id="foot" /> : null} {...{ extra: <i id="spread" /> }} />
