@@ -33,6 +33,7 @@ import {
 	patternNames,
 	Realm,
 	runnerImport,
+	SOME_TEXT,
 	strip,
 	tracked,
 	UNKNOWN_HANDLER,
@@ -143,6 +144,8 @@ interface Frame {
 	assignment: Map<number, boolean>;
 	used: Set<number>;
 	fork: number | undefined;
+	/** Whether text not known is in what it gives. */
+	text: boolean;
 }
 
 /**
@@ -171,6 +174,9 @@ const PRIMITIVE = new Set([
 	"UnaryExpression",
 	"UpdateExpression",
 ]);
+/** What may give one of those, a call of `String`, or the name of a `const` bound to either. */
+const MAY_BE_TEXT =
+	/^(Binary|Call|Conditional|Logical|Unary|Update)Expression$|^(Identifier|TemplateLiteral)$/;
 
 type Call = (...args: never[]) => unknown;
 
@@ -248,75 +254,6 @@ function namesDeclaredBy(fn: Node): string[] {
 	visit(fn.body);
 	return names;
 }
-
-/** What a name is declared as: the code it is a name in, and what a `const` binds it to. */
-interface Declaration {
-	scope: Node;
-	init: Node | null;
-}
-
-/** What a `var` in it is a name in. */
-const VAR_SCOPES = new Set([...FUNCTIONS, "StaticBlock"]);
-/** What any other declaration in it is a name in. */
-const BLOCKS = new Set([
-	...VAR_SCOPES,
-	"BlockStatement",
-	"ForStatement",
-	"ForInStatement",
-	"ForOfStatement",
-	"SwitchStatement",
-]);
-
-/** The declarations of a module, by name, wherever they are in it. */
-function declarationsIn(program: Node): Map<string, Declaration[]> {
-	const found = new Map<string, Declaration[]>();
-	const declare = (id: unknown, scope: Node, init: Node | null = null) => {
-		for (const name of patternNames(id as Node | null))
-			found.set(name, [...(found.get(name) ?? []), { scope, init }]);
-	};
-	const visit = (node: unknown, block: Node, fn: Node): void => {
-		if (Array.isArray(node)) for (const item of node) visit(item, block, fn);
-		if (!isNode(node)) return;
-		// An expression's name is declared inside it.
-		if (/^(Function|Class)Declaration$/.test(node.type))
-			declare(node.id, block);
-		else if (/^(Function|Class)Expression$/.test(node.type))
-			declare(node.id, node);
-		if (FUNCTIONS.has(node.type))
-			for (const param of node.params as Node[]) declare(param, node);
-		if (node.type === "CatchClause") declare(node.param, node);
-		if (node.type === "VariableDeclaration")
-			for (const d of node.declarations as Node[]) {
-				const isBound =
-					node.kind === "const" && (d.id as Node).type === "Identifier";
-				declare(
-					d.id,
-					node.kind === "var" ? fn : block,
-					isBound ? (d.init as Node | null) : null,
-				);
-			}
-		const inBlock = BLOCKS.has(node.type) ? node : block;
-		const inFn = VAR_SCOPES.has(node.type) ? node : fn;
-		for (const value of Object.values(node)) visit(value, inBlock, inFn);
-	};
-	visit(program, program, program);
-	return found;
-}
-
-/**
- * What has its value only where it is written: what the function around it is called with, waits
- * for or yields, a class's private names; and a function, which is marked there as the source's.
- */
-const IN_PLACE = new Set([
-	...FUNCTIONS,
-	"AwaitExpression",
-	"ClassExpression",
-	"MetaProperty",
-	"PrivateIdentifier",
-	"Super",
-	"ThisExpression",
-	"YieldExpression",
-]);
 
 /** The nodes of a tree, by type, in the order they start. */
 const nodesByType = new WeakMap<Node, Map<string, Node[]>>();
@@ -558,11 +495,11 @@ export class Renderer {
 	}
 
 	/**
-	 * The values each way the tests not known of a hole may go gives, or null where not known;
-	 * and those tests, by where they end.
+	 * The values each way the tests not known of a hole may go gives, or null where not known, with
+	 * whether text not known is in them; and those tests, by where they end.
 	 */
 	#worlds(k: number, fn: () => unknown) {
-		const worlds: ({ value: unknown } | null)[] = [];
+		const worlds: ({ value: unknown; text: boolean } | null)[] = [];
 		const forked: number[] = [];
 		const visit = (assignment: Map<number, boolean>) => {
 			const frame: Frame = {
@@ -570,10 +507,11 @@ export class Renderer {
 				assignment,
 				used: new Set(),
 				fork: undefined,
+				text: false,
 			};
 			this.#frames.push(frame);
 			const outcome = attempt(
-				() => ({ value: fn() }),
+				() => ({ value: fn(), text: frame.text }),
 				() => null,
 			);
 			this.#frames.pop();
@@ -623,17 +561,6 @@ export class Renderer {
 		return mark("m") + parts.map((p) => p ?? "").join("") + mark("M");
 	}
 
-	/** Whether a value not known is text: what `values` gives, those it may be, are primitives. */
-	#isText(values: (() => unknown[]) | null) {
-		return (
-			values !== null &&
-			attempt(
-				() => values().every((value) => Object(value) !== value),
-				() => false,
-			)
-		);
-	}
-
 	readonly #helpers = {
 		hole: (k: number, fn: (() => unknown) | null, scope: object) => {
 			const hole = this.holes[k] as Hole;
@@ -666,8 +593,8 @@ export class Renderer {
 				return this.#html(mark("h", k) + before + body + mark("H"));
 			})();
 		},
-		/** `values`: for a value `||` and `??` may render, as `text` is passed them. */
-		test: (t: number, values: (() => unknown[]) | null, fn: () => unknown) => {
+		/** `isText`: for a value `||` and `??` may render, as `text` is passed it. */
+		test: (t: number, isText: (() => boolean) | null, fn: () => unknown) => {
 			const frame = this.#frames.at(-1) as Frame;
 			return attempt(fn, () => {
 				if (frame.used.has(t) || frame.fork !== undefined) unknown();
@@ -678,11 +605,26 @@ export class Renderer {
 				}
 				frame.used.add(t);
 				if (!forced) return null;
-				return this.#isText(values) ? TEXT : opaque({});
+				return isText?.() ? TEXT : opaque({});
 			});
 		},
-		text: (values: () => unknown[], fn: () => unknown) =>
-			attempt(fn, () => (this.#isText(values) ? TEXT : unknown())),
+		/** `isText`: whether the value, where it is not known, is a primitive. */
+		text: (isText: () => boolean, fn: () => unknown) =>
+			attempt(fn, () => {
+				if (!isText()) unknown();
+				(this.#frames.at(-1) as Frame).text = true;
+				return TEXT;
+			}),
+		isText: (read: () => unknown) => this.realm.isText(read),
+		/** What a `const` is bound to: its value, or a primitive not known, if each it may have is one. */
+		value: (k: number, fn: () => unknown) => {
+			const { worlds } = this.#worlds(k, fn);
+			const [only] = worlds;
+			if (worlds.length === 1 && only && !only.text) return only.value;
+			return worlds.every((w) => w && Object(w.value) !== w.value)
+				? SOME_TEXT
+				: unknown();
+		},
 		attr: (k: number, fn: () => unknown) =>
 			attempt(fn, () => this.#html(mark("u", k))),
 		/** The `id` attribute Astro renders for a value: its text in the table, marked. */
@@ -1086,77 +1028,25 @@ export class Renderer {
 			if (id) pieces(value, id);
 			if (isPlain) given.add(value);
 		};
-		const declarations = declarationsIn(module.program);
-		/** What a name is declared as for the code at a node: the innermost around it. */
-		const declarationOf = (name: string, { start, end }: Node) =>
-			(declarations.get(name) ?? [])
-				.filter(({ scope }) => scope.start <= start && end <= scope.end)
-				.sort((a, b) => b.scope.start - a.scope.start)[0];
-		/** Whether a node's value can only be a primitive. */
-		const isPrimitive = (node: Node) =>
-			PRIMITIVE.has(node.type) ||
-			(node.type === "Literal" && !("regex" in node)) ||
-			(node.type === "CallExpression" &&
-				(node.callee as Node).name === "String" &&
-				declarationOf("String", node) === undefined);
-		/** Whether code gives where `at` is what it gives where it is written. */
-		const isSameAt = (code: unknown, at: Node): boolean => {
-			if (Array.isArray(code)) return code.every((c) => isSameAt(c, at));
-			if (!isNode(code)) return true;
-			if (IN_PLACE.has(code.type) || run.includes(code)) return false;
-			if (code.type === "Identifier") {
-				const name = code.name as string;
-				return (
-					name !== "arguments" &&
-					declarationOf(name, code) === declarationOf(name, at)
-				);
-			}
-			if (code.type === "MemberExpression" && !code.computed)
-				return (
-					isSameAt(code.object, at) &&
-					(code.property as Node).type === "Identifier"
-				);
-			return Object.values(code).every((value) => isSameAt(value, at));
-		};
-		/**
-		 * The code of the values an expression may give, but those that can only be primitives. A
-		 * `const` declared before it gives what it is bound to.
-		 */
-		const undecided = (value: Node): Node[] => {
-			const node = strip(value) as Node;
-			if (isPrimitive(node)) return [];
-			if (node.type === "SequenceExpression")
-				return undecided((node.expressions as Node[]).at(-1) as Node);
-			if (node.type === "ConditionalExpression")
-				return [node.consequent, node.alternate].flatMap((n) =>
-					undecided(n as Node),
-				);
-			// What `&&` gives of its left side is falsy: a primitive.
-			if (node.type === "LogicalExpression")
-				return [
-					...(node.operator === "&&" ? [] : undecided(node.left as Node)),
-					...undecided(node.right as Node),
-				];
-			if (node.type === "Identifier") {
-				const init = declarationOf(node.name as string, node)?.init;
-				if (init && init.end <= node.start) {
-					const values = undecided(init);
-					if (values.every((v) => isSameAt(v, node))) return values;
-				}
-			}
-			return [node];
-		};
-		/**
-		 * The function that gives the values on which it depends whether what a `{…}` writes is text:
-		 * of a name, those it may have; none for what can only be a primitive. `null` for any other.
-		 */
+		const newHole = (at: number, attribute: string | null, expression?: Node) =>
+			this.holes.push({
+				module,
+				at,
+				nested: [],
+				tests: new Map(),
+				names: new Set(),
+				attribute,
+				expression: expression ?? null,
+			}) - 1;
+		/** The function that tells whether what a `{…}` writes is text; `null` where it may not be. */
 		const textIf = (value: Node): string => {
 			const node = strip(value) as Node;
-			if (node.type !== "Identifier" && !isPrimitive(node)) return "null";
-			const values = undecided(node);
-			return values.includes(node)
-				? "null"
-				: `()=>[${values.map((v) => edits.code.slice(v.start, v.end)).join()}]`;
+			if (PRIMITIVE.has(node.type)) return "()=>true";
+			if (node.type === "Identifier") return `()=>$sb.isText(()=>${node.name})`;
+			return (node.callee as Node | undefined)?.name === "String" &&
+				node.type === "CallExpression"
+				? "()=>String===$sb.String"
+				: "null";
 		};
 
 		/**
@@ -1199,12 +1089,17 @@ export class Renderer {
 				return;
 			}
 			if (!isNode(node)) return;
+			if (
+				constants.has(inHole) &&
+				!/^(Conditional|Logical|Parenthesized)Expression$/.test(node.type)
+			)
+				inHole = null;
 			if (reads === "html" && node.type !== "ParenthesizedExpression") {
 				const text = textIf(node);
 				if (text !== "null")
 					edits.wrap(node.start, node.end, `$sb.text(${text},()=>(`, "))");
 				// Astro renders the text of a primitive, not markup in what makes it.
-				if (isPrimitive(node))
+				if (PRIMITIVE.has(node.type))
 					return visit(Object.values(node), null, shadowed);
 			}
 			// Astro renders each item of an array.
@@ -1272,7 +1167,8 @@ export class Renderer {
 						body.end,
 						`{return $sb.body(${k},${params.join()})}`,
 					);
-					return visit(body.body, null, []);
+					visitStatements(statements);
+					return;
 				}
 			}
 			if (node.type === "ParenthesizedExpression")
@@ -1311,7 +1207,8 @@ export class Renderer {
 				return;
 			}
 			const names = [...shadowed];
-			if (VAR_SCOPES.has(node.type)) names.push(...namesDeclaredBy(node));
+			if (FUNCTIONS.has(node.type) || node.type === "StaticBlock")
+				names.push(...namesDeclaredBy(node));
 			// A class expression's name is declared inside it.
 			if (node.type === "ClassExpression" && node.id)
 				names.push((node.id as Node).name as string);
@@ -1325,19 +1222,37 @@ export class Renderer {
 				visit(value, inHole, key === "key" ? shadowed : names, inner);
 		};
 
+		/** The holes of the values of `const`s, forked on the tests that choose the value alone. */
+		const constants = new Set<Hole | null>();
+		/** Statements the realm runs, which binds their names: a `{…}` may write that of a `const`. */
+		const visitStatements = (statements: Node[]) => {
+			for (const statement of statements)
+				for (const d of statement.type === "VariableDeclaration" &&
+				statement.kind === "const"
+					? (statement.declarations as Node[])
+					: [statement]) {
+					const value = d.init as Node;
+					if (
+						(d.id as Node | null | undefined)?.type !== "Identifier" ||
+						!MAY_BE_TEXT.test(strip(value)?.type ?? "") ||
+						writesMarkup(value) ||
+						awaits(value)
+					) {
+						visit(d, null, []);
+						continue;
+					}
+					const k = newHole(value.start, null);
+					edits.wrap(value.start, value.end, `$sb.value(${k},()=>(`, "))");
+					constants.add(this.holes[k] as Hole);
+					visit(value, this.holes[k] as Hole, [], "html");
+				}
+		};
+
 		const visitHole = (e: Node, shadowed: string[]) => {
 			const name = runtimeName((e as { callee?: unknown }).callee);
 			const [value, attribute] = (e.arguments ?? []) as Node[];
-			const hole = (attributeName: string | null, expression?: Node | null) =>
-				this.holes.push({
-					module,
-					at: twin(e).start,
-					nested: [],
-					tests: new Map(),
-					names: new Set(),
-					attribute: attributeName,
-					expression: expression ?? null,
-				}) - 1;
+			const hole = (attributeName: string | null, expression?: Node) =>
+				newHole(twin(e).start, attributeName, expression);
 			const named =
 				name === "addAttribute" && typeof attribute?.value === "string"
 					? attribute.value
@@ -1390,7 +1305,7 @@ export class Renderer {
 			)
 				known(key as Node, "slot");
 		}
-		visit(module.program.body, null, []);
+		visitStatements(module.program.body as Node[]);
 	}
 }
 
