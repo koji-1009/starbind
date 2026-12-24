@@ -217,6 +217,35 @@ const PREFIX = "row";
 			expect(parsed.diagnostics).toEqual([]);
 		});
 
+		test("an empty id without a value or from an expression is not bound; one written is a diagnostic", async () => {
+			const parsed = await parse(`<p id></p><p id={""}></p><p id=""></p>`);
+			expect(parsed.bindings).toEqual([]);
+			expect(parsed.diagnostics.map((d) => d.message)).toEqual([
+				'`id=""` on <p> has no letter or digit to name it by.',
+			]);
+		});
+
+		test("a spread whose properties are known gives them as if written, before the `id` after it", async () => {
+			const parsed = await parse(
+				`<p {...{ title: "t" }} id="kept"></p><p {...{ id: "first" }} id="second"></p>`,
+			);
+			expect(parsed.bindings.map((b) => [idOf(b), b.isNullable])).toEqual([
+				["kept", false],
+				["first", false],
+			]);
+		});
+
+		test("an element in what a `{…}` is known to give is required", async () => {
+			const parsed = await parse(
+				`{[<p id="a"></p>, <b id="b"></b>]}{({ nav: <nav id="nav"></nav> }).nav}`,
+			);
+			expect(parsed.bindings.map((b) => [idOf(b), b.isNullable])).toEqual([
+				["a", false],
+				["b", false],
+				["nav", false],
+			]);
+		});
+
 		test("any other constant renders as its text, as Astro renders it: booleans, regular expressions, bigints, objects", async () => {
 			const parsed = await parse(`---
 const IDS = { a: "a" } as const;
