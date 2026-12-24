@@ -9,7 +9,7 @@ import {
 	toCamelCaseIdentifier,
 } from "../src/dom-types.ts";
 import type { ElementBinding, ParsedAstroBindings } from "../src/parser.ts";
-import { type Project, project, unhandled } from "./project.ts";
+import { ending, type Project, project, unhandled } from "./project.ts";
 
 /** The version of Astro the tests run, which `Astro.generator` names. */
 const ASTRO_VERSION: string = JSON.parse(
@@ -1303,6 +1303,139 @@ export const promise = (async () => "a")();`,
 			}
 		});
 
+		describe("a promise that nothing settles, where the process would end", {
+			timeout: 60_000,
+		}, () => {
+			/** What `parse` finds, each id as text, with `?` after a text whose element may not render. */
+			const found = async (source: string, files?: Record<string, string>) =>
+				(await ending(() => parse(source, files))).bindings.map(
+					(b) => idOf(b) + (b.isNullable && b.params.length === 0 ? "?" : ""),
+				);
+			/** A promise the code settles by its `resolve`, in any module that imports it. */
+			const GATE = {
+				"gate.ts": `export const gate = Object.freeze(Promise.withResolvers<string>());`,
+			};
+
+			test("is not known, wherever the template waits for it: what is beside it is", async () => {
+				const listeners = process.listenerCount("beforeExit");
+				expect(
+					await found(
+						`---
+import C from "./C.astro";
+import { M, N } from "./module.ts";
+import { P } from "./package.ts";
+const A = await Promise.race([]);
+const B = "b";
+---
+<p id={A}></p><p id={B}></p><p id={M}></p><p id={N}></p><p id={P}></p>
+<C p={Promise.race([])}><i id="slotted">{Promise.race([])}</i></C>
+<p id="html" set:html={Promise.race([])}></p>
+{Promise.race([])}{import("./module.ts")}
+<p id="last"></p>`,
+						{
+							"C.astro": "<b></b>",
+							"module.ts": `export const M = await Promise.race([]);\nexport const N = "n";`,
+							"package.ts": `const all = await import("data:text/javascript,await new Promise(() => {})");\nexport const P = "p";`,
+						},
+					),
+				).toEqual(["{A}", "b", "{M}", "n", "p", "slotted?", "html?", "last?"]);
+				expect(process.listenerCount("beforeExit")).toBe(listeners);
+			});
+
+			test("in a module is given up before what imports the module, and in the last of several by their ids, whichever began to load first", async () => {
+				for (const names of ["waits, settles", "settles, waits"])
+					expect(
+						await found(
+							`---
+const [${names}] = await Promise.all([${names.replace(/\w+/g, (n) => `import("./${n}.ts")`)}]);
+const { V } = await import("./waits.ts");
+---
+<p id={V}></p>`,
+							{
+								...GATE,
+								"waits.ts": `import { gate } from "./gate.ts";\nexport const V = await gate.promise;`,
+								"settles.ts": `import { gate } from "./gate.ts";\nimport { K } from "./z.ts";\ngate.resolve(K);`,
+								"z.ts": `const never = await Promise.race([]);\nexport const K = "k";`,
+							},
+						),
+					).toEqual(["k"]);
+			});
+
+			test("may be an export named `then`, for which Vite waits: the component is bound, and what imports a module with one does not know it", async () => {
+				const then = "export const then = Object.freeze(Object.bind(null));";
+				expect(
+					await found(
+						`---
+import { K, V } from "./imports.ts";
+${then}
+---
+<p id={K}></p><p id={V}></p>`,
+						{
+							"imports.ts": `import { T } from "./then.ts";\nexport const V = T;\nexport const K = "k";`,
+							"then.ts": `${then}\nexport const T = "t";`,
+						},
+					),
+				).toEqual(["k", "{V}"]);
+			});
+
+			test("may be settled by the code after it: what waited for it changes nothing that is known, and rejects nothing", async () => {
+				const statements = [
+					`IDS.a = await gate.promise;`,
+					`{ const ids = IDS; try { await gate.promise; } catch { ids.a = "changed"; } }`,
+					`{ const ids = IDS; for await (const id of [gate.promise]) ids.a = id; }`,
+					`await gate.promise.then(Array.prototype.map.bind(["no"], Promise.reject, Promise));`,
+				];
+				for (const statement of statements) {
+					const rejected = await unhandled(async () => {
+						expect(
+							await found(
+								`---
+import { gate } from "./gate.ts";
+import { IDS } from "./ids.ts";
+${statement}
+gate.resolve("changed");
+const { LATER } = await import("./later.ts");
+---
+<p id={IDS.a}></p><p id={LATER}></p>`,
+								{
+									...GATE,
+									"ids.ts": `export enum IDS { a = "a" }`,
+									"later.ts": `export const LATER = "later";`,
+								},
+							),
+						).toEqual(["a", "later"]);
+					});
+					expect(rejected).toEqual([]);
+				}
+			});
+
+			test("may be a Vite plugin's, which does not end the transform of a component: it is Astro's to wait for", async () => {
+				// The server waits for it as it closes.
+				const closing = Promise.withResolvers<null>();
+				const stuck = await project({
+					vite: {
+						plugins: [
+							{
+								name: "stuck",
+								transform: (_, id) =>
+									id.endsWith("/T.astro") ? closing.promise : null,
+							},
+						],
+					},
+				});
+				try {
+					expect(await ending(() => stuck.parse(`<p id="a"></p>`))).toEqual({
+						bindings: [],
+						diagnostics: [],
+						counted: [],
+					});
+				} finally {
+					closing.resolve(null);
+					await stuck.close();
+				}
+			});
+		});
+
 		test("an assignment to `Astro` is the value assigned, and what `Astro` does not define is not known: what it has of its own is", async () => {
 			const parsed = await parse(`---
 const E = (Astro.extra = "e");
@@ -2254,6 +2387,23 @@ const { items } = Astro.props;
 			["a", false],
 			["b", false],
 		]);
+	});
+
+	test("an element that starts a statement in a `{…}` is bound, nullable", async () => {
+		for (const statements of [
+			`<li id="x">{i}</li>`,
+			`f(i); <li id="x">{i}</li>`,
+			`if (i) <li id="x">{i}</li>`,
+			`for await (const j of i) <li id="x">{j}</li>`,
+		]) {
+			const { bindings } = await parse(
+				`{["a"].map(async (i) => { ${statements} })}`,
+			);
+			expect(
+				bindings.map((b) => [b.propName, b.isNullable]),
+				statements,
+			).toEqual([["x", true]]);
+		}
 	});
 
 	test("elements only in expressions are nullable", async () => {

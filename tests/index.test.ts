@@ -1,6 +1,7 @@
 // The integration in Astro projects: `astro build` and `astro dev` run with it in a temporary
 // folder, and what it writes, logs and serves is read.
 
+import { execFile } from "node:child_process";
 import fs, {
 	mkdir,
 	mkdtemp,
@@ -15,6 +16,7 @@ import fs, {
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { promisify } from "node:util";
 import {
 	type AstroInlineConfig,
 	type AstroIntegration,
@@ -601,6 +603,48 @@ import { VIRTUAL } from "virtual:ids";
 		expect(await types()).toContain(
 			`declare module "starbind:Missing" {\n\texport interface Refs {\n\t}`,
 		);
+	});
+
+	test("a promise that nothing settles, which Astro does not wait for, ends no build: its value is not known, and the elements beside it are bound", async () => {
+		const never = "Promise.race([])";
+		await write({
+			"package.json": `{ "type": "module" }`,
+			"astro.config.mjs": `import starbind from ${JSON.stringify(new URL("../src/index.ts", import.meta.url).href)};
+export default { integrations: [starbind()] };`,
+			"src/components/Card.astro": `<p id="card"></p>`,
+			"src/Unused.astro": `---
+const a = await ${never};
+const b = "b";
+---
+<p id={a}></p><p id={b}></p>{${never}}`,
+			"src/pages/index.astro": `---
+import Card from "../components/Card.astro";
+---
+<Card p={${never}} /><p id="x"></p>`,
+		});
+		// In a process of its own, as a user runs it: Node ends one that has nothing left to do.
+		const { NODE_ENV: _, ...env } = process.env;
+		const { stderr } = await promisify(execFile)(
+			process.execPath,
+			[path.join(modules, "astro/bin/astro.mjs"), "build"],
+			{
+				cwd: root,
+				env: Object.fromEntries(
+					Object.entries(env).filter(([name]) => !name.startsWith("VITEST")),
+				),
+			},
+		);
+		expect(stderr).toBe("");
+		expect(
+			await readFile(path.join(root, "dist/index.html"), "utf8").catch(
+				() => "no page",
+			),
+		).toContain(`<p id="card"></p><p id="x"></p>`);
+		expect(
+			[...(await types()).matchAll(/^\t+readonly "(\w+)"/gm)].map(
+				([, id]) => id,
+			),
+		).toEqual(["a", "b", "card", "x"]);
 	});
 
 	test("a syntax error is Astro's to report: the build goes on", async () => {

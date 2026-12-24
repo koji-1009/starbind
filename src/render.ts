@@ -33,6 +33,7 @@ import {
 	UNKNOWN_HANDLER,
 	unknown,
 } from "./realm.ts";
+import { GIVEN_UP } from "./waits.ts";
 
 /** A mark in rendered HTML: a kind, and the number of what it is in a table. */
 export const MARK = /\uE000([a-zA-Z])(\d*)\uE001/g;
@@ -411,17 +412,16 @@ export class Renderer {
 
 	/**
 	 * Renders a value as a child of a template: its HTML, or null if it is not known, which Astro
-	 * reads (`renderChild`), and so throws.
+	 * reads (`renderChild`), and so throws. `place`: that of the wait for it, taken before the value
+	 * was made (`Waits`).
 	 */
-	async #renderValue(value: unknown): Promise<string | null> {
+	#renderValue(value: unknown, place?: number): Promise<string | null> {
 		const { container } = context.getStore() as Context;
-		try {
-			return await container.renderToString(this.#valueComponent, {
-				props: { value },
-			});
-		} catch {
-			return null;
-		}
+		return this.realm.waits.for<string | null>(
+			container.renderToString(this.#valueComponent, { props: { value } }),
+			() => null,
+			place,
+		);
 	}
 
 	#html(text: string) {
@@ -524,12 +524,13 @@ export class Renderer {
 				Object.defineProperty(inner, "$$scope", { value: inner });
 				for (const name of shadowed)
 					Object.defineProperty(inner, name, { get: unknown, set: unknown });
+				const place = this.realm.waits.place();
 				// Each `{…}` of the template is wrapped: it is known.
 				const { value } = await this.realm.run(
 					inner,
 					`return ${module.edits.slice(node.start, node.end, true)}`,
 				);
-				return this.#renderValue(value);
+				return this.#renderValue(value, place);
 			}),
 			...[...names].map(async (name) => {
 				const result = await this.realm.run(scope, `return ${name}`);
@@ -544,9 +545,12 @@ export class Renderer {
 	readonly #helpers = {
 		hole: (k: number, fn: (() => unknown) | null, scope: object) => {
 			const hole = this.holes[k] as Hole;
+			const place = this.realm.waits.place();
 			const { worlds, forked } =
 				fn === null ? { worlds: [null], forked: [] } : this.#worlds(k, fn);
-			const rendered = worlds.map((w) => w && this.#renderValue(w.value));
+			const rendered = worlds.map(
+				(w) => w && this.#renderValue(w.value, place),
+			);
 			return (async () => {
 				const html = await Promise.all(rendered);
 				// A value not known may be HTML, which may leave markup unfinished.
@@ -1395,7 +1399,8 @@ export async function openTemplates(
 		renderer.realm.evaluator(() => runner) as never,
 	);
 	await renderer.start(runner, astroConfig);
-	const { modules } = renderer.realm;
+	const { modules, waits } = renderer.realm;
+	process.on("beforeExit", waits.onExit);
 	// The files of the modules the realm ran, the template's own: not Astro's runtime.
 	const filesOf = (id: string, files = new Set<string>()) => {
 		const module = modules.get(id);
@@ -1411,9 +1416,15 @@ export async function openTemplates(
 		async render(file, page, route) {
 			// What the server could not transform, which Vite's runner marks, is Astro's to report;
 			// any other error is ours.
-			const imported = await runner.import(file).then(
+			const imported = await waits.for(runner.import(file)).then(
 				(exports) => ({ exports }),
 				(err: { runnerError?: Error; id?: unknown }) => {
+					if ((err as unknown) === GIVEN_UP) {
+						// What has run exports a `then`, and the runner waits for it as for a promise. The
+						// server does not end the transform of any other, which is Astro's to wait for.
+						const ran = runner.evaluatedModules.getModuleByUrl(file)?.exports;
+						return ran ? { exports: ran } : { failed: file };
+					}
 					if (err.runnerError === undefined) throw err;
 					return { failed: err.id };
 				},
@@ -1433,6 +1444,9 @@ export async function openTemplates(
 			return { html, renderer, module, files: filesOf(module.id) };
 		},
 		files: () => [...modules.values()].map((m) => m.file),
-		close: () => runner.close(),
+		close: () => {
+			process.off("beforeExit", waits.onExit);
+			return runner.close();
+		},
 	};
 }

@@ -11,6 +11,7 @@ import {
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { performance } from "node:perf_hooks";
 import { fileURLToPath } from "node:url";
 import {
 	type AstroConfig,
@@ -72,6 +73,24 @@ export async function unhandled(run: () => Promise<void>): Promise<unknown[]> {
 		process.off("unhandledRejection", onRejection);
 	}
 	return rejected;
+}
+
+/**
+ * Runs `run` as in a process that has nothing else to do: each time this one stands still, it is
+ * told, as Node tells it, that it is about to end.
+ */
+export async function ending<T>(run: () => Promise<T>): Promise<T> {
+	let ended = false;
+	const done = run().finally(() => {
+		ended = true;
+	});
+	while (!ended) {
+		const before = performance.eventLoopUtilization();
+		await new Promise((later) => setTimeout(later, 200));
+		const { utilization } = performance.eventLoopUtilization(before);
+		if (!ended && utilization < 0.05) process.emit("beforeExit", 0);
+	}
+	return done;
 }
 
 /**
