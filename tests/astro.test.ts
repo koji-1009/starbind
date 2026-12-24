@@ -152,6 +152,45 @@ describe("an Astro project using starbind", { timeout: 120_000 }, () => {
 		});
 	});
 
+	test("in astro dev, a file that a component's `import.meta.glob` finds, added and removed, and a module it imports, removed and added again, reach the page and the component's module", async () => {
+		const file = path.join(app, "src/components/ServerClock.astro");
+		const ids = path.join(app, "src/components/ids.ts");
+		const found = path.join(app, "src/components/found-later.ts");
+		const original = await readFile(file, "utf8");
+		const originalIds = await readFile(ids, "utf8");
+		try {
+			await writeFile(
+				file,
+				`${original.replace(/^---\r?\n/, '---\nconst found = import.meta.glob("./found-*.ts", { eager: true })["./found-later.ts"]?.ID ?? "found-none";\n')}\n<i id={found}></i>\n`,
+			);
+			await serve("dev", async (url) => {
+				/** Waits for the component's module to have an id, and looks for it in the page. */
+				const shows = async (id: string) => {
+					await expect
+						.poll(() => serverClockModule(url), { timeout: 30_000 })
+						.toContain(`"${id}"`);
+					const page = await fetch(url).then((r) => r.text());
+					expect(page).toContain(`id="${id}"`);
+				};
+				await shows("found-none");
+				await writeFile(found, `export const ID = "found-later";\n`);
+				await shows("found-later");
+				await rm(found);
+				await shows("found-none");
+				await rm(ids);
+				await expect
+					.poll(() => serverClockModule(url), { timeout: 30_000 })
+					.not.toContain('"found-none"');
+				await writeFile(ids, originalIds.replace('"bound"', '"again"'));
+				await shows("again-at");
+			});
+		} finally {
+			await writeFile(file, original);
+			await writeFile(ids, originalIds);
+			await rm(found, { force: true });
+		}
+	});
+
 	test("in astro dev, a component that imports a module not found binds nothing, as Astro cannot render it, until the module is created and the component changes", async () => {
 		const file = path.join(app, "src/components/ServerClock.astro");
 		const later = path.join(app, "src/components/later.ts");

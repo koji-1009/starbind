@@ -50,4 +50,4 @@ Unlike a component's own types, the page check knows what each tag passes:
 
 ## Reported by Astro
 
-Astro, not starbind, reports a template it cannot build (one its compiler cannot parse, or whose module Vite cannot transform), and a component whose import finds no file. Such a component binds nothing until the file is created and the component is edited again.
+Astro, not starbind, reports a template it cannot build (one its compiler cannot parse, or whose module Vite cannot transform), and a component whose import finds no file. Such a component binds nothing until the file is created and the component is edited again. Where the file was there and has been removed, as by a change of branch, adding it again is enough, unless the component was edited in between.

@@ -4,6 +4,7 @@
 
 import { AsyncLocalStorage } from "node:async_hooks";
 import { createRequire } from "node:module";
+import path from "node:path";
 import { pathToFileURL } from "node:url";
 import type { AstroConfig } from "astro";
 import type {
@@ -1479,6 +1480,18 @@ export async function openTemplates(
 	};
 	return {
 		async render(file, page, route) {
+			// Asked for by its path, its module has that for its URL, where Vite gives an import of it
+			// one from the root: a change of it then has the server make each module that imports it
+			// again, also while it is not there, not only link it anew.
+			// Where a plugin fails to resolve it, so does the runner's import.
+			const node = await environment.moduleGraph
+				.ensureEntryFromUrl(file)
+				.catch(() => ({ id: file, url: file }));
+			const { root } = environment.config;
+			const id = node.id as string;
+			node.url = id.startsWith(`${root}/`)
+				? id.slice(root.length)
+				: path.posix.join("/@fs/", id);
 			// What the server could not transform, which Vite's runner marks, is Astro's to report;
 			// any other error is ours.
 			const imported = await waits.for(runner.import(file)).then(
@@ -1487,7 +1500,7 @@ export async function openTemplates(
 					if ((err as unknown) === GIVEN_UP) {
 						// What has run exports a `then`, and the runner waits for it as for a promise. The
 						// server does not end the transform of any other, which is Astro's to wait for.
-						const ran = runner.evaluatedModules.getModuleByUrl(file)?.exports;
+						const ran = runner.evaluatedModules.getModuleById(id)?.exports;
 						return ran ? { exports: ran } : { failed: file };
 					}
 					if (err.runnerError === undefined) throw err;
