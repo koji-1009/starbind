@@ -235,55 +235,15 @@ export function start(
 	}
 	const ns: Namespace =
 		tag === "svg" ? "svg" : tag === "math" ? "mathml" : "html";
-	const droppable = DROPPABLE.has(tag) && !keeps(rest, tag);
-	const around = ns === "html" ? closeSame(rest, tag) : rest;
-	// A form or a select is made but in another of its name; the rest of these is not in a body.
-	const isMade =
-		!droppable || (/^(form|select)$/.test(tag) && !isOpen(rest, tag));
-	const closed =
-		ns === "html" ? VOID_ELEMENTS.has(tag) || !isMade : selfClosing;
+	const closed = ns === "html" ? VOID_ELEMENTS.has(tag) : selfClosing;
 	const element = { tag, ns, takes: null };
 	return {
 		tag,
 		ns,
-		open: closed ? around : [...around, element],
-		droppable,
+		open: closed ? rest : [...rest, element],
+		droppable: DROPPABLE.has(tag) && !keeps(rest, tag),
 	};
 }
-
-/** Whether an HTML element of this name is open, in the `<template>` the parser is in. */
-function isOpen(open: OpenElements, tag: string): boolean {
-	const i = open.findLastIndex(
-		(e) => isTemplate(e) || (e.ns === "html" && e.tag === tag),
-	);
-	return open[i]?.tag === tag;
-}
-
-/** HTML elements that do not nest: the start tag of one closes another it is in. */
-const NOT_NESTED = new Set(["a", "button", "option", "select"]);
-
-/** The open elements once an HTML start tag has closed the element of its name it does not nest in. */
-function closeSame(open: OpenElements, tag: string): OpenElements {
-	if (!NOT_NESTED.has(tag)) return open;
-	const i = open.findLastIndex(
-		(e) =>
-			SCOPE_ENDS[e.ns].has(e.tag) ||
-			isTemplate(e) ||
-			(e.ns === "html" && e.tag === tag),
-	);
-	if (open[i]?.tag === tag) return open.slice(0, i);
-	if (tag !== "a") return open;
-	// An `<a>` out of that scope is closed too, and those opened in it stay open.
-	const a = open.findLastIndex(
-		(e) => e.ns === "html" && (e.tag === "a" || KEEPS_A.has(e.tag)),
-	);
-	return open[a]?.tag === "a" ? open.toSpliced(a, 1) : open;
-}
-
-/** HTML elements in which an `<a>` closes none around them. */
-const KEEPS_A = new Set(
-	"applet marquee object template caption td th".split(" "),
-);
 
 /**
  * The open elements after an end tag, `tag` in lower case. Among SVG and MathML elements it

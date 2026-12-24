@@ -3188,39 +3188,6 @@ const { items } = Astro.props;
 					`<svg><g>{t}<Fragment set:html="</p>" /></g><path id="x" /></svg>`,
 					any,
 				],
-				// The browser closes the first of two that do not nest at the second, and makes no
-				// element of a part of a table outside one, nor of a form in a form: the last end tag
-				// closes none of the template's.
-				[`<p>{t}</p><a><a></a></a><path id="x"></path>`, any],
-				[
-					`<p>{t}</p><button><button></button></button><path id="x"></path>`,
-					any,
-				],
-				[
-					`<p>{t}</p><option><option></option></option><path id="x"></path>`,
-					any,
-				],
-				[
-					`<p>{t}</p><select><select></select></select><path id="x"></path>`,
-					any,
-				],
-				[`<p>{t}</p><tr></tr><path id="x"></path>`, any],
-				[`<p>{t}</p><form><form></form></form><path id="x"></path>`, any],
-				// It makes none in a form that HTML left open either.
-				[`<p>{t}</p><form></form><path id="x"></path>`, any],
-				[`<form><p>{t}</p><form></form><path id="x"></path></form>`, any],
-				[
-					`<p>{t}</p><a><svg><foreignObject><a></a></foreignObject></svg></a><path id="x"></path>`,
-					any,
-				],
-				[
-					`<p>{t}</p><a><math><mi><a></a></mi></math></a><path id="x"></path>`,
-					any,
-				],
-				[
-					`<p>{t}</p><a><object><a></a></object></a><path id="x"></path>`,
-					[dom("path")],
-				],
 				// SVG and MathML have no <div>: its end tag closes none in them.
 				[`<div><p>{t}</p></div><path id="x"></path>`, [dom("path")]],
 				[`<main><p>{t}</p><hr /></main><path id="x"></path>`, [dom("path")]],
