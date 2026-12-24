@@ -235,14 +235,43 @@ export function start(
 	}
 	const ns: Namespace =
 		tag === "svg" ? "svg" : tag === "math" ? "mathml" : "html";
-	const closed = ns === "html" ? VOID_ELEMENTS.has(tag) : selfClosing;
+	const droppable = DROPPABLE.has(tag) && !keeps(rest, tag);
+	const around = ns === "html" ? closeSame(rest, tag) : rest;
+	// A form or a select is made but in another of its name; the rest of these is not in a body.
+	const isMade =
+		!droppable || (/^(form|select)$/.test(tag) && !isOpen(rest, tag));
+	const closed =
+		ns === "html" ? VOID_ELEMENTS.has(tag) || !isMade : selfClosing;
 	const element = { tag, ns, takes: null };
 	return {
 		tag,
 		ns,
-		open: closed ? rest : [...rest, element],
-		droppable: DROPPABLE.has(tag) && !keeps(rest, tag),
+		open: closed ? around : [...around, element],
+		droppable,
 	};
+}
+
+/** Whether an HTML element of this name is open, in the `<template>` the parser is in. */
+function isOpen(open: OpenElements, tag: string): boolean {
+	const i = open.findLastIndex(
+		(e) => isTemplate(e) || (e.ns === "html" && e.tag === tag),
+	);
+	return open[i]?.tag === tag;
+}
+
+/** HTML elements that do not nest: the start tag of one closes another it is in. */
+const NOT_NESTED = new Set(["a", "button", "option", "select"]);
+
+/** The open elements once an HTML start tag has closed the element of its name it does not nest in. */
+function closeSame(open: OpenElements, tag: string): OpenElements {
+	if (!NOT_NESTED.has(tag)) return open;
+	const i = open.findLastIndex(
+		(e) =>
+			SCOPE_ENDS[e.ns].has(e.tag) ||
+			isTemplate(e) ||
+			(e.ns === "html" && e.tag === tag),
+	);
+	return open[i]?.tag === tag ? open.slice(0, i) : open;
 }
 
 /**
