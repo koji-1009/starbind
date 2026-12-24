@@ -16,8 +16,8 @@ src/components/OrderForm.astro:3: …
 
 ## In a template
 
-- An `id` with no letter or digit, but an empty one without a value (`<p id>`) or from an expression (`id={""}`), which is not bound.
-- An `id` written on an element in HTML with `&` (`id="a&amp;b"`). Write it as `id={"…"}`.
+- A [bound](specification.md#which-elements-are-bound) `id` with no letter or digit. An empty one without a value (`<p id>`) or from an expression (`id={""}`) is not bound.
+- A bound `id` written on an element in HTML with `&` (`id="a&amp;b"`). Write it as `id={"…"}`.
 - Two ids that become the same name (`plan-type` and `plan_type`, or `row` and `` `row-${id}` ``).
 - An id that is a [build-time constant](guide.md#build-time-constants) and that the template renders twice for certain (`<p id="x"></p><b id="x"></b>`): HTML requires an id to be unique.
   - Content under a build-time condition counts on the side that renders. An id in both branches of a ternary counts once.
@@ -60,4 +60,4 @@ Unlike a component's own types, the page check knows what each tag passes:
 
 ## Reported by Astro
 
-Astro, not starbind, reports a template it cannot build (one its compiler cannot parse, or whose module Vite cannot transform), and a component whose import finds no file. It does so where it builds the template: `astro build` where a page renders it, `astro dev` where a page that is opened does. Until then, and in `astro sync`, the template binds nothing, and nothing says so. A component whose import finds no file binds nothing until the file is created and the component is edited again. Where the file was there and has been removed, as by a change of branch, adding it again is enough, unless the component was edited in between.
+Astro, not starbind, reports a template it cannot build (one its compiler cannot parse, or whose module Vite cannot transform), and a component whose import finds no file. `astro check` reports it in any component, `astro build` where a page imports the component, itself or through another, and `astro dev` where such a page is opened; `astro sync` does not. The template binds nothing until it is mended. In `astro dev`, a component whose import finds no file binds nothing until the file is created and the component is edited again. Where the file was there and has been removed, as by a change of branch, adding it again is enough, unless the component was edited in between.

@@ -24,6 +24,8 @@ A component tag whose value is a build-time constant string (`const Tag = "h2";`
 - The children of all its slots are its content.
 - A spread whose properties are not known, before the last `id` written or after it, may give an `id` the browser keeps in its place (`<Tag {...rest} id="x">`, `<Tag id="x" {...rest}>`): the last `id` written is nullable.
 
+Astro renders a custom element (`<my-el id="x">`) from its props in the same way. What is said below of an empty `id`, of an `id` after a spread and of an `id` with `&` is for the other elements.
+
 Not bound:
 
 - An `id` that renders none: `id={}`, or one whose value is `null` or `undefined` (`id={undefined}`, or a constant that is).
@@ -60,14 +62,14 @@ Ids, as the browser reads them, become camelCase identifiers:
 - Any character an identifier cannot hold, and `_` and `$`, separates words: `plan-type`, `plan_type` and `plan.type` are all `planType` (and so cannot be used together in one template).
 - A character an identifier cannot start with, such as a digit, gets `_` before it (`2nd-step` → `_2ndStep`).
 - An `id` that is [bound](#which-elements-are-bound) must have at least one letter or digit.
-- An `id` written on an element in HTML (`id="…"`, `id=…`) must not have `&`, which may start a character reference. Write an id with `&` as an expression (`id={"a&b"}`): Astro escapes it, so the browser reads `a&b`, named `aB`. So it does with the props of a tag whose value is a string (`<Tag id="a&b" />`).
+- A bound `id` written on an element in HTML (`id="…"`, `id=…`) must not have `&`, which may start a character reference. Write an id with `&` as an expression (`id={"a&b"}`): Astro escapes it, so the browser reads `a&b`, named `aB`. So it does with the props of a tag whose value is a string (`<Tag id="a&b" />`).
 - An `id` set at run time is named for its text, the values in it read as separators (`row-${item.id}` → `row`, `${a}-label` → `label`). With no letter or digit in its text, it is named for its values (`${item.slug}` → `itemSlug`).
 
 ## Required and nullable references
 
 - **Required** (looked up once when `bind(root)` runs; throws if missing): an element that always renders, with no unknown HTML before it. An element always renders when it is in the markup, in what a `{…}` is known to give (`{<p id="x" />}`, `{[<p id="x" />, <b id="y" />]}`), or in every branch of a ternary (`{a ? <input id="x" /> : <textarea id="x" />}` is `HTMLInputElement | HTMLTextAreaElement`), even if it also appears elsewhere where it may not. `<Fragment>`, by any name, always renders its default slot: its children but those with a `slot` ([Slots](#slots) says which children pass which slot).
 - **Nullable** (looked up on every access via a live getter; `T | null`): an element that may be absent. That is an element:
-  - in an expression that may not give it (`{a && …}`, `{a ?? …}`), or whose value is not known (what a function is passed or returns);
+  - in an expression that may not give it (`{a && …}`, `{a ?? …}`), or whose value is not known (such as what a function written in the source, or one that is not known, is passed or returns);
   - among a component's children, which the component renders only through a `<slot>`;
   - in a component's props (`<Layout sidebar={<nav id="side-nav" />} />`), also in an array or an object there (`<Tabs items={[{ label: "A", content: <p id="panel" /> }]} />`), which the component renders where and if it chooses;
   - in a `<slot>`'s fallback content;
@@ -318,7 +320,7 @@ Left out, as what may not return the same for the same arguments:
 - `Temporal.Now`, `Date` and `Intl`, whose values depend on the clock, the time zone and the locale of the machine that renders, which the build does not decide;
 - `eval` and `Function`, which make code from a string: they throw ([Left to run time](#left-to-run-time)).
 
-What is left out of `Math`, of the methods and of `Temporal` is read as the function it is (`Math.random.name` is `random`), and only what a call of it returns is not known; `Date` and `Intl` are left out whole. An object a package makes and exports frozen has the methods of the server's own library, which are called as they are: the `toLocaleString()` of such a `Temporal.PlainDate` is known, in the locale of the machine that builds.
+What is left out of `Math`, of the methods and of `Temporal` is read as the function it is (`Math.random.name` is `random`), and only what a call of it returns is not known; `Date` and `Intl` are left out whole. An object that a package Vite leaves to Node (not one in `ssr.noExternal`) makes and exports frozen has the methods of the server's own library, which are called as they are: the `toLocaleString()` of such a `Temporal.PlainDate` is known, in the locale of the machine that builds.
 
 Everything else of `Temporal` is decided by its arguments, and evaluated: dates, times, durations, and instants in a time zone that is named (`Temporal.ZonedDateTime.from("2026-07-01T00:00[Asia/Tokyo]").epochMilliseconds`). The rules of a named time zone are those of the IANA Time Zone Database, which ECMAScript requires, in the release Node has: the machine's own time zone and locale do not change them.
 
@@ -339,7 +341,7 @@ These are not build-time constants:
 - A call of a function the template or a module declares (`id={make()}`), whatever it does; a tagged template other than `String.raw`.
 - A `let`, a `var`, and what is `declare`d, which is defined elsewhere.
 - An object or array not written `as const`, once bound to a name, since its properties may change: it is known only as an object, and its text and properties are not (`const IDS = { a: "a" }; IDS.a`). The same holds for the rest of a destructuring (`const [a, ...others] = …;`), the default export of a JSON module, and an object the standard library returns, once bound to a name. The rest of the props a page passes, or of an object in them, is known as they are ([Props](#props)).
-- The properties of an object with a spread or computed key that is not known, and of one with a getter that is written `as const` and bound to a name.
+- What a getter written in the source returns, the properties of an object with a spread or computed key that is not known, and those of an object with a getter that is written `as const` and bound to a name.
 - The text of an object whose `toString` is a function the source declares, and of one written `as const` and bound to a name with its own `toString`, or with `__proto__: …`, which sets its prototype.
 - A property of `Astro` but those above, and of a function or class bound to a name, but a class's `static readonly` ones ([Classes](#classes)). A property that an import namespace does not export, or that an object written `as const` does not list and not every object has, is `undefined`.
 - `new` of a class bound to a name, but in its own static initializers ([Classes](#classes)), and of any class with a constructor.
@@ -368,7 +370,7 @@ An `enum` or `const enum` is an object of its members:
 - A member may use those before it (`B = A * 2`, `C = E.A`).
 - A member that is a number also names its member (`E[0]` → `"A"`).
 - An enum declared again adds to the one before.
-- A member whose value is not known makes every member of its declaration not known.
+- A member whose value is not known makes every member of the enum not known.
 - A `declare`d enum is defined elsewhere.
 
 ### Namespaces
@@ -393,4 +395,4 @@ Imports are followed into the modules they name:
 - Templates run in Node, also where an adapter runs the server's code in a runtime of its own (`@astrojs/cloudflare`). What a module built into that runtime holds (`cloudflare:workers`) is not known, and `astro dev` resolves a package by its `node` condition, where a build takes the runtime's.
 - `astro dev` reads the templates once its server has started, and one of them again when it, a file it imports, or one its `import.meta.glob` finds is edited, added or removed, once Vite has sent the browser the update; one that Astro could not build, at any edit; all of them when a template is added or removed. The browser's request for a component's module waits until they are read, not until the [pages](#pages) are checked, which comes after. A component's module that failed to load on a diagnostic is reloaded.
 - A component whose import finds no file is Astro's to report, and binds nothing until the file is created and the component is edited: Vite then transforms it again, and starbind reads it. A file that was there, removed and added again, needs no edit, unless the component was edited in between, or the file is outside the project's root: there Vite's watcher may let go of a removed file, and adding it again is then seen with the next change that has the templates read.
-- Not followed: type-only imports and exports (`import type`, `{ type X }`, `export type`); a module not found, or one that cannot be parsed, which Astro reports where it builds the template ([Reported by Astro](diagnostics.md#reported-by-astro)).
+- Not followed: type-only imports and exports (`import type`, `{ type X }`, `export type`); a module not found, or one that cannot be parsed, which Astro reports ([Reported by Astro](diagnostics.md#reported-by-astro)).
