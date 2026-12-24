@@ -3043,6 +3043,39 @@ import Missing from "../components/ui/nested.ts"; import Tree from "../component
 		expect(await types()).toContain('readonly "other"');
 	});
 
+	test("in astro dev, an edit to a data file that a plugin makes a module of has checked again what imports the module", async () => {
+		await write({
+			// The one of these tests needs an alias: Astro cannot build it here.
+			"src/pages/index.astro": "<p></p>",
+			"data.txt": "first",
+			"src/Uses.astro": `---\nimport { ID } from "virtual:data";\n---\n<p id={ID}></p>`,
+		});
+		const { server } = await astroDev({
+			vite: {
+				plugins: [
+					{
+						name: "data",
+						resolveId: (id) => (id === "virtual:data" ? `\0${id}` : undefined),
+						async load(id) {
+							if (id !== "\0virtual:data") return;
+							const file = path.join(root, "data.txt");
+							this.addWatchFile(file);
+							return `export const ID = "${await readFile(file, "utf8")}";`;
+						},
+					},
+				],
+			},
+		});
+		expect(await declaredIds("Uses")).toEqual(["first"]);
+		const names = asked(server);
+		await write({ "data.txt": "second" });
+		await eventually(async () => {
+			expect(await declaredIds("Uses")).toEqual(["second"]);
+		});
+		await checksEnded(server);
+		expect(new Set(names)).toEqual(new Set(["Uses.astro"]));
+	});
+
 	describe("in astro dev, what Astro cannot build, as something it imports through another is broken, is checked again once the one between them drops it", () => {
 		const twice = (file: string) =>
 			`${file}:4: id "mended" renders twice on this page: <p> on line 4, and <b> on line 4.`;

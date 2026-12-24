@@ -565,10 +565,13 @@ export default function starbind(): AstroIntegration {
 					if (this.environment === server?.templates)
 						queueCheck(server, logger, [
 							file,
-							// Those it changes as well, as the module whose `import.meta.glob` finds it. Not a
-							// stylesheet made of every source, as Tailwind CSS has.
+							// Those it changes as well, as the module whose `import.meta.glob` finds it, and
+							// those a plugin makes of it (`addWatchFile`), which import it in Vite's graph and so
+							// have a file. Not a stylesheet made of every source, as Tailwind CSS has.
 							...modules.flatMap((m) =>
-								m.file === null || vite.isCSSRequest(m.file) ? [] : [m.file],
+								m.file === null || vite.isCSSRequest(m.file)
+									? []
+									: [m, ...m.importers].map((i) => i.file as string),
 							),
 						]);
 					// The modules Vite's graph does not link to the file, in this environment.
