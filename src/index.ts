@@ -91,6 +91,8 @@ const realPath = (dir: string) => fs.realpath(dir).catch(() => dir);
 
 const VIRTUAL_PREFIX = "starbind:";
 const RESOLVED_VIRTUAL_PREFIX = `\0${VIRTUAL_PREFIX}`;
+/** Ends the id of the module that fails to load on a component's diagnostic. */
+const DIAGNOSTIC = "?diagnostic";
 
 /** The declarations' file, beside the injected one, which only references it. */
 const BINDINGS_FILE = "bindings.d.ts";
@@ -149,7 +151,10 @@ export default function starbind(): AstroIntegration {
 		viteFile(path.relative(srcDir, absFile)).replace(/\.astro$/, "");
 	/** The .astro file of the component a module is of, which may not be there. */
 	const templateOf = (id: string) =>
-		path.resolve(srcDir, `${id.slice(RESOLVED_VIRTUAL_PREFIX.length)}.astro`);
+		path.resolve(
+			srcDir,
+			`${id.slice(RESOLVED_VIRTUAL_PREFIX.length).replace(DIAGNOSTIC, "")}.astro`,
+		);
 	/** A .astro file under srcDir; any spelling of the path (Vite's, another drive's) is resolved first. */
 	const isSourceFile = (file: string) =>
 		file.endsWith(".astro") &&
@@ -179,11 +184,6 @@ export default function starbind(): AstroIntegration {
 	 * template.
 	 */
 	let failure: string | undefined;
-	/**
-	 * By file, as Vite names it, the ids of the modules that failed to load on a diagnostic after reading it:
-	 * Vite links no watched file to a module that failed, so hotUpdate reloads them.
-	 */
-	const awaitedBy = new Map<string, Set<string>>();
 
 	/** `src/components/Card.astro:3: …` */
 	const formatDiagnostic = (absFile: string, diag: BindingDiagnostic) =>
@@ -508,8 +508,9 @@ export default function starbind(): AstroIntegration {
 			load: {
 				filter: { id: new RegExp(`^${RESOLVED_VIRTUAL_PREFIX}`) },
 				handler(id) {
-					const moduleKey = id.slice(RESOLVED_VIRTUAL_PREFIX.length);
+					const isDiagnostic = id.endsWith(DIAGNOSTIC);
 					const absFile = templateOf(id);
+					const moduleKey = moduleKeyOf(absFile);
 					if (!isSourceFile(absFile))
 						this.error(
 							`[starbind] "${VIRTUAL_PREFIX}${moduleKey}" is outside srcDir.`,
@@ -517,19 +518,17 @@ export default function starbind(): AstroIntegration {
 					// What the last check found. It waits for none that goes on: that one runs the server's
 					// code and waits for Vite's plugins, and either may be what loads this module.
 					const result = checked.get(absFile);
-					if (dev) {
+					// The one that fails watches none: once fixed, nothing imports it, and Vite reloads the
+					// page for an edit to a file of such a module.
+					if (dev && !isDiagnostic) {
 						// An edit to the file, or to a module it reads, then reloads this module. It goes by a
 						// name of its own: by the file's, Vite takes it for one the browser has loaded, and of
 						// those Astro keeps what the server has made as a file is added or removed. The page
 						// does have the browser load a stylesheet, which takes an edit to it in place.
-						for (const ids of awaitedBy.values()) ids.delete(id);
-						for (const file of result?.files ?? [viteFile(absFile)]) {
+						for (const file of result?.files ?? [viteFile(absFile)])
 							this.addWatchFile(
 								vite.isCSSRequest(file) ? file : `${file}?starbind`,
 							);
-							if (result === undefined || result.diagnostics.length > 0)
-								awaitedBy.set(file, (awaitedBy.get(file) ?? new Set()).add(id));
-						}
 					}
 					// Code the server runs (a frontmatter, a module it imports) fails on nothing.
 					if (this.environment.config.consumer === "server")
@@ -539,7 +538,11 @@ export default function starbind(): AstroIntegration {
 							`[starbind] ${failure ?? `Cannot find Astro component for "${VIRTUAL_PREFIX}${moduleKey}".`}`,
 						);
 					const [diag] = result.diagnostics;
-					// A diagnostic fails the import, and names the template's line: Vite shows its code.
+					// A diagnostic fails a module this one imports: Vite links the watched files to a module
+					// once it has loaded, so an edit that fixes the diagnostic reloads this one.
+					if (diag !== undefined && !isDiagnostic)
+						return `export * from ${JSON.stringify(`${VIRTUAL_PREFIX}${moduleKey}${DIAGNOSTIC}`)};`;
+					// It names the template's line: Vite shows its code.
 					if (diag !== undefined)
 						this.error({
 							message: `[starbind] ${formatDiagnostic(absFile, diag)}`,
@@ -567,11 +570,6 @@ export default function starbind(): AstroIntegration {
 								m.file === null || vite.isCSSRequest(m.file) ? [] : [m.file],
 							),
 						]);
-					// The modules Vite's graph does not link to the file, in this environment.
-					const awaiting = [...(awaitedBy.get(file) ?? [])].flatMap(
-						(id) => this.environment.moduleGraph.getModuleById(id) ?? [],
-					);
-					return awaiting.length === 0 ? undefined : [...modules, ...awaiting];
 				},
 			},
 			// Vite names its root by where a link leads, and so its files. Astro's root may be
