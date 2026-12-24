@@ -223,6 +223,9 @@ const BINDS_THIS = new Set([
  */
 const SELF = "$$self";
 
+/** The request's result, as the compiler names it in a component's function and in a slot's. */
+const REQUEST = "$$result";
+
 /** The names a function declares for the code in it: its name, parameters and declarations. */
 function namesDeclaredBy(fn: Node): string[] {
 	const names = (fn.params as Node[]).flatMap(patternNames);
@@ -526,7 +529,8 @@ export class Renderer {
 			...templates.map(async ({ node, shadowed }) => {
 				const inner = Object.create(scope);
 				Object.defineProperty(inner, "$$scope", { value: inner });
-				for (const name of shadowed)
+				// Astro passes a slot's function the request, which the scope has.
+				for (const name of shadowed.filter((n) => n !== REQUEST))
 					Object.defineProperty(inner, name, { get: unknown, set: unknown });
 				const place = this.realm.waits.place();
 				// Each `{…}` of the template is wrapped: it is known.
@@ -1064,14 +1068,22 @@ export class Renderer {
 			if (run.includes(node)) {
 				inHole?.nested.push({ node, shadowed });
 				const quasi = node.quasi as Node;
-				for (const q of quasi.quasis as Node[])
+				const quasis = quasi.quasis as Node[];
+				for (const q of quasis)
 					for (const m of edits.code
 						.slice(q.start, q.end)
 						.matchAll(/<[A-Za-z]/g)) {
 						const at = q.start + m.index;
 						edits.replace(at, at, mark("e", site(twin(q).start + m.index)));
 					}
-				for (const e of quasi.expressions as Node[]) visitHole(e, shadowed);
+				for (const [i, e] of (quasi.expressions as Node[]).entries()) {
+					const name = runtimeName((e as { callee?: unknown }).callee);
+					// Astro counts the `<template>`s open in the request that renders them, by these two.
+					// HTML not known in one may have closed it before its end tag, which is marked.
+					const { start } = quasis[i + 1] as Node;
+					if (name === "templateExit") edits.replace(start, start, mark("z"));
+					else if (name !== "templateEnter") visitHole(e, shadowed);
+				}
 				return;
 			}
 			if (node.type === "ThisExpression") {
@@ -1228,7 +1240,7 @@ export class Renderer {
 			if (
 				computed &&
 				FUNCTIONS.has(slot.type) &&
-				((slot.params as Node[])[0]?.name as string) === "$$result"
+				((slot.params as Node[])[0]?.name as string) === REQUEST
 			)
 				known(key as Node, "slot");
 		}

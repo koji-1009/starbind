@@ -1089,6 +1089,27 @@ import C from "./C.astro";
 			}),
 		).toEqual([twice("w", "i", "C.astro:4", "C", 4)]);
 	});
+
+	test("what follows a `<template>` renders for certain; a component in one is not in the document", async () => {
+		const page = (markup: string) => `---
+import C from "./C.astro";
+---
+${markup}`;
+		expect(
+			await check({
+				"C.astro": `<template></template><p id="own"></p>`,
+				"page.astro": page("<C /><C />"),
+			}),
+		).toEqual([
+			`4: id "own" renders twice on this page: <p> at C.astro:1 through <C> on line 4, and <p> at C.astro:1 through <C> on line 4.`,
+		]);
+		expect(
+			await check({
+				"C.astro": `<p id="own"></p>`,
+				"page.astro": page("<template><C /></template><C />"),
+			}),
+		).toEqual([]);
+	});
 });
 
 describe("import.meta.env", () => {

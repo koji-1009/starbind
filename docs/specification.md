@@ -84,7 +84,7 @@ Unknown HTML is:
 - a `<slot>`;
 - a component, whose template the types do not read.
 
-It may be any HTML, so it may leave markup unfinished: a comment, an element whose content is text, a tag, `<svg>` or `<math>`. Whether the browser makes an element of what follows, and in which namespace, is then not known. So every element after it is nullable, typed in each namespace it may be made in ([Tag types and namespaces](#tag-types-and-namespaces)), and renders for certain nowhere ([Ids rendered twice](#ids-rendered-twice)).
+It may be any HTML, so it may leave markup unfinished: a comment, an element whose content is text, a tag, `<svg>` or `<math>`. Whether the browser makes an element of what follows, and in which namespace, is then not known. So every element after it is nullable, typed in each namespace it may be made in ([Tag types and namespaces](#tag-types-and-namespaces)), and renders for certain nowhere ([Ids rendered twice](#ids-rendered-twice)). In an element the template writes as `<template>…</template>`, it may also end that element, so the elements after the `</template>` are typed in each namespace they may be made in, whatever comes between that HTML and the `</template>`.
 
 Not unknown HTML:
 
@@ -95,7 +95,7 @@ Not unknown HTML:
 
 ### Markup left unfinished
 
-What `set:html` renders when its value is a build-time constant binds nothing, but is read as the browser reads it. Markup it leaves unfinished (an element whose content is text, such as `<textarea>`; a comment; a tag; an end tag) is finished by what follows it, and the browser makes no elements of what follows until then: after `<Fragment set:html="<!--" />`, the markup up to a `-->` is a comment.
+What `set:html` renders when its value is a build-time constant binds nothing, but is read as the browser reads it. Markup it leaves unfinished (an element whose content is text, such as `<textarea>`; a comment; a tag; an end tag) is finished by what follows it, and the browser makes no elements of what follows until then: after `<Fragment set:html="<!--" />`, the markup up to a `-->` is a comment. An end tag in a `<template>` closes no element around the `<template>`: after `<div><template><Fragment set:html="</div>" />`, the markup up to `</template>` is still in the `<template>`.
 
 What may render any number of times (`{items.map(() => …)}`, markup passed to a function) is read as the browser reads it rendered any number of times:
 
@@ -137,7 +137,7 @@ Each tag is typed by your project's `lib.dom`, in the namespace the browser pars
 - An HTML breakout tag inside SVG or MathML (`<p>`, `<span>`, `<div>`, `<font>` with `color`, `face` or `size`, and the like) closes the SVG and MathML elements it is in, up to one whose content is HTML. Where such a tag may or may not render (`{a && <p />}`), the elements after it are typed by both namespaces; one that never renders closes nothing.
 - Consequently, `<a>` is `HTMLAnchorElement` in HTML and `SVGAElement` inside `<svg>`.
 - After unknown HTML, which may leave `<svg>` or `<math>` open ([Unknown HTML](#unknown-html)), an element is typed in each namespace the browser may make it in: `<button>` is `HTMLButtonElement | SVGElement | MathMLElement`. A breakout tag stays HTML, and leaves the browser in HTML, until an end tag may close an element that HTML left open.
-- After unknown HTML, the end tag of `<svg>`, `<math>`, or an element in them whose content is HTML (`<foreignObject>`) may close one that HTML left open, so the elements after it are typed in each namespace: in `<svg>{icon}</svg><a id="x" />`, `</svg>` may close an `<svg>` of `icon`, and `<a>` be in the outer one. It does not where it closes an element opened since (`{icon}<p /><svg></svg><a id="x" />`), or where an HTML element opened since is still open, in which the browser ignores it. The end tag of any other element is taken to close no such element.
+- After unknown HTML, the end tag of `<svg>`, `<math>`, or an element in them whose content is HTML (`<foreignObject>`) may close one that HTML left open, so the elements after it are typed in each namespace: in `<svg>{icon}</svg><a id="x" />`, `</svg>` may close an `<svg>` of `icon`, and `<a>` be in the outer one. It does not where it closes an element opened since (`{icon}<p /><svg></svg><a id="x" />`), or where an HTML element opened since is still open, in which the browser ignores it. The end tag of any other element is taken to close no such element, but for the `</template>` of an element the template writes as `<template>…</template>` with unknown HTML in it; that of a `<template>` named by a constant (`const T = "template";` and `<T>`) or opened by `set:html` is as any other.
 
 ## Unions and repeated ids
 
