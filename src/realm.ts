@@ -165,6 +165,11 @@ class Edits {
 		this.#edits.push({ from, to, before, after });
 	}
 
+	/** As `wrap`, around those there are. */
+	wrapAll(from: number, to: number, before: string, after: string) {
+		this.#edits.unshift({ from, to, before, after });
+	}
+
 	/** Puts `text` in place of the code from `from` to `to`. */
 	replace(from: number, to: number, text: string) {
 		this.#edits.push({ from, to, before: text });
@@ -819,7 +824,7 @@ export class Realm {
 					edits.code.slice((right as Node).start, (right as Node).end),
 				)
 			)
-				edits.wrap(
+				edits.wrapAll(
 					(right as Node).start,
 					(right as Node).end,
 					"$sbOr(()=>(",
@@ -831,7 +836,7 @@ export class Realm {
 		};
 		visit(id as Node);
 		if ((id as Node).type !== "Identifier")
-			edits.wrap((init as Node).start, (init as Node).end, "$sbFrom(", ")");
+			edits.wrapAll((init as Node).start, (init as Node).end, "$sbFrom(", ")");
 	}
 
 	/**
@@ -876,8 +881,9 @@ export class Realm {
 								: partsOf(value);
 						}, lost),
 					ownKeys: () => {
+						const keys = Reflect.ownKeys(object);
 						copied = object;
-						return Reflect.ownKeys(object);
+						return keys;
 					},
 					getOwnPropertyDescriptor: (_, key) => ({
 						configurable: true,
@@ -912,7 +918,9 @@ export class Realm {
 						// The rest of what is known as it is, a frame's props, is too.
 						if (this.hooks.isKnown(from)) taken = this.hooks.passed(value);
 					}
-					if (taken !== PART) given.set(name, taken);
+					// Vite gives `undefined` for an import not known.
+					if (taken !== PART && !evaluation.getStore()?.unknown)
+						given.set(name, taken);
 				},
 			});
 		}

@@ -628,6 +628,59 @@ const { e, f } = { e: "e", f: make() };
 			]);
 		});
 
+		test("a `const` destructures what it awaits, alone or in an expression", async () => {
+			const parsed = await parse(
+				`---
+const { a } = await Promise.resolve({ a: "a" });
+const { default: b } = await import("./b.ts");
+const { c } = (await Promise.resolve(false)) ? { c: "no" } : { c: "c" };
+const { d } = (await Promise.resolve(null)) ?? { d: "d" };
+---
+<p id={a}></p>
+<p id={b}></p>
+<p id={c}></p>
+<p id={d}></p>`,
+				{ "b.ts": `export default "b";` },
+			);
+			expect(parsed.diagnostics).toEqual([]);
+			expect(ids(parsed)).toEqual([
+				["a", "a"],
+				["b", "b"],
+				["c", "c"],
+				["d", "d"],
+			]);
+		});
+
+		test("an import not known is not known to what a `const` with other names takes from it: no `undefined`, and no default", async () => {
+			const parsed = await parse(
+				`---
+import { PREFIX } from "./labels.ts";
+const prefix = PREFIX, id = \`\${prefix}-a\`;
+const { own = "main", tag } = { own: PREFIX, tag: "tag" };
+const [item] = [PREFIX];
+const { a, ...rest } = Astro.props, after = "after";
+---
+<p id={id}></p>
+<p id={prefix}></p>
+<p id={own}></p>
+<p id={tag}></p>
+<p id={item}></p>
+<p id={after}></p>`,
+				{
+					"labels.ts": `export const YEAR = new Date().getFullYear();\nexport const PREFIX = "p" + YEAR;`,
+				},
+			);
+			expect(parsed.diagnostics).toEqual([]);
+			expect(ids(parsed)).toEqual([
+				["id", "{id}"],
+				["prefix", "{prefix}"],
+				["own", "{own}"],
+				["tag", "{tag}"],
+				["item", "{item}"],
+				["after", "after"],
+			]);
+		});
+
 		test("what is not known may change the objects the names of its `const` have so far: what is read of them after it is not known; what a pattern takes after it is", async () => {
 			const parsed = await parse(`---
 const { make } = Astro.props;
