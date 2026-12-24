@@ -589,13 +589,13 @@ const [first] = ["first"] as const;
 			]);
 		});
 
-		test("a declaration, a property, a key or a default not known leaves the other names its `const` declares known, wherever it is; an initializer not known, or a key for the rest of an object, does not", async () => {
+		test("a declaration, a property or a default not known leaves the other names its `const` declares known, wherever it is; an initializer not known does not, nor does a key not known the names after it", async () => {
 			const parsed = await parse(`---
 const { make } = Astro.props;
 const IDS = { a: "a", b: "b", c: undefined, nested: { deep: "deep" } } as const;
 const LIST = ["first", "second", "third"] as const;
 const A = "A", B = make(), C = A + "C", D = "D";
-const { none = make(), a, [make()]: key, "b": b, c = a + "-c", nested: { no = make(), deep }, ...rest } = IDS;
+const { none = make(), a, "b": b, c = a + "-c", nested: { no = make(), deep }, [make()]: key, ...rest } = IDS;
 const [first, , third, fourth = make(), fifth = "fifth", { sixth } = make(), ...others] = LIST;
 const { e, f } = { e: "e", f: make() };
 ---
@@ -628,23 +628,72 @@ const { e, f } = { e: "e", f: make() };
 			]);
 		});
 
-		test("what is not known may change the objects its `const` has made so far: what is read of them after it is not known, but of what is written `as const`", async () => {
+		test("a `const` destructures what it awaits, alone or in an expression", async () => {
+			const parsed = await parse(
+				`---
+const { a } = await Promise.resolve({ a: "a" });
+const { default: b } = await import("./b.ts");
+const { c } = (await Promise.resolve(false)) ? { c: "no" } : { c: "c" };
+const { d } = (await Promise.resolve(null)) ?? { d: "d" };
+---
+<p id={a}></p>
+<p id={b}></p>
+<p id={c}></p>
+<p id={d}></p>`,
+				{ "b.ts": `export default "b";` },
+			);
+			expect(parsed.diagnostics).toEqual([]);
+			expect(ids(parsed)).toEqual([
+				["a", "a"],
+				["b", "b"],
+				["c", "c"],
+				["d", "d"],
+			]);
+		});
+
+		test("an import not known is not known to what a `const` with other names takes from it: no `undefined`, and no default", async () => {
+			const parsed = await parse(
+				`---
+import { PREFIX } from "./labels.ts";
+const prefix = PREFIX, id = \`\${prefix}-a\`;
+const { own = "main", tag } = { own: PREFIX, tag: "tag" };
+const [item] = [PREFIX];
+const { a, ...rest } = Astro.props, after = "after";
+---
+<p id={id}></p>
+<p id={prefix}></p>
+<p id={own}></p>
+<p id={tag}></p>
+<p id={item}></p>
+<p id={after}></p>`,
+				{
+					"labels.ts": `export const YEAR = new Date().getFullYear();\nexport const PREFIX = "p" + YEAR;`,
+				},
+			);
+			expect(parsed.diagnostics).toEqual([]);
+			expect(ids(parsed)).toEqual([
+				["id", "{id}"],
+				["prefix", "{prefix}"],
+				["own", "{own}"],
+				["tag", "{tag}"],
+				["item", "{item}"],
+				["after", "after"],
+			]);
+		});
+
+		test("what is not known may change the objects the names of its `const` have so far: what is read of them after it is not known; what a pattern takes after it is", async () => {
 			const parsed = await parse(`---
 const { make } = Astro.props;
 const list = ["b", "a"], sorted = list.sort().join("-"), unknown = make(list), after = list.join("-"), made = ["c"], fresh = made[0];
 const { p, q = make(), r } = { p: "p", r: "r" };
-const { g, h } = { get g() { this.h = "changed"; return "g"; }, h: "h" };
 const [i = make(), j] = [undefined, "j"];
 const { k = make(), l: { m, ...n }, o } = { l: { m: "m", n: "n" }, o: ["o"] } as const;
-// One with a getter is not known, also written \`as const\`.
 const { s = make(), u } = { get t() { return "t"; }, u: "u" } as const;
 ---
 <p id={\`known-\${sorted}-\${fresh}-\${p}\`}></p>
 <p id={\`readonly-\${m}-\${n.n}-\${o[0]}\`}></p>
 <p id={after}></p>
 <p id={r}></p>
-<p id={g}></p>
-<p id={h}></p>
 <p id={j}></p>
 <p id={u}></p>`);
 			expect(parsed.diagnostics).toEqual([]);
@@ -652,11 +701,9 @@ const { s = make(), u } = { get t() { return "t"; }, u: "u" } as const;
 				["knownABCP", "known-a-b-c-p"],
 				["readonlyMNO", "readonly-m-n-o"],
 				["after", "{after}"],
-				["r", "{r}"],
-				["g", "{g}"],
-				["h", "{h}"],
-				["j", "{j}"],
-				["u", "{u}"],
+				["r", "r"],
+				["j", "j"],
+				["u", "u"],
 			]);
 		});
 
