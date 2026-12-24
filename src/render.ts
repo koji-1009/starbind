@@ -176,7 +176,7 @@ const PRIMITIVE = new Set([
 ]);
 /** What may give one of those, a call of `String`, or the name of a `const` bound to either. */
 const MAY_BE_TEXT =
-	/^(Binary|Call|Conditional|Logical|Unary)Expression$|^(Identifier|TemplateLiteral)$/;
+	/^(Binary|Call|Conditional|Logical|Unary|Update)Expression$|^(Identifier|TemplateLiteral)$/;
 
 type Call = (...args: never[]) => unknown;
 
@@ -1089,6 +1089,11 @@ export class Renderer {
 				return;
 			}
 			if (!isNode(node)) return;
+			if (
+				constants.has(inHole) &&
+				!/^(Conditional|Logical|Parenthesized)Expression$/.test(node.type)
+			)
+				inHole = null;
 			if (reads === "html" && node.type !== "ParenthesizedExpression") {
 				const text = textIf(node);
 				if (text !== "null")
@@ -1162,7 +1167,8 @@ export class Renderer {
 						body.end,
 						`{return $sb.body(${k},${params.join()})}`,
 					);
-					return visit(body.body, null, []);
+					visitStatements(statements);
+					return;
 				}
 			}
 			if (node.type === "ParenthesizedExpression")
@@ -1200,29 +1206,6 @@ export class Renderer {
 					if (value !== test) visit(value, inHole, shadowed, reads);
 				return;
 			}
-			// A `const` of the frontmatter, which a `{…}` may write the name of.
-			if (
-				node.type === "VariableDeclaration" &&
-				node.kind === "const" &&
-				shadowed.length === 0
-			) {
-				for (const d of node.declarations as Node[]) {
-					const value = d.init as Node;
-					if (
-						(d.id as Node).type !== "Identifier" ||
-						!MAY_BE_TEXT.test(strip(value)?.type ?? "") ||
-						writesMarkup(value) ||
-						awaits(value)
-					) {
-						visit(d, inHole, shadowed);
-						continue;
-					}
-					const k = newHole(value.start, null);
-					edits.wrap(value.start, value.end, `$sb.value(${k},()=>(`, "))");
-					visit(value, this.holes[k] as Hole, shadowed, "html");
-				}
-				return;
-			}
 			const names = [...shadowed];
 			if (FUNCTIONS.has(node.type) || node.type === "StaticBlock")
 				names.push(...namesDeclaredBy(node));
@@ -1237,6 +1220,32 @@ export class Renderer {
 			// The key of a class's property is code around it.
 			for (const [key, value] of Object.entries(node))
 				visit(value, inHole, key === "key" ? shadowed : names, inner);
+		};
+
+		/** The holes of the values of `const`s, forked on the tests that choose the value alone. */
+		const constants = new Set<Hole | null>();
+		/** Statements the realm runs, which binds their names: a `{…}` may write that of a `const`. */
+		const visitStatements = (statements: Node[]) => {
+			for (const statement of statements)
+				for (const d of statement.type === "VariableDeclaration" &&
+				statement.kind === "const"
+					? (statement.declarations as Node[])
+					: [statement]) {
+					const value = d.init as Node;
+					if (
+						(d.id as Node | null | undefined)?.type !== "Identifier" ||
+						!MAY_BE_TEXT.test(strip(value)?.type ?? "") ||
+						writesMarkup(value) ||
+						awaits(value)
+					) {
+						visit(d, null, []);
+						continue;
+					}
+					const k = newHole(value.start, null);
+					edits.wrap(value.start, value.end, `$sb.value(${k},()=>(`, "))");
+					constants.add(this.holes[k] as Hole);
+					visit(value, this.holes[k] as Hole, [], "html");
+				}
 		};
 
 		const visitHole = (e: Node, shadowed: string[]) => {
@@ -1296,7 +1305,7 @@ export class Renderer {
 			)
 				known(key as Node, "slot");
 		}
-		visit(module.program.body, null, []);
+		visitStatements(module.program.body as Node[]);
 	}
 }
 

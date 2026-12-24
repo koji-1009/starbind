@@ -936,8 +936,10 @@ export class Realm {
 						// The rest of what is known as it is, a frame's props, is too.
 						if (this.hooks.isKnown(from)) taken = this.hooks.passed(value);
 					}
-					if (taken === SOME_TEXT)
+					if (taken === SOME_TEXT) {
+						lost();
 						this.#bind(scope, name, taken, binders.get(name) as Binder);
+					}
 					// Vite gives `undefined` for an import not known.
 					else if (taken !== PART && !evaluation.getStore()?.unknown)
 						given.set(name, taken);

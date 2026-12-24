@@ -2421,6 +2421,7 @@ ${source}`,
 				"const full = label + 1;",
 				'const full = label + 1, other = "other";',
 				"const full = String(label);",
+				"let i = label;\nconst full = i++;",
 				`const full = label ? \`\${label} | Site\` : "Site";`,
 				`const name = \`\${label}\`;\nconst full = name;`,
 				`const full = label ? \`\${label} | \${SITE}\` : SITE;`,
@@ -2448,6 +2449,45 @@ ${source}`,
 						`${source}<button id="after"></button>`,
 					),
 					source,
+				).toEqual([["after", HTML, false]]);
+		});
+
+		test("may have been given its value by code that changes the objects its `const` has so far", async () => {
+			const parsed = await parse(`---
+const words = "a b c".split(" "), full = Astro.props.on ? words.shift() : "", rest = words.join("-");
+---
+<p id={rest}></p>`);
+			expect(ids(parsed)).toEqual([["rest", "{rest}"]]);
+		});
+
+		test("in a block is read by its code alone:whether the code returns by it is not known", async () => {
+			for (const frontmatter of [
+				`for (const old of ["a"]) { const isOld = label === old; if (isOld) return Astro.redirect("/new"); }`,
+				`try { const slug = String(label); if (!slug) return Astro.redirect("/404"); } catch {}`,
+				`{ const n = Number(label) + 1; if (n === 2) return Astro.redirect("/2"); }`,
+			])
+				expect(
+					await bindingsOf(frontmatter, `<button id="after"></button>`),
+					frontmatter,
+				).toEqual([["after", HTML, true]]);
+		});
+
+		test("is looked for in what its tests choose, not in each way the tests in a call, an array or an object go", async () => {
+			const classes = Array.from(
+				{ length: 30 },
+				(_, i) => `f.c${i} && "c${i}"`,
+			);
+			for (const list of [
+				`f("btn", ${classes})`,
+				`[${classes}].filter(Boolean).join(" ")`,
+				`label ? [${classes}] : { list: [${classes}] }`,
+			])
+				expect(
+					await bindingsOf(
+						`const full = ${list};`,
+						`<button id="after" class={full}></button>`,
+					),
+					list,
 				).toEqual([["after", HTML, false]]);
 		});
 
