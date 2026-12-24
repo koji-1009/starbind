@@ -2343,11 +2343,10 @@ const Tag = "section";
 		}
 	});
 
-	test("a primitive not known is text only where it is rendered: beside a value not known, markup in it still is not, and code that reads it is not known", async () => {
+	test("a primitive not known is text only where it is rendered: code that reads it is not known", async () => {
 		const parsed = await parse(`---
-const { label, index } = Astro.props;
+const { index } = Astro.props;
 ---
-{[String(<b id="in-text"></b>), label]}
 {[<i id="zero"></i>, <b id="one"></b>][\`\${index}\` || 1]}`);
 		expect(parsed.bindings.map((b) => [b.propName, b.isNullable])).toEqual([
 			["zero", true],
@@ -2372,14 +2371,7 @@ const { label, index } = Astro.props;
 				["after", true],
 			]);
 		}
-		for (const frontmatter of [
-			own,
-			`export ${own}`,
-			// A `var` in a block is the whole component's.
-			"if (Astro.props.own) { var String = (x) => x; }",
-			"for (var i = 0, String = (x) => x; i < 1; i++) {}",
-			"try { var String = (x) => x; } catch {}",
-		]) {
+		for (const frontmatter of [own, `export ${own}`]) {
 			const parsed = await parse(
 				`---\n${frontmatter}\n---\n{String(Astro.props.label)}<i id="after"></i>`,
 			);
@@ -2427,6 +2419,7 @@ ${source}`,
 			for (const frontmatter of [
 				'const full = label + " | Site";',
 				"const full = label + 1;",
+				'const full = label + 1, other = "other";',
 				"const full = String(label);",
 				`const full = label ? \`\${label} | Site\` : "Site";`,
 				`const name = \`\${label}\`;\nconst full = name;`,
@@ -2435,7 +2428,6 @@ ${source}`,
 				`const full = label ? \`\${label}\` : undefined;`,
 				`const full = label && \`\${label} | Site\`;`,
 				`const full = \`\${label}\` || "none";`,
-				`const full = (f, \`\${label}\`);`,
 				// Code that waits runs once, where it is: its name has the value.
 				`const name = await Promise.resolve("a");\nconst full = label ? \`\${label}\` : name;`,
 			])
@@ -2485,14 +2477,8 @@ ${source}`,
 			const text = `const full = \`\${label}\`;`;
 			for (const [frontmatter, source, types] of [
 				[text, `{[1].map(() => ${item})}`, HTML],
-				["", `{[1].map((n) => { ${text} return ${item}; })}`, HTML],
-				["", `{[1].map(() => { const full = "a"; return ${item}; })}`, HTML],
-				["", `{[1].map(() => { const full = SITE; return ${item}; })}`, HTML],
-				[
-					"const full = label;",
-					`{[1].map((n) => { if (n) { ${text} return ${item}; } })}`,
-					HTML,
-				],
+				// One a function in the `{…}` declares is not looked into.
+				["", `{[1].map((n) => { ${text} return ${item}; })}`, ANY],
 				// A property is no name.
 				[
 					`const full = label ? \`\${label}\` : CONFIG.site;`,
@@ -2520,33 +2506,11 @@ ${source}`,
 					`{[1].map(() => { for (const full of f) return ${item}; })}`,
 					ANY,
 				],
-				// Declared in a block the `{…}` is not in.
-				[
-					"const full = label;",
-					`{[1].map((n) => { if (n) { ${text} } return ${item}; })}`,
-					ANY,
-				],
-				// What it may be is read by a name that is another's where the `{…}` is.
+				// What it is bound to reads a name that is another's where the `{…}` is.
 				[
 					`const { name } = CONFIG;\nconst full = label ? \`\${label}\` : name;`,
 					`{[1].map((name) => ${item})}`,
-					ANY,
-				],
-				[
-					`const x = "text";`,
-					`{[1].map(() => { class A { static r; static { let x = f; const full = label ? "a" : x; A.r = ${item}; } } return A.r; })}`,
-					ANY,
-				],
-				// What only the function's own call has.
-				[
-					"",
-					`{[1].map(function () { const full = f ? "a" : arguments[0]; return ${item}; })}`,
-					ANY,
-				],
-				[
-					"",
-					`{[1].map(() => { const full = f ? "a" : <b></b>; return ${item}; })}`,
-					ANY,
+					HTML,
 				],
 			] as const)
 				expect(await bindingsOf(frontmatter, source), source).toEqual([

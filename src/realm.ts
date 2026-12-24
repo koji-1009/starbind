@@ -127,6 +127,8 @@ export function opaque(value: object): object {
 
 /** A value not known, a prop's or a name's: reading it is not known. */
 export const NOT_KNOWN = opaque({});
+/** A primitive not known, a name's: reading it is not known, but for `isText`. */
+export const SOME_TEXT = opaque({});
 
 /**
  * Leaves out the functions an object holds by the names that match: each is read as the function
@@ -632,6 +634,7 @@ export class Realm {
 		const global = vm.runInContext("globalThis", this.context);
 		this.#global = global;
 		global.$sb = this.helpers;
+		this.helpers.String = global.String;
 		// What gives another value for the same arguments: chance, the clock and the machine's time
 		// zone, the locale.
 		// Node has `Temporal` from 26.
@@ -803,9 +806,24 @@ export class Realm {
 		}
 		Object.defineProperty(scope, name, {
 			configurable: true,
-			get: () => (bound === NOT_KNOWN ? unknown() : bound),
+			get: () =>
+				bound === NOT_KNOWN || (bound === SOME_TEXT && !this.#asksText)
+					? unknown()
+					: bound,
 			set: unknown,
 		});
+	}
+
+	#asksText = false;
+	/** Whether the name that `read` reads is bound to a primitive not known. */
+	isText(read: () => unknown): boolean {
+		this.#asksText = true;
+		const isText = attempt(
+			() => read() === SOME_TEXT,
+			() => false,
+		);
+		this.#asksText = false;
+		return isText;
 	}
 
 	readonly #passed = new WeakSet<Node>();
@@ -918,8 +936,10 @@ export class Realm {
 						// The rest of what is known as it is, a frame's props, is too.
 						if (this.hooks.isKnown(from)) taken = this.hooks.passed(value);
 					}
+					if (taken === SOME_TEXT)
+						this.#bind(scope, name, taken, binders.get(name) as Binder);
 					// Vite gives `undefined` for an import not known.
-					if (taken !== PART && !evaluation.getStore()?.unknown)
+					else if (taken !== PART && !evaluation.getStore()?.unknown)
 						given.set(name, taken);
 				},
 			});
@@ -949,6 +969,7 @@ export class Realm {
 		if (
 			typeof value === "object" &&
 			value !== null &&
+			value !== SOME_TEXT &&
 			!Object.isFrozen(value)
 		) {
 			const prototype = Object.getPrototypeOf(value);
