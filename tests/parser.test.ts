@@ -1412,19 +1412,27 @@ const { LATER } = await import("./later.ts");
 			test("may be a Vite plugin's, which does not end the transform of a component: it is Astro's to wait for", async () => {
 				// The server waits for it as it closes.
 				const closing = Promise.withResolvers<null>();
+				const begun = Promise.withResolvers<void>();
 				const stuck = await project({
 					vite: {
 						plugins: [
 							{
 								name: "stuck",
-								transform: (_, id) =>
-									id.endsWith("/T.astro") ? closing.promise : null,
+								transform(_, id) {
+									if (!id.endsWith("/T.astro")) return null;
+									begun.resolve();
+									return closing.promise;
+								},
 							},
 						],
 					},
 				});
 				try {
-					expect(await ending(() => stuck.parse(`<p id="a"></p>`))).toEqual({
+					const parsed = stuck.parse(`<p id="a"></p>`);
+					await begun.promise;
+					// Node says so though the server's answer has not come: nothing goes on that brings it.
+					process.emit("beforeExit", 0);
+					expect(await parsed).toEqual({
 						bindings: [],
 						diagnostics: [],
 						counted: [],

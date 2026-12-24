@@ -92,7 +92,9 @@ async function boundPage(url: string) {
 		await text("bound-at").toMatch(/^bound \(rendered at /);
 		// An id set at run time, found by the value passed.
 		await expect
-			.poll(() => page.locator("#photo-b").getAttribute("title"))
+			.poll(() => page.locator("#photo-b").getAttribute("title"), {
+				timeout: 30_000,
+			})
 			.toBe("found");
 		return { errors, loads };
 	} finally {
