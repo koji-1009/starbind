@@ -99,7 +99,6 @@ export default function starbind(): AstroIntegration {
 	 */
 	let typesPath: string;
 	let astroConfig: AstroConfig;
-	let timestamp = -1;
 	/** `astro dev`: an error in the types fails no start; loading the module shows it. */
 	let dev: boolean;
 	/**
@@ -206,11 +205,13 @@ export default function starbind(): AstroIntegration {
 	 * Checks every template and page, and writes the declarations: each template's diagnostics
 	 * and bindings, rendered by Astro on its own, then each component's and each page's, with the
 	 * components it renders.
-	 * It ends, with an error, once the templates run in another server.
+	 * It ends, with an error, once the templates run in another server. `templatesRead` is called
+	 * once each has been rendered on its own: nothing after it changes what their modules hold.
 	 */
 	async function check(
 		server: Server,
 		logger: AstroIntegrationLogger,
+		templatesRead = () => {},
 	): Promise<void> {
 		const files: string[] = [];
 		// Where srcDir holds node_modules, a package's components are not the project's.
@@ -288,6 +289,7 @@ export default function starbind(): AstroIntegration {
 			for (const file of present) server.watch(file);
 			checked = found;
 			failure = undefined;
+			renew(before);
 			const declarations = blocks.join("\n");
 			// Left as it is when they do not change: an editor reads it again each time it is written.
 			const written = await fs.readFile(typesPath, "utf8").catch(() => null);
@@ -300,6 +302,9 @@ export default function starbind(): AstroIntegration {
 				// node:fs throws only Errors.
 				logger.error((err as Error).message);
 			}
+			// A change is weighed against these now; those the pages read are known once they are checked.
+			for (const file of [...templates.files(), ...read]) watched.add(file);
+			templatesRead();
 			// What each counts, before any is reported: one leaves out what another in it reports.
 			const components: [string, Combined][] = [];
 			for (const absFile of nesting) {
@@ -334,7 +339,6 @@ export default function starbind(): AstroIntegration {
 			watched = new Set([...templates.files(), ...read]);
 		} finally {
 			await templates.close();
-			renew(before);
 		}
 		const messages = [...reported.values()].flat();
 		if (!dev && messages.length > 0)
@@ -342,16 +346,28 @@ export default function starbind(): AstroIntegration {
 	}
 
 	/**
-	 * The steps of the dev server, one after another: each reads the files after the one before
-	 * it has written, so the last change is the one written, and weighs a change against the
-	 * files the imports name as the one before it left them.
+	 * The checks of the dev server, one after another: each reads the files after the one before
+	 * it has written, so the last change is the one written.
 	 */
-	let steps = Promise.resolve();
+	let checks = Promise.resolve();
+	/** The same, each until it has read the templates: what their modules hold is then known. */
+	let reads = Promise.resolve();
 
-	function queued<T>(step: () => Promise<T>): Promise<T> {
-		const done = steps.then(step);
-		steps = done.then(() => {});
-		return done;
+	/**
+	 * Has the dev server check after the checks before, where that is `needed` then: a change is
+	 * weighed against the files the imports name as the check before left them.
+	 */
+	function queueCheck(
+		server: Server | undefined,
+		logger: AstroIntegrationLogger,
+		needed = () => true,
+	): void {
+		const { promise, resolve } = Promise.withResolvers<void>();
+		reads = reads.then(() => (needed() ? promise : undefined));
+		checks = checks.then(async () => {
+			if (needed()) await checkInDev(server, logger, resolve);
+			resolve();
+		});
 	}
 
 	/**
@@ -361,10 +377,11 @@ export default function starbind(): AstroIntegration {
 	async function checkInDev(
 		server: Server | undefined,
 		logger: AstroIntegrationLogger,
+		templatesRead: () => void,
 	): Promise<void> {
 		if (server === undefined || server !== running()) return;
 		try {
-			await check(server, logger);
+			await check(server, logger, templatesRead);
 		} catch (err) {
 			if (server !== running()) return;
 			// An error of starbind's own names it, for a build; here the logger does, and `load`.
@@ -396,17 +413,17 @@ export default function starbind(): AstroIntegration {
 						accepted: !dev,
 					};
 					servers.push(server);
-					// The browser's request for a component's module waits for the check of the last change.
-					// Nothing else that loads one does (`load`).
+					// The browser's request for a component's module waits until the templates are read after
+					// the last change. Nothing else that loads one does (`load`).
 					s.middlewares.use(async (req, _, next) => {
-						if (req.url?.includes(VIRTUAL_PREFIX)) await steps;
+						if (req.url?.includes(VIRTUAL_PREFIX)) await reads;
 						next();
 					});
 					// Vite calls it once every plugin has been given the server.
 					return () => {
 						const waits = server.started && !server.accepted;
 						server.accepted = true;
-						if (waits) queued(() => checkInDev(server, logger));
+						if (waits) queueCheck(server, logger);
 					};
 				},
 			},
@@ -421,7 +438,7 @@ export default function starbind(): AstroIntegration {
 				// Where an adapter starts the server as it is given it, the check begins once the plugins
 				// after it have been given the server too.
 				if (!server.accepted) return;
-				if (dev) queued(() => checkInDev(server, logger));
+				if (dev) queueCheck(server, logger);
 				else await check(server, logger);
 			},
 			// Vite calls it as a server closes, also one a plugin refuses as it starts: the types are
@@ -432,11 +449,11 @@ export default function starbind(): AstroIntegration {
 					({ environments }) => environments.client !== this.environment,
 				);
 				const server = running();
-				if (server !== before) queued(() => checkInDev(server, logger));
+				if (server !== before) queueCheck(server, logger);
 			},
 			// Vitest calls it once its server has started, and waits for it to run the tests, whose code
 			// waits for no check: the first may still go on.
-			configureVitest: () => steps,
+			configureVitest: () => checks,
 			resolveId: {
 				filter: { id: new RegExp(`^${VIRTUAL_PREFIX}`) },
 				handler: (id) => `\0${id}`,
@@ -490,22 +507,19 @@ export default function starbind(): AstroIntegration {
 				// After Vite's own plugins, which add the modules whose `import.meta.glob` finds an added
 				// or removed file.
 				order: "post",
-				handler({ file, timestamp: at, modules }) {
+				handler({ file, modules }) {
 					const server = running();
-					// Of the modules the browser runs, the check reads none.
-					const found = this.environment === server?.templates ? modules : [];
-					queued(async () => {
-						if (
-							!isSourceFile(file) &&
-							!watched.has(file) &&
-							!found.some((m) => m.file !== null && watched.has(m.file))
-						)
-							return;
-						// The hook runs once per environment for one change: check once.
-						if (at === timestamp) return;
-						timestamp = at;
-						await checkInDev(server, logger);
-					});
+					// The hook runs once per environment for one change: check once. Of the modules the
+					// browser runs, the check reads none.
+					if (this.environment === server?.templates)
+						queueCheck(
+							server,
+							logger,
+							() =>
+								isSourceFile(file) ||
+								watched.has(file) ||
+								modules.some((m) => m.file !== null && watched.has(m.file)),
+						);
 					// The modules Vite's graph does not link to the file, in this environment.
 					const awaiting = [...(awaitedBy.get(file) ?? [])].flatMap(
 						(id) => this.environment.moduleGraph.getModuleById(id) ?? [],
@@ -603,8 +617,7 @@ export default function starbind(): AstroIntegration {
 						];
 					}),
 				);
-				const server = running();
-				queued(() => checkInDev(server, logger));
+				queueCheck(running(), logger);
 			},
 		},
 	};
