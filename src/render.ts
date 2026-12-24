@@ -22,7 +22,6 @@ import {
 	attempt,
 	type Compile,
 	type Dependencies,
-	declaredNames,
 	FUNCTIONS,
 	inOrder,
 	isNode,
@@ -99,8 +98,6 @@ interface Test {
 	templates: Template[];
 	/** Its value where what the template writes first renders. */
 	first: boolean;
-	/** Whether its value, which `||` and `??` may render, is text. */
-	text: boolean;
 }
 
 /** A `{…}` of a template, with what renders where it is not known. */
@@ -226,9 +223,12 @@ const SELF = "$$self";
 /** The request's result, as the compiler names it in a component's function and in a slot's. */
 const REQUEST = "$$result";
 
-/** The names a function declares for the code in it: its name, parameters and declarations. */
+/**
+ * The names a function, or a class's `static` block, declares for the code in it: its name,
+ * parameters and declarations.
+ */
 function namesDeclaredBy(fn: Node): string[] {
-	const names = (fn.params as Node[]).flatMap(patternNames);
+	const names = ((fn.params ?? []) as Node[]).flatMap(patternNames);
 	if (fn.id) names.push((fn.id as Node).name as string);
 	const visit = (node: unknown): void => {
 		if (Array.isArray(node)) node.forEach(visit);
@@ -248,6 +248,75 @@ function namesDeclaredBy(fn: Node): string[] {
 	visit(fn.body);
 	return names;
 }
+
+/** What a name is declared as: the code it is a name in, and what a `const` binds it to. */
+interface Declaration {
+	scope: Node;
+	init: Node | null;
+}
+
+/** What a `var` in it is a name in. */
+const VAR_SCOPES = new Set([...FUNCTIONS, "StaticBlock"]);
+/** What any other declaration in it is a name in. */
+const BLOCKS = new Set([
+	...VAR_SCOPES,
+	"BlockStatement",
+	"ForStatement",
+	"ForInStatement",
+	"ForOfStatement",
+	"SwitchStatement",
+]);
+
+/** The declarations of a module, by name, wherever they are in it. */
+function declarationsIn(program: Node): Map<string, Declaration[]> {
+	const found = new Map<string, Declaration[]>();
+	const declare = (id: unknown, scope: Node, init: Node | null = null) => {
+		for (const name of patternNames(id as Node | null))
+			found.set(name, [...(found.get(name) ?? []), { scope, init }]);
+	};
+	const visit = (node: unknown, block: Node, fn: Node): void => {
+		if (Array.isArray(node)) for (const item of node) visit(item, block, fn);
+		if (!isNode(node)) return;
+		// An expression's name is declared inside it.
+		if (/^(Function|Class)Declaration$/.test(node.type))
+			declare(node.id, block);
+		else if (/^(Function|Class)Expression$/.test(node.type))
+			declare(node.id, node);
+		if (FUNCTIONS.has(node.type))
+			for (const param of node.params as Node[]) declare(param, node);
+		if (node.type === "CatchClause") declare(node.param, node);
+		if (node.type === "VariableDeclaration")
+			for (const d of node.declarations as Node[]) {
+				const isBound =
+					node.kind === "const" && (d.id as Node).type === "Identifier";
+				declare(
+					d.id,
+					node.kind === "var" ? fn : block,
+					isBound ? (d.init as Node | null) : null,
+				);
+			}
+		const inBlock = BLOCKS.has(node.type) ? node : block;
+		const inFn = VAR_SCOPES.has(node.type) ? node : fn;
+		for (const value of Object.values(node)) visit(value, inBlock, inFn);
+	};
+	visit(program, program, program);
+	return found;
+}
+
+/**
+ * What has its value only where it is written: what the function around it is called with, waits
+ * for or yields, a class's private names; and a function, which is marked there as the source's.
+ */
+const IN_PLACE = new Set([
+	...FUNCTIONS,
+	"AwaitExpression",
+	"ClassExpression",
+	"MetaProperty",
+	"PrivateIdentifier",
+	"Super",
+	"ThisExpression",
+	"YieldExpression",
+]);
 
 /** The nodes of a tree, by type, in the order they start. */
 const nodesByType = new WeakMap<Node, Map<string, Node[]>>();
@@ -550,6 +619,17 @@ export class Renderer {
 		return mark("m") + parts.map((p) => p ?? "").join("") + mark("M");
 	}
 
+	/** Whether a value not known is text: what `values` gives, those it may be, are primitives. */
+	#isText(values: (() => unknown[]) | null) {
+		return (
+			values !== null &&
+			attempt(
+				() => values().every((value) => Object(value) !== value),
+				() => false,
+			)
+		);
+	}
+
 	readonly #helpers = {
 		hole: (k: number, fn: (() => unknown) | null, scope: object) => {
 			const hole = this.holes[k] as Hole;
@@ -582,7 +662,8 @@ export class Renderer {
 				return this.#html(mark("h", k) + before + body + mark("H"));
 			})();
 		},
-		test: (t: number, fn: () => unknown) => {
+		/** `values`: for a value `||` and `??` may render, as `text` is passed them. */
+		test: (t: number, values: (() => unknown[]) | null, fn: () => unknown) => {
 			const frame = this.#frames.at(-1) as Frame;
 			return attempt(fn, () => {
 				if (frame.used.has(t) || frame.fork !== undefined) unknown();
@@ -593,11 +674,11 @@ export class Renderer {
 				}
 				frame.used.add(t);
 				if (!forced) return null;
-				const { tests } = this.holes[frame.hole] as Hole;
-				return (tests.get(t) as Test).text ? TEXT : opaque({});
+				return this.#isText(values) ? TEXT : opaque({});
 			});
 		},
-		text: (fn: () => unknown) => attempt(fn, () => TEXT),
+		text: (values: () => unknown[], fn: () => unknown) =>
+			attempt(fn, () => (this.#isText(values) ? TEXT : unknown())),
 		attr: (k: number, fn: () => unknown) =>
 			attempt(fn, () => this.#html(mark("u", k))),
 		/** The `id` attribute Astro renders for a value: its text in the table, marked. */
@@ -1001,18 +1082,77 @@ export class Renderer {
 			if (id) pieces(value, id);
 			if (isPlain) given.add(value);
 		};
-		/** The names the module declares, and its component: `String` may be one. */
-		const own = new Set((module.program.body as Node[]).flatMap(declaredNames));
+		const declarations = declarationsIn(module.program);
+		/** What a name is declared as for the code at a node: the innermost around it. */
+		const declarationOf = (name: string, { start, end }: Node) =>
+			(declarations.get(name) ?? [])
+				.filter(({ scope }) => scope.start <= start && end <= scope.end)
+				.sort((a, b) => b.scope.start - a.scope.start)[0];
 		/** Whether a node's value can only be a primitive. */
-		const isPrimitive = (value: Node, shadowed: string[]) => {
+		const isPrimitive = (node: Node) =>
+			PRIMITIVE.has(node.type) ||
+			(node.type === "Literal" && !("regex" in node)) ||
+			(node.type === "CallExpression" &&
+				(node.callee as Node).name === "String" &&
+				declarationOf("String", node) === undefined);
+		/** Whether code gives where `at` is what it gives where it is written. */
+		const isSameAt = (code: unknown, at: Node): boolean => {
+			if (Array.isArray(code)) return code.every((c) => isSameAt(c, at));
+			if (!isNode(code)) return true;
+			if (IN_PLACE.has(code.type) || run.includes(code)) return false;
+			if (code.type === "Identifier") {
+				const name = code.name as string;
+				return (
+					name !== "arguments" &&
+					declarationOf(name, code) === declarationOf(name, at)
+				);
+			}
+			if (code.type === "MemberExpression" && !code.computed)
+				return (
+					isSameAt(code.object, at) &&
+					(code.property as Node).type === "Identifier"
+				);
+			return Object.values(code).every((value) => isSameAt(value, at));
+		};
+		/**
+		 * The code of the values an expression may give, but those that can only be primitives. A
+		 * `const` declared before it gives what it is bound to.
+		 */
+		const undecided = (value: Node): Node[] => {
 			const node = strip(value) as Node;
-			return (
-				PRIMITIVE.has(node.type) ||
-				(node.type === "CallExpression" &&
-					(node.callee as Node).name === "String" &&
-					!own.has("String") &&
-					!shadowed.includes("String"))
-			);
+			if (isPrimitive(node)) return [];
+			if (node.type === "SequenceExpression")
+				return undecided((node.expressions as Node[]).at(-1) as Node);
+			if (node.type === "ConditionalExpression")
+				return [node.consequent, node.alternate].flatMap((n) =>
+					undecided(n as Node),
+				);
+			// What `&&` gives of its left side is falsy: a primitive.
+			if (node.type === "LogicalExpression")
+				return [
+					...(node.operator === "&&" ? [] : undecided(node.left as Node)),
+					...undecided(node.right as Node),
+				];
+			if (node.type === "Identifier") {
+				const init = declarationOf(node.name as string, node)?.init;
+				if (init && init.end <= node.start) {
+					const values = undecided(init);
+					if (values.every((v) => isSameAt(v, node))) return values;
+				}
+			}
+			return [node];
+		};
+		/**
+		 * The function that gives the values on which it depends whether what a `{…}` writes is text:
+		 * of a name, those it may have; none for what can only be a primitive. `null` for any other.
+		 */
+		const textIf = (value: Node): string => {
+			const node = strip(value) as Node;
+			if (node.type !== "Identifier" && !isPrimitive(node)) return "null";
+			const values = undecided(node);
+			return values.includes(node)
+				? "null"
+				: `()=>[${values.map((v) => edits.code.slice(v.start, v.end)).join()}]`;
 		};
 
 		/**
@@ -1055,10 +1195,13 @@ export class Renderer {
 				return;
 			}
 			if (!isNode(node)) return;
-			// Astro renders the text of a primitive, not markup in what makes it.
-			if (reads === "html" && isPrimitive(node, shadowed)) {
-				edits.wrap(node.start, node.end, "$sb.text(()=>(", "))");
-				return visit(Object.values(node), null, shadowed);
+			if (reads === "html" && node.type !== "ParenthesizedExpression") {
+				const text = textIf(node);
+				if (text !== "null")
+					edits.wrap(node.start, node.end, `$sb.text(${text},()=>(`, "))");
+				// Astro renders the text of a primitive, not markup in what makes it.
+				if (isPrimitive(node))
+					return visit(Object.values(node), null, shadowed);
 			}
 			// Astro renders each item of an array.
 			if (reads === "html" && node.type === "ArrayExpression")
@@ -1111,7 +1254,6 @@ export class Renderer {
 					const body = fn.body as Node;
 					const params = (fn.params as Node[]).flatMap(patternNames);
 					const statements = body.body as Node[];
-					for (const name of namesDeclaredBy(fn)) own.add(name);
 					const k = this.#bodies.push({ module, params, statements }) - 1;
 					// A `return` before the template's, unless a `catch` may go on past it, returns
 					// for certain once reached by what is known.
@@ -1145,7 +1287,8 @@ export class Renderer {
 							DECIDED[reads].includes(node.operator as string))))
 			) {
 				const test = (node.test ?? node.left) as Node;
-				guard(test, `$sb.test(${test.end},`);
+				const text = reads === "html" ? textIf(test) : "null";
+				guard(test, `$sb.test(${test.end},${text},`);
 				const from = inHole.nested.length;
 				visit(
 					test,
@@ -1158,14 +1301,13 @@ export class Renderer {
 					// `a && X` renders `a` when `a` is falsy; `a || X`, `a ?? X` and `a ? X : Y`
 					// render what they write first when it is truthy.
 					first: node.operator !== "&&",
-					text: reads === "html" && isPrimitive(test, shadowed),
 				});
 				for (const value of Object.values(node))
 					if (value !== test) visit(value, inHole, shadowed, reads);
 				return;
 			}
 			const names = [...shadowed];
-			if (FUNCTIONS.has(node.type)) names.push(...namesDeclaredBy(node));
+			if (VAR_SCOPES.has(node.type)) names.push(...namesDeclaredBy(node));
 			// A class expression's name is declared inside it.
 			if (node.type === "ClassExpression" && node.id)
 				names.push((node.id as Node).name as string);
