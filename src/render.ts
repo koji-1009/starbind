@@ -732,6 +732,22 @@ export class Renderer {
 		for (const item of items) this.#knowAll(item);
 	}
 
+	/** What a component may render of a value it is passed: what an array or a plain object holds. */
+	#contents(value: unknown): unknown[] {
+		return attempt(
+			() => {
+				if (Object(value) !== value || this.#known.has(value as object))
+					return [value];
+				const prototype = Object.getPrototypeOf(value);
+				return Array.isArray(value) ||
+					(prototype && Object.getPrototypeOf(prototype) === null)
+					? Object.values(value as object).flatMap((v) => this.#contents(v))
+					: [value];
+			},
+			() => [value],
+		);
+	}
+
 	/**
 	 * `Astro` as the build knows it: `site`, `generator`, the props and slots of a component a
 	 * page renders, and the route of the page; anything else is not known.
@@ -841,8 +857,9 @@ export class Renderer {
 				if (!ctx.page)
 					return unknownHTML(
 						...Object.values(slots).map((slot) => slot(result)),
-						...Object.values(props as object).map(async (value) =>
-							this.#html((await this.#renderValue(value)) ?? ""),
+						...this.#contents(Object.values(props as object)).map(
+							async (value) =>
+								this.#html((await this.#renderValue(value)) ?? ""),
 						),
 					);
 				if (unnamed !== -1) unknown();

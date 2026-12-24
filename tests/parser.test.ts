@@ -2460,7 +2460,7 @@ const words = "a b c".split(" "), full = Astro.props.on ? words.shift() : "", re
 			expect(ids(parsed)).toEqual([["rest", "{rest}"]]);
 		});
 
-		test("in a block is read by its code alone:whether the code returns by it is not known", async () => {
+		test("in a block is read by its code alone: whether the code returns by it is not known", async () => {
 			for (const frontmatter of [
 				`for (const old of ["a"]) { const isOld = label === old; if (isOld) return Astro.redirect("/new"); }`,
 				`try { const slug = String(label); if (!slug) return Astro.redirect("/404"); } catch {}`,
@@ -3024,6 +3024,26 @@ const { items } = Astro.props;
 			expect(parsed.bindings).toMatchObject([
 				{ propName: "fb", isNullable: true },
 				{ propName: "kept", isNullable: true },
+			]);
+		});
+
+		test("markup in an array or an object in a component's props is nullable, but what a build-time constant leaves out", async () => {
+			const parsed = await parse(
+				`---
+import Card from "./Card.astro";
+import Tabs from "./Tabs.astro";
+const { open } = Astro.props;
+const SHOW = false;
+---
+<Tabs items={[{ label: "A", content: <p id="panel">{open}</p> }, { content: [<p id="second" />] }]} />
+<Card opts={{ left: open && <nav id="left" />, right: SHOW && <nav id="right" />, map: new Map(), none: null }} />`,
+				{ "Card.astro": "<slot />", "Tabs.astro": "<slot />" },
+			);
+			expect(parsed.diagnostics).toEqual([]);
+			expect(parsed.bindings.map((b) => [b.propName, b.isNullable])).toEqual([
+				["panel", true],
+				["second", true],
+				["left", true],
 			]);
 		});
 

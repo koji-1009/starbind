@@ -68,7 +68,7 @@ Ids, as the browser reads them, become camelCase identifiers:
 - **Nullable** (looked up on every access via a live getter; `T | null`): an element that may be absent. That is an element:
   - in any other expression (`{a && …}`, `{a ?? …}`, a function, a variable);
   - among a component's children, which the component renders only through a `<slot>`;
-  - in a component's props (`<Layout sidebar={<nav id="side-nav" />} />`), which the component renders where and if it chooses;
+  - in a component's props (`<Layout sidebar={<nav id="side-nav" />} />`), also in an array or an object there (`<Tabs items={[{ label: "A", content: <p id="panel" /> }]} />`), which the component renders where and if it chooses;
   - in a `<slot>`'s fallback content;
   - after unknown HTML ([Unknown HTML](#unknown-html)).
 - **Live getters.** An element rendered after `bind` is found on access, and no reference to a removed one is kept.
