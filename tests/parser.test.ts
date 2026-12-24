@@ -3149,21 +3149,19 @@ const { items } = Astro.props;
 			}
 		});
 
-		test("</p> and </br> end SVG and MathML, up to an element whose content is HTML", async () => {
+		test("</p> ends SVG and MathML, up to an element whose content is HTML", async () => {
 			const parsed =
 				await parse(`<svg><g><Fragment set:html="</p>" /><a id="after-p"></a></g></svg>
-<math><mrow><Fragment set:html="</br>" /><a id="after-br"></a></mrow></math>
 <svg><foreignObject><math><Fragment set:html="</p>" /></math></foreignObject><a id="outside"></a></svg>`);
 			expect(
 				parsed.bindings.map((b) => [b.propName, b.domTypes, b.isNullable]),
 			).toEqual([
 				["afterP", [dom("a")], false],
-				["afterBr", [dom("a")], false],
 				["outside", [dom("a", "svg")], false],
 			]);
 		});
 
-		test("so they do after HTML not known: what follows a <p> with a value in it is HTML, whatever the <p> is in", async () => {
+		test("so it does after HTML not known: what follows a <p> with a value in it is HTML, whatever the <p> is in", async () => {
 			for (const [source, tag] of [
 				[`<p>{title}</p><button id="x"></button>`, "button"],
 				[`<section><p>{title}</p></section><button id="x"></button>`, "button"],
@@ -3174,10 +3172,6 @@ const { items } = Astro.props;
 				[`<label><p>{title}</p></label><input id="x" />`, "input"],
 				[
 					`<section><p>{title}</p><a href="/">x</a></section><button id="x"></button>`,
-					"button",
-				],
-				[
-					`{text}<Fragment set:html="</br>" /><button id="x"></button>`,
 					"button",
 				],
 			] as const) {

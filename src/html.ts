@@ -229,12 +229,12 @@ export function start(
 
 /**
  * The open elements after an end tag, `tag` in lower case. Among SVG and MathML elements it
- * closes the nearest of that name, and `</p>` and `</br>` close them as an HTML start tag does; in
- * HTML, the nearest HTML element of that name, as in markup whose end tags match its start
- * tags, but none around the `<template>` it is in.
+ * closes the nearest of that name, and `</p>` closes them as an HTML start tag does; in HTML,
+ * the nearest HTML element of that name, as in markup whose end tags match its start tags, but
+ * none around the `<template>` it is in.
  */
 export function end(before: OpenElements, tag: string): OpenElements {
-	const open = tag === "p" || tag === "br" ? leave(before) : before;
+	const open = tag === "p" ? leave(before) : before;
 	for (let i = open.length - 1; i >= 0; i--) {
 		const element = open[i] as OpenElement;
 		if (element.ns === "html") break;
