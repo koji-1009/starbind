@@ -913,17 +913,24 @@ export class Realm {
 				{},
 				{
 					get: (_, key) =>
-						attempt<unknown>(() => {
-							const value = Reflect.get(object, key);
-							return key === Symbol.iterator
-								? value.bind(object)
-								: partsOf(value);
-						}, lost),
-					ownKeys: () => {
-						const keys = Reflect.ownKeys(object);
-						copied = object;
-						return keys;
-					},
+						attempt<unknown>(
+							() => {
+								const value = Reflect.get(object, key);
+								return key === Symbol.iterator
+									? value.bind(object)
+									: partsOf(value);
+							},
+							() => Reflect.get(lost(), key),
+						),
+					ownKeys: () =>
+						attempt(
+							() => {
+								const keys = Reflect.ownKeys(object);
+								copied = object;
+								return keys;
+							},
+							() => Reflect.ownKeys(lost()),
+						),
 					getOwnPropertyDescriptor: (_, key) => ({
 						configurable: true,
 						enumerable: attempt(
