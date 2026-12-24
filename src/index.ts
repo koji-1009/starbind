@@ -134,7 +134,7 @@ export default function starbind(): AstroIntegration {
 	 */
 	const running = () =>
 		servers.findLast(({ started, accepted }) => started && accepted);
-	/** What Astro's compile wrote for each template. Set by astro:config:setup. */
+	/** What Astro's compile wrote for each template, as the environments they run in transformed it. */
 	let compiled: Compiled;
 
 	/**
@@ -452,9 +452,10 @@ export default function starbind(): AstroIntegration {
 			configureServer: {
 				order: "pre",
 				handler(s) {
+					const templates = templateEnvironment(vite, s);
 					const server: Server = {
 						environments: s.environments,
-						templates: templateEnvironment(vite, s),
+						templates,
 						watch(file) {
 							if (!file.startsWith(`${s.config.root}/`)) s.watcher.add(file);
 						},
