@@ -427,11 +427,8 @@ function declarationsOf(program: Node): Map<number, Node> {
 type Binder = (value: unknown) => unknown;
 const asIs: Binder = (value) => value;
 const notKnown: Binder = () => NOT_KNOWN;
-/**
- * What V8 is given for a value not known as it destructures, whose properties are not known
- * either. No code reads it: a name given it is not known.
- */
-const PART: object = new Proxy({}, { ...UNKNOWN_HANDLER, get: () => PART });
+/** How many items V8 is given of a value not known: more than a pattern names. */
+const ITEMS = 1000;
 
 /** How the runtime marks what it renders, and what a statement's names are bound to. */
 interface Hooks {
@@ -697,25 +694,32 @@ export class Realm {
 	 * returns before that.
 	 */
 	async run(scope: object, code: string, values: string[] = []): Promise<Ran> {
-		let store: Evaluation | undefined;
-		// To the end of what the code awaits.
-		enter();
-		try {
+		const { value, known, store } = await this.settled(() => {
 			const fn = vm.compileFunction(
 				`"use strict";return(async()=>{${code}\n;$sb.end();return[${values.join()}]})()`,
 				[],
 				{ parsingContext: this.context, contextExtensions: [scope] },
 			);
-			let result: Promise<unknown>;
 			// Called with no `this`, as a module's code runs.
-			[result, store] = tracked(() => fn());
-			const value = await this.waits.for(result);
-			const known = !store.unknown;
-			return {
-				value,
-				known,
-				returned: store.returned || (known && !store.ended),
-			};
+			return fn();
+		});
+		return {
+			value,
+			known,
+			returned: !!store?.returned || (known && !store?.ended),
+		};
+	}
+
+	/** Runs code to the end of what it awaits: its value, if known, and what it did. */
+	async settled(run: () => Promise<unknown>) {
+		let store: Evaluation | undefined;
+		const place = this.waits.place();
+		enter();
+		try {
+			let result: Promise<unknown>;
+			[result, store] = tracked(run);
+			const value = await this.waits.for(result, undefined, place);
+			return { value, known: !store.unknown, store };
 		} catch (err) {
 			// What the server could not transform, which Vite's runner marks, is Astro's to report.
 			if ((err as { runnerError?: Error } | null)?.runnerError !== undefined)
@@ -725,7 +729,7 @@ export class Realm {
 				// It may go on at any time, and make promises.
 				enter();
 			}
-			return { value: undefined, known: false, returned: !!store?.returned };
+			return { value: undefined, known: false, store };
 		} finally {
 			leave();
 		}
@@ -838,17 +842,13 @@ export class Realm {
 			// A function is named for what it is assigned to; one that is not async has no `await`.
 			if (
 				right &&
-				!/Function|Class/.test((strip(right as Node) as Node).type) &&
-				!/\bawait\b/.test(
-					edits.code.slice((right as Node).start, (right as Node).end),
-				)
-			)
-				edits.wrapAll(
-					(right as Node).start,
-					(right as Node).end,
-					"$sbOr(()=>(",
-					"))",
-				);
+				!/Function|Class/.test((strip(right as Node) as Node).type)
+			) {
+				const { start, end } = right as Node;
+				if (/\bawait\b/.test(edits.code.slice(start, end)))
+					edits.wrapAll(start, end, "(await $sbLater(async()=>(", ")))[0]");
+				else edits.wrapAll(start, end, "$sbOr(()=>(", "))");
+			}
 			for (const part of (properties ??
 				elements ?? [left ?? value ?? argument]) as (Node | null)[])
 				visit(part);
@@ -881,10 +881,30 @@ export class Realm {
 			bindGiven();
 			return PART;
 		};
-		const objects = new WeakMap<object, object>();
-		const own = (value: unknown) => objects.get(value as object) ?? value;
 		/** What V8 copies a rest from, until a name is given that rest. */
 		let copied: object | undefined;
+		/**
+		 * What V8 is given for a value not known as it destructures, whose properties and items are
+		 * not known either. No code reads it: a name given it, or a rest of it, is not known.
+		 */
+		const PART: object = new Proxy(
+			{},
+			{
+				...UNKNOWN_HANDLER,
+				get: (_, key) => (key === Symbol.iterator ? items : PART),
+				ownKeys: () => {
+					copied = PART;
+					return [];
+				},
+			},
+		);
+		/** Its items: V8 takes them all for a rest alone. */
+		function* items() {
+			for (let i = 0; i < ITEMS; i++) yield PART;
+			copied = PART;
+		}
+		const objects = new WeakMap<object, object>();
+		const own = (value: unknown) => objects.get(value as object) ?? value;
 		/** An object as V8 takes names from it: each property not known is `PART`. */
 		const partsOf = (object: unknown): unknown => {
 			if (typeof object !== "object" || object === null || object === PART)
@@ -893,17 +913,24 @@ export class Realm {
 				{},
 				{
 					get: (_, key) =>
-						attempt<unknown>(() => {
-							const value = Reflect.get(object, key);
-							return key === Symbol.iterator
-								? value.bind(object)
-								: partsOf(value);
-						}, lost),
-					ownKeys: () => {
-						const keys = Reflect.ownKeys(object);
-						copied = object;
-						return keys;
-					},
+						attempt<unknown>(
+							() => {
+								const value = Reflect.get(object, key);
+								return key === Symbol.iterator
+									? value.bind(object)
+									: partsOf(value);
+							},
+							() => Reflect.get(lost(), key),
+						),
+					ownKeys: () =>
+						attempt(
+							() => {
+								const keys = Reflect.ownKeys(object);
+								copied = object;
+								return keys;
+							},
+							() => Reflect.ownKeys(lost()),
+						),
 					getOwnPropertyDescriptor: (_, key) => ({
 						configurable: true,
 						enumerable: attempt(
@@ -921,6 +948,13 @@ export class Realm {
 			$sbOr: {
 				value: (run: () => unknown) => attempt(() => partsOf(run()), lost),
 			},
+			/** As `$sbOr`, for a default that awaits: in an array, as `await` waits for a promise. */
+			$sbLater: {
+				value: async (run: () => Promise<unknown>) => {
+					const { value, known } = await this.settled(run);
+					return [known ? partsOf(value) : lost()];
+				},
+			},
 		});
 		for (const name of binders.keys()) {
 			this.#bind(scope, name, NOT_KNOWN, asIs);
@@ -932,8 +966,10 @@ export class Realm {
 					if (copied !== undefined) {
 						const from = copied;
 						copied = undefined;
-						for (const key of Reflect.ownKeys(value))
-							value[key] = value[key] === PART ? NOT_KNOWN : own(value[key]);
+						if (from === PART) taken = PART;
+						else
+							for (const key of Reflect.ownKeys(value))
+								value[key] = value[key] === PART ? NOT_KNOWN : own(value[key]);
 						// The rest of what is known as it is, a frame's props, is too.
 						if (this.hooks.isKnown(from)) taken = this.hooks.passed(value);
 					}

@@ -657,18 +657,20 @@ const { e, f } = { e: "e", f: make() };
 			]);
 		});
 
-		test("a `const` destructures what it awaits, alone or in an expression", async () => {
+		test("a `const` takes its value from what it awaits, or destructures it, alone or in an expression", async () => {
 			const parsed = await parse(
 				`---
 const { a } = await Promise.resolve({ a: "a" });
 const { default: b } = await import("./b.ts");
 const { c } = (await Promise.resolve(false)) ? { c: "no" } : { c: "c" };
 const { d } = (await Promise.resolve(null)) ?? { d: "d" };
+const e = \`\${await Promise.resolve("e")}-text\`;
 ---
 <p id={a}></p>
 <p id={b}></p>
 <p id={c}></p>
-<p id={d}></p>`,
+<p id={d}></p>
+<p id={e}></p>`,
 				{ "b.ts": `export default "b";` },
 			);
 			expect(parsed.diagnostics).toEqual([]);
@@ -677,6 +679,7 @@ const { d } = (await Promise.resolve(null)) ?? { d: "d" };
 				["b", "b"],
 				["c", "c"],
 				["d", "d"],
+				["eText", "e-text"],
 			]);
 		});
 
@@ -1403,6 +1406,16 @@ const B = "b";
 					),
 				).toEqual(["{A}", "b", "{M}", "n", "p", "slotted?", "html?", "last?"]);
 				expect(process.listenerCount("beforeExit")).toBe(listeners);
+			});
+
+			test("is not known in a default, which leaves the names after it known, and is text in a `const` that can only hold text", async () => {
+				expect(
+					await found(`---
+const { a = await Promise.race([]), b } = { b: "b" };
+const full = \`\${await Promise.race([])} | Site\`;
+---
+<p id={a}></p><p id={b}></p>{full}<p id="last"></p>`),
+				).toEqual(["{a}", "b", "last"]);
 			});
 
 			test("in a module is given up before what imports the module, whichever of several began to load first", async () => {
@@ -2445,6 +2458,8 @@ ${source}`,
 				`const full = label ? \`\${label}\` : undefined;`,
 				`const full = label && \`\${label} | Site\`;`,
 				`const full = \`\${label}\` || "none";`,
+				`const full = \`\${await label} | Site\`;`,
+				'const full = "Site " + (await f(label));',
 				// Code that waits runs once, where it is: its name has the value.
 				`const name = await Promise.resolve("a");\nconst full = label ? \`\${label}\` : name;`,
 			])

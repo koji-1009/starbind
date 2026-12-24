@@ -617,6 +617,11 @@ export class Renderer {
 				? SOME_TEXT
 				: unknown();
 		},
+		/** What a `const` whose code gives a primitive and awaits is bound to, in an array. */
+		later: async (fn: () => Promise<unknown>) => {
+			const { value, known } = await this.realm.settled(fn);
+			return [known ? value : SOME_TEXT];
+		},
 		attr: (k: number, fn: () => unknown) =>
 			attempt(fn, () => this.#html(mark("u", k))),
 		/** The `id` attribute Astro renders for a value: its text in the table, marked. */
@@ -1243,12 +1248,24 @@ export class Renderer {
 					? (statement.declarations as Node[])
 					: [statement]) {
 					const value = d.init as Node;
+					const type = strip(value)?.type ?? "";
+					const isAwaited = awaits(value);
 					if (
 						(d.id as Node | null | undefined)?.type !== "Identifier" ||
-						!MAY_BE_TEXT.test(strip(value)?.type ?? "") ||
-						writesMarkup(value) ||
-						awaits(value)
+						!(isAwaited ? PRIMITIVE.has(type) : MAY_BE_TEXT.test(type)) ||
+						writesMarkup(value)
 					) {
+						visit(d, null, []);
+						continue;
+					}
+					if (isAwaited) {
+						// It runs once: a promise it makes is not made again for each way its tests go.
+						edits.wrap(
+							value.start,
+							value.end,
+							"(await $sb.later(async()=>(",
+							")))[0]",
+						);
 						visit(d, null, []);
 						continue;
 					}
