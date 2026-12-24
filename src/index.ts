@@ -180,11 +180,6 @@ export default function starbind(): AstroIntegration {
 	 * template.
 	 */
 	let failure: string | undefined;
-	/**
-	 * By file, as Vite names it, the ids of the modules that failed to load on a diagnostic after reading it:
-	 * Vite links no watched file to a module that failed, so hotUpdate reloads them.
-	 */
-	const awaitedBy = new Map<string, Set<string>>();
 
 	/** `src/components/Card.astro:3: …` */
 	const formatDiagnostic = (absFile: string, diag: BindingDiagnostic) =>
@@ -526,14 +521,10 @@ export default function starbind(): AstroIntegration {
 						// name of its own: by the file's, Vite takes it for one the browser has loaded, and of
 						// those Astro keeps what the server has made as a file is added or removed. The page
 						// does have the browser load a stylesheet, which takes an edit to it in place.
-						for (const ids of awaitedBy.values()) ids.delete(id);
-						for (const file of result?.files ?? [viteFile(absFile)]) {
+						for (const file of result?.files ?? [viteFile(absFile)])
 							this.addWatchFile(
 								vite.isCSSRequest(file) ? file : `${file}?starbind`,
 							);
-							if (result === undefined || result.diagnostics.length > 0)
-								awaitedBy.set(file, (awaitedBy.get(file) ?? new Set()).add(id));
-						}
 					}
 					// Code the server runs (a frontmatter, a module it imports) fails on nothing.
 					if (this.environment.config.consumer === "server")
@@ -571,11 +562,6 @@ export default function starbind(): AstroIntegration {
 								m.file === null || vite.isCSSRequest(m.file) ? [] : [m.file],
 							),
 						]);
-					// The modules Vite's graph does not link to the file, in this environment.
-					const awaiting = [...(awaitedBy.get(file) ?? [])].flatMap(
-						(id) => this.environment.moduleGraph.getModuleById(id) ?? [],
-					);
-					return awaiting.length === 0 ? undefined : [...modules, ...awaiting];
 				},
 			},
 			// Vite names its root by where a link leads, and so its files. Astro's root may be
