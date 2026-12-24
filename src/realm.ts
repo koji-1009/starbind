@@ -23,10 +23,6 @@ export interface Node {
 	[key: string]: unknown;
 }
 
-export function isNode(value: unknown): value is Node {
-	return typeof (value as Node | null)?.type === "string";
-}
-
 /**
  * What the evaluation running did: read what the build does not decide; reach, before that, a
  * `return` of a component's function; reach the end of the code run; wait for what nothing settled.
@@ -222,18 +218,44 @@ class Edits {
 	}
 }
 
-/** The nodes of a type in a program, or in a template but its frontmatter, in the order they start. */
+/** The nodes of some types in a program, or in a template but its frontmatter, in the order they start. */
 export function nodesOf(
 	{ Visitor }: Dependencies,
-	type: keyof VisitorObject,
+	types: keyof VisitorObject | (keyof VisitorObject)[],
 	tree: Node,
 ): Node[] {
 	const nodes: Node[] = [];
-	new Visitor({ [type]: (node: Node) => nodes.push(node) }).visit(
-		tree as unknown as ESTree.Program,
-	);
+	const add = (node: Node) => nodes.push(node);
+	new Visitor(
+		Object.fromEntries([types].flat().map((type) => [type, add])),
+	).visit(tree as unknown as ESTree.Program);
 	return nodes.sort((a, b) => a.start - b.start);
 }
+
+/** Finds those of each of some types in a tree, as `nodesOf` does, which it walks once. */
+export function finderOf<T extends keyof VisitorObject>(
+	dependencies: Dependencies,
+	types: T[],
+	tree: Node,
+) {
+	const nodes = nodesOf(dependencies, types, tree);
+	return (...found: T[]) =>
+		nodes.filter((n) => (found as string[]).includes(n.type));
+}
+
+export const isIn = (node: Node, around: Node) =>
+	node.start >= around.start && node.end <= around.end;
+
+/** Those of some nodes that are not in one of others. */
+export const outside = (nodes: Node[], others: Node[]) =>
+	nodes.filter((n) => !others.some((o) => isIn(n, o)));
+
+/** Those of some nodes that are in some code, but not in one of `others` in it. */
+export const ownOf = (nodes: Node[], code: Node, others: Node[]) =>
+	outside(
+		nodes.filter((n) => isIn(n, code)),
+		others.filter((o) => isIn(o, code)),
+	);
 
 function lineStarts(text: string, breaks: RegExp): number[] {
 	return [0, ...[...text.matchAll(breaks)].map((m) => m.index + m[0].length)];
@@ -369,14 +391,41 @@ export interface Module {
 	keys: string[];
 }
 
-/** The names a binding pattern declares. */
-export function patternNames(node: Node | null): string[] {
-	if (node === null) return [];
-	if (node.type === "Identifier") return [node.name as string];
-	const parts = (node.properties ??
-		node.elements ?? [node.argument ?? node.left ?? node.value]) as Node[];
-	return parts.flatMap(patternNames);
+/** The nodes of a type in a binding pattern, not in the code of its defaults and keys. */
+function patternNodes(
+	dependencies: Dependencies,
+	type: "Identifier" | "AssignmentPattern",
+	pattern: Node,
+): Node[] {
+	const all = finderOf(
+		dependencies,
+		["Identifier", "AssignmentPattern", "Property"],
+		{ ...pattern, type: "Program", body: [pattern] },
+	);
+	return outside(all(type), [
+		...all("AssignmentPattern").map((n) => n.right as Node),
+		// The key of `{ a }` is where its name is.
+		...all("Property")
+			.filter((p) => !p.shorthand)
+			.map((p) => p.key as Node),
+	]);
 }
+
+/** The names a binding pattern declares. */
+export const patternNames = (
+	dependencies: Dependencies,
+	pattern: Node,
+): string[] =>
+	// Most are a name alone, which needs no walk.
+	pattern.type === "Identifier"
+		? [pattern.name as string]
+		: [
+				...new Set(
+					patternNodes(dependencies, "Identifier", pattern).map(
+						(n) => n.name as string,
+					),
+				),
+			];
 
 /** The call of a declarator that imports as the module runner writes it: `await <key>(…)`. */
 export function runnerImport(
@@ -393,10 +442,13 @@ export function runnerImport(
 		: undefined;
 }
 
-export function declaredNames(statement: Node): string[] {
+export function declaredNames(
+	dependencies: Dependencies,
+	statement: Node,
+): string[] {
 	if (statement.type === "VariableDeclaration")
 		return (statement.declarations as Node[]).flatMap((d) =>
-			patternNames(d.id as Node),
+			patternNames(dependencies, d.id as Node),
 		);
 	const id = statement.id as Node | null | undefined;
 	return id ? [id.name as string] : [];
@@ -460,8 +512,7 @@ export const FUNCTIONS = new Set([
 	"FunctionExpression",
 	"ArrowFunctionExpression",
 	"FunctionDeclaration",
-]);
-const STATEMENT = /(Statement|Declaration)$/;
+] as const);
 const TS_DECLARATIONS = new Set(["TSEnumDeclaration", "TSModuleDeclaration"]);
 
 const WRAPPERS = new Set([
@@ -473,10 +524,13 @@ const WRAPPERS = new Set([
 	"TSInstantiationExpression",
 ]);
 
+export const isFunction = ({ type }: Node) =>
+	(FUNCTIONS as Set<string>).has(type);
+
 /** An expression without what changes nothing of its value: `( )`, `as`, `!`. */
-export function strip(node: Node | null | undefined): Node | null {
-	let n = node ?? null;
-	while (n !== null && WRAPPERS.has(n.type)) n = n.expression as Node;
+export function strip(node: Node): Node {
+	let n = node;
+	while (WRAPPERS.has(n.type)) n = n.expression as Node;
 	return n;
 }
 
@@ -521,68 +575,83 @@ export function inOrder(statements: Node[]): Node[] {
  * write. And puts `goOn` where code may go on after it waited, but around each `await`, which it
  * returns: that is inside any other edit that starts where the `await` does.
  */
-function instrumentFunctions(module: Module): Node[] {
-	const awaits: Node[] = [];
-	const visit = (
-		node: unknown,
-		statement: Node,
-		written: boolean,
-		inTypeScript: boolean,
-	): void => {
-		if (Array.isArray(node)) {
-			for (const item of node) {
-				// In a block: maybe a `catch`, or after a loop that waits.
-				if (isNode(item) && STATEMENT.test(item.type))
-					module.edits.replace(item.start, item.start, "$sb.goOn();");
-				visit(item, statement, true, inTypeScript);
-			}
-			return;
-		}
-		if (!isNode(node)) return;
-		// The compiler's own functions, named `$$` as its names are, hold only its code.
+function instrumentFunctions(
+	module: Module,
+	dependencies: Dependencies,
+): Node[] {
+	const { program, edits, keys, positions } = module;
+	const find = finderOf(
+		dependencies,
+		[
+			...FUNCTIONS,
+			"BlockStatement",
+			"StaticBlock",
+			"SwitchCase",
+			"CallExpression",
+			"ForOfStatement",
+			"AwaitExpression",
+		],
+		program,
+	);
+	const functions = find(...FUNCTIONS);
+	// The compiler's own functions, named `$$` as its names are, hold only its code.
+	const compilers = functions.filter((fn) =>
+		((fn.id as Node | null)?.name as string | undefined)?.startsWith("$$"),
+	);
+	const all = (...types: Parameters<typeof find>) =>
+		outside(find(...types), compilers);
+	/** The statements in blocks. */
+	const inner = all("BlockStatement", "StaticBlock", "SwitchCase").flatMap(
+		(n) => (n.body ?? n.consequent) as Node[],
+	);
+	const statements = [...(program.body as Node[]), ...inner].sort(
+		(a, b) => a.start - b.start,
+	);
+	const calls = all("CallExpression");
+	/** The functions not to make unknown, as what they are passed to, or called by, writes them. */
+	const given = new Set(
+		calls
+			.filter((c) => keys.includes((c.callee as Node).name as string))
+			.flatMap((c) => c.arguments as Node[]),
+	);
+	/** The functions called where they are written, and those of them TypeScript makes. */
+	const called: Node[] = [];
+	const made = new Set<Node | undefined>();
+	for (const call of calls) {
+		const fn = call.callee as Node;
+		if (!isFunction(fn)) continue;
+		const around = (nodes: Node[]) => nodes.findLast((n) => isIn(call, n));
+		// The innermost: a frontmatter's are in its component's function.
+		const statement = around(statements) as Node;
+		// In a function TypeScript makes, a statement with no segment on its line is its own too:
+		// the inner namespace of `namespace A.B`.
 		if (
-			FUNCTIONS.has(node.type) &&
-			((node.id as Node | null)?.name as string | undefined)?.startsWith("$$")
+			typeScriptDeclaration(module, statement, fn) ||
+			(made.has(around(called)) &&
+				positions?.sourceOf(statement.start, false) === null)
 		)
-			return;
-		if (node.type === "AwaitExpression") awaits.push(node);
-		if (node.type === "ForOfStatement" && node.await) {
-			const { start, end } = node.body as Node;
-			module.edits.wrap(start, end, "{$sb.goOn();", "}");
-		}
-		// The innermost statement: a frontmatter's are in its component's function.
-		if (STATEMENT.test(node.type)) statement = node;
-		if (node.type === "CallExpression") {
-			const callee = node.callee as Node;
-			const keyed = module.keys.includes(callee.name as string);
-			const fn = strip(callee) as Node;
-			// In a function TypeScript makes, a statement with no segment on its line is its
-			// own too: the inner namespace of `namespace A.B`.
-			const madeByTypeScript =
-				typeScriptDeclaration(module, statement, fn) !== undefined ||
-				(inTypeScript &&
-					module.positions?.sourceOf(statement.start, false) === null);
-			visit(fn, statement, !madeByTypeScript, madeByTypeScript);
-			for (const argument of node.arguments as Node[])
-				visit(argument, statement, !keyed, inTypeScript);
-			return;
-		}
+			made.add(fn);
+		called.push(fn);
+	}
+	for (const fn of all(...FUNCTIONS)) {
 		if (
-			FUNCTIONS.has(node.type) &&
-			written &&
-			((node.params as Node[])[0]?.name as string) !== "$$result"
-		) {
-			const body = node.body as Node;
-			if (body.type === "BlockStatement")
-				module.edits.replace(body.start + 1, body.start + 1, "$sb.unknown();");
-			else module.edits.wrap(body.start, body.end, "($sb.unknown(),", ")");
-		}
-		for (const value of Object.values(node))
-			visit(value, statement, true, inTypeScript);
-	};
-	for (const statement of module.program.body as Node[])
-		visit(statement, statement, true, false);
-	return awaits;
+			given.has(fn) ||
+			made.has(fn) ||
+			((fn.params as Node[])[0]?.name as string) === "$$result"
+		)
+			continue;
+		const { type, start, end } = fn.body as Node;
+		if (type === "BlockStatement")
+			edits.replace(start + 1, start + 1, "$sb.unknown();");
+		else edits.wrap(start, end, "($sb.unknown(),", ")");
+	}
+	// In a block: maybe a `catch`, or after a loop that waits.
+	for (const { start } of inner) edits.replace(start, start, "$sb.goOn();");
+	for (const loop of all("ForOfStatement").filter((n) => n.await)) {
+		const { start, end } = loop.body as Node;
+		edits.wrap(start, end, "{$sb.goOn();", "}");
+	}
+	return all("AwaitExpression");
 }
 
 /** What Astro's compile wrote for an `.astro` module: its code, and its map to the source. */
@@ -748,7 +817,7 @@ export class Realm {
 
 	/** Runs a statement of a module in a scope, and binds what it declares there. */
 	async declare(module: Module, scope: object, statement: Node): Promise<Ran> {
-		let names = declaredNames(statement);
+		let names = declaredNames(this.dependencies, statement);
 		let binders = this.#bindersOf(module, statement, names);
 		const declarators = (statement.declarations ?? []) as Node[];
 		if (
@@ -768,11 +837,7 @@ export class Realm {
 				: expression;
 		const source =
 			call?.type === "CallExpression"
-				? typeScriptDeclaration(
-						module,
-						statement,
-						strip(call.callee as Node) as Node,
-					)
+				? typeScriptDeclaration(module, statement, call.callee as Node)
 				: undefined;
 		if (source !== undefined) {
 			// A namespace, or an enum declared again, assigns the `let` its first declaration
@@ -847,24 +912,18 @@ export class Realm {
 	#passIn({ edits }: Module, { id, init }: Node) {
 		if (!init || this.#passed.has(init as Node)) return;
 		this.#passed.add(init as Node);
-		const visit = (node: Node | null): void => {
-			if (node === null || node.type === "Identifier") return;
-			const { left, right, value, argument, properties, elements } = node;
+		for (const { right } of patternNodes(
+			this.dependencies,
+			"AssignmentPattern",
+			id as Node,
+		)) {
+			const { type, start, end } = right as Node;
 			// A function is named for what it is assigned to; one that is not async has no `await`.
-			if (
-				right &&
-				!/Function|Class/.test((strip(right as Node) as Node).type)
-			) {
-				const { start, end } = right as Node;
-				if (/\bawait\b/.test(edits.code.slice(start, end)))
-					edits.wrapAll(start, end, "(await $sbLater(async()=>(", ")))[0]");
-				else edits.wrapAll(start, end, "$sbOr(()=>(", "))");
-			}
-			for (const part of (properties ??
-				elements ?? [left ?? value ?? argument]) as (Node | null)[])
-				visit(part);
-		};
-		visit(id as Node);
+			if (/Function|Class/.test(type)) continue;
+			if (/\bawait\b/.test(edits.code.slice(start, end)))
+				edits.wrapAll(start, end, "(await $sbLater(async()=>(", ")))[0]");
+			else edits.wrapAll(start, end, "$sbOr(()=>(", "))");
+		}
 		if ((id as Node).type !== "Identifier")
 			edits.wrapAll((init as Node).start, (init as Node).end, "$sbFrom(", ")");
 	}
@@ -1066,7 +1125,7 @@ export class Realm {
 						| Node
 						| null
 						| undefined;
-					return patternNames(d.id as Node).map(() =>
+					return patternNames(this.dependencies, d.id as Node).map(() =>
 						isAsConst(init)
 							? this.#frozen
 							: init?.type === "ClassExpression" &&
@@ -1145,8 +1204,10 @@ export class Realm {
 			| SourceMapPayload
 			| undefined;
 		const source = (raw?.sourcesContent as (string | null)[] | undefined)?.[0];
-		const program = this.dependencies.parseSync(id, code, { lang: "js" })
-			.program as unknown as Node;
+		const program = this.dependencies.parseSync(id, code, {
+			lang: "js",
+			preserveParens: false,
+		}).program as unknown as Node;
 		let positions: Positions | null = null;
 		let declarations: Map<number, Node> | null = null;
 		let template: Module["template"] = null;
@@ -1201,7 +1262,8 @@ export class Realm {
 			} else if (/\.[mc]?[jt]sx?$/.test(file))
 				// The parser reads the language from the file's extension.
 				declarations = declarationsOf(
-					this.dependencies.parseSync(file, source).program as unknown as Node,
+					this.dependencies.parseSync(file, source, { preserveParens: false })
+						.program as unknown as Node,
 				);
 		}
 		return {
@@ -1290,7 +1352,9 @@ export class Realm {
 				// A name neither the realm nor the module declares is a global the server may
 				// define when it runs; one the module declares later is not set yet, as in V8.
 				const declared = new Set(
-					(module.program.body as Node[]).flatMap(declaredNames),
+					(module.program.body as Node[]).flatMap((s) =>
+						declaredNames(this.dependencies, s),
+					),
 				);
 				const scope = Object.create(
 					new Proxy(Object.create(null), {
@@ -1314,7 +1378,7 @@ export class Realm {
 					context[moduleRunner.ssrModuleExportsKey] as object,
 					module,
 				);
-				const awaits = instrumentFunctions(module);
+				const awaits = instrumentFunctions(module, this.dependencies);
 				this.hooks.instrument(module, scope);
 				for (const { start, end } of awaits)
 					module.edits.wrap(start, end, "$sb.goOn(", ")");

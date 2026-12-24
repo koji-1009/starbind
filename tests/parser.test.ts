@@ -181,7 +181,9 @@ const PREFIX = "row";
 <p id={\`y-\${this.yield}-\${this.eval}\`}></p>
 <p id={item[key]}></p>
 <p id={1 + count}></p>
-<p id={\`m-\${count - 1}\`}></p>`);
+<p id={\`m-\${count - 1}\`}></p>
+<p id={"sum-" + (count + 1)}></p>
+<p id={((name)) + ("-" + (count)) + "-both"}></p>`);
 			expect(parsed.diagnostics).toEqual([]);
 			expect(ids(parsed)).toEqual([
 				["row", "row-{itemId}"],
@@ -203,6 +205,8 @@ const PREFIX = "row";
 				// `+` between values that may be numbers adds them: one value.
 				["value", "{value}"],
 				["m", "m-{value}"],
+				["sum", "sum-{value}"],
+				["both", "{name}-{count}-both"],
 			]);
 			expect(parsed.bindings.every((b) => b.isNullable)).toBe(true);
 		});
