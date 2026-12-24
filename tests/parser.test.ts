@@ -3149,6 +3149,77 @@ const { items } = Astro.props;
 			}
 		});
 
+		test("</p> and </br> end SVG and MathML, up to an element whose content is HTML", async () => {
+			const parsed =
+				await parse(`<svg><g><Fragment set:html="</p>" /><a id="after-p"></a></g></svg>
+<math><mrow><Fragment set:html="</br>" /><a id="after-br"></a></mrow></math>
+<svg><foreignObject><math><Fragment set:html="</p>" /></math></foreignObject><a id="outside"></a></svg>`);
+			expect(
+				parsed.bindings.map((b) => [b.propName, b.domTypes, b.isNullable]),
+			).toEqual([
+				["afterP", [dom("a")], false],
+				["afterBr", [dom("a")], false],
+				["outside", [dom("a", "svg")], false],
+			]);
+		});
+
+		test("so they do after HTML not known: what follows is HTML, but where that HTML may have left <mi> open", async () => {
+			const parsed =
+				await parse(`<p>{title}</p><button id="go"></button><mglyph id="glyph"></mglyph>
+<svg><foreignObject><p>{label}</p><b id="in-content"></b></foreignObject></svg>
+{text}<Fragment set:html="</br>" /><button id="after-br"></button>
+{more}<p></p><mglyph id="after-start-tag"></mglyph>`);
+			expect(
+				parsed.bindings.map((b) => [b.propName, b.domTypes, b.isNullable]),
+			).toEqual([
+				["go", [dom("button")], true],
+				["glyph", [dom("mglyph"), dom("mglyph", "mathml")], true],
+				["inContent", [dom("b")], true],
+				["afterBr", [dom("button")], true],
+				["afterStartTag", [dom("mglyph"), dom("mglyph", "mathml")], true],
+			]);
+		});
+
+		test("after them, an end tag may close an element that HTML opened, until an HTML tag that ends SVG and MathML", async () => {
+			const any = [dom("path"), dom("path", "svg"), dom("path", "mathml")];
+			for (const [source, domTypes] of [
+				[`<mrow><p>{t}</p></mrow><path id="x"></path>`, any],
+				[
+					`<svg><g>{t}<Fragment set:html="</p>" /></g><path id="x" /></svg>`,
+					any,
+				],
+				// SVG and MathML have no <div>: its end tag closes none in them.
+				[`<div><p>{t}</p></div><path id="x"></path>`, [dom("path")]],
+				[`<main><p>{t}</p><hr /></main><path id="x"></path>`, [dom("path")]],
+				[
+					`<main><p>{t}</p><font color="red"></font></main><path id="x"></path>`,
+					[dom("path")],
+				],
+			] as const) {
+				const parsed = await parse(source);
+				expect(
+					parsed.bindings.map((b) => [b.propName, b.domTypes, b.isNullable]),
+					source,
+				).toEqual([["x", domTypes, true]]);
+			}
+		});
+
+		test("the end tag of an SVG or MathML element around HTML not known may close it: an element after it may be in any namespace", async () => {
+			const any = [dom("a"), dom("a", "svg"), dom("a", "mathml")];
+			for (const source of [
+				`<svg><g>{text}<p></p></g><a id="x"></a></svg>`,
+				`<svg><a>{text}<p><b></b></p></a><a id="x"></a></svg>`,
+				`<svg><a>{text}<p><template></template></p></a><a id="x"></a></svg>`,
+				`<svg><g>{text}{more}<p></p></g><a id="x"></a></svg>`,
+			]) {
+				const parsed = await parse(source);
+				expect(
+					parsed.bindings.map((b) => [b.propName, b.domTypes, b.isNullable]),
+					source,
+				).toEqual([["x", any, true]]);
+			}
+		});
+
 		test("the end tag of another element around HTML not known is taken to close none of them: what follows is HTML once an HTML tag closed them", async () => {
 			const parsed = await parse(
 				`---
@@ -3158,15 +3229,13 @@ import Card from "./Card.astro";
 <svg><desc>{text}</desc></svg><p></p>
 <section>{text}<p></p></section><button id="after-svg"></button>
 <svg><a href="/"><path></path></a></svg>
-<a>{text}<span></span></a><button id="after-link"></button>
-<svg><g>{text}<p></p></g><a id="after-group"></a></svg>`,
+<a>{text}<span></span></a><button id="after-link"></button>`,
 				{ "Card.astro": `<slot />` },
 			);
 			expect(parsed.bindings.map((b) => [b.propName, b.domTypes])).toEqual([
 				["afterSection", [dom("button")]],
 				["afterSvg", [dom("button")]],
 				["afterLink", [dom("button")]],
-				["afterGroup", [dom("a")]],
 			]);
 		});
 

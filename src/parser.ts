@@ -8,6 +8,7 @@ import {
 	endTagStart,
 	holdsText,
 	isBoundary,
+	isBreakout,
 	isTemplate,
 	markupAt,
 	nextTag,
@@ -74,18 +75,46 @@ interface State {
 	 * is not known: what it reads there, it may read otherwise.
 	 */
 	lost: boolean;
+	/**
+	 * The names of the SVG and MathML elements open where the HTML not known comes, in lower
+	 * case: it may leave them open, and an end tag after it close them.
+	 */
+	around: string[];
+	/**
+	 * Whether `</p>` or `</br>` ended SVG or MathML that HTML not known opened: an element of any
+	 * name may be open around the one it ended them up to, for an end tag to close.
+	 */
+	ended: boolean;
 }
 
 /**
- * The states that stand for where the browser may be after HTML the build does not decide, by
- * the namespace an element after it may be in: HTML, SVG, MathML. An element with no name stands
- * for all that HTML may leave open in SVG or MathML.
+ * The states that stand for where the browser may be after HTML the build does not decide, which
+ * comes in any of `before`, by the namespace an element after it may be in: HTML, SVG, MathML. An
+ * element with no name stands for all that HTML may leave open in SVG or MathML.
  */
-const UNKNOWN: State[] = [
-	[],
-	[{ tag: "", ns: "svg" as const, takes: null }],
-	[{ tag: "", ns: "mathml" as const, takes: null }],
-].map((open) => ({ open, text: null, tail: [], lost: true }));
+function unknown(before: State[]): State[] {
+	// In SVG or MathML that HTML not known before it may have opened, any element is one of them:
+	// only those in SVG or MathML the template opens are.
+	const names = before.flatMap((s) => [
+		...s.around,
+		...(s.open.some((e) => e.tag === "")
+			? []
+			: s.open.filter((e) => e.ns !== "html").map((e) => e.tag.toLowerCase())),
+	]);
+	const around = [...new Set(names)].sort();
+	return [
+		[],
+		[{ tag: "", ns: "svg" as const, takes: null }],
+		[{ tag: "", ns: "mathml" as const, takes: null }],
+	].map((open) => ({
+		open,
+		text: null,
+		tail: [],
+		lost: true,
+		around,
+		ended: false,
+	}));
+}
 
 function distinct(states: State[]): State[] {
 	return [
@@ -95,7 +124,7 @@ function distinct(states: State[]): State[] {
 
 /** Whether a state is another with more elements open after the same ones. */
 function opensMore(state: State, other: State): boolean {
-	const rest = (s: State) => JSON.stringify([s.text, s.tail, s.lost]);
+	const rest = ({ open, ...s }: State) => JSON.stringify(s);
 	return (
 		rest(state) === rest(other) &&
 		state.open.length > other.open.length &&
@@ -417,8 +446,10 @@ function read(rendered: Rendered) {
 			tail.some(([from, to]) => from >= item.from && to === item.to);
 		/** The states to go on in, by where in the part. */
 		const reading = new Map([
-			[item.from, before.flatMap((s) => (again(s) ? UNKNOWN : [s]))],
+			[item.from, before.flatMap((s) => (again(s) ? unknown([s]) : [s]))],
 		]);
+		/** Where in the part the browser may be anywhere. */
+		const anywhere = new Set<number>();
 		const after: State[] = [];
 		while (reading.size > 0) {
 			const from = Math.min(...reading.keys());
@@ -432,30 +463,36 @@ function read(rendered: Rendered) {
 				}
 				// Of the states that read the end tag there, those after which the browser may be
 				// anywhere stand for all.
-				const [next, at] = left;
-				const met = reading.get(at) ?? [];
-				reading.set(
-					at,
-					next === UNKNOWN || met === UNKNOWN ? UNKNOWN : [...met, ...next],
-				);
+				const [next, at, isAnywhere] = left;
+				if (isAnywhere) anywhere.add(at);
+				const met = [...(reading.get(at) ?? []), next];
+				reading.set(at, anywhere.has(at) ? unknown(met) : met);
 			}
 		}
 		return distinct(after);
 	};
 
 	/**
-	 * The state the part leaves the browser in; or, after HTML not known, the states an end tag
-	 * that may close what that HTML left open leaves it in, and where in the part it ends.
+	 * The state the part leaves the browser in; or, after HTML not known, the state an end tag
+	 * that may close what that HTML left open leaves it in, where in the part that tag ends, and
+	 * whether the browser may be anywhere after it.
 	 */
 	const tokenizeIn = (
 		item: { from: number; to: number },
 		state: State,
 		ctx: Walking,
 		read: Map<Occurrence, number>,
-	): State | [State[], number] => {
-		let { open, text } = state;
+	): State | [State, number, boolean] => {
+		let { open, text, ended } = state;
 		const { lost } = state;
-		let next: State[] | null = null;
+		const now = (tail: State["tail"]): State => ({
+			...state,
+			open,
+			text,
+			tail,
+			ended,
+		});
+		let isAnywhere: boolean | null = null;
 		let at = item.from;
 		// The HTML up to the part's end: markup it ends in is read on with the part after it.
 		const part = clean.slice(0, item.to);
@@ -467,20 +504,23 @@ function read(rendered: Rendered) {
 				const left = end(open, tag.name);
 				// Where it closes none of the elements opened since HTML not known, it may close one
 				// that HTML left open, and the browser be anywhere; in an HTML element, it ignores it.
-				if (lost && isBoundary(tag.name))
-					next =
-						left === open && open.every((e) => e.ns !== "html")
-							? UNKNOWN
-							: [{ open: left, text: null, tail: [], lost }];
+				if (
+					lost &&
+					(isBoundary(tag.name) ||
+						state.around.includes(tag.name) ||
+						(ended && !isBreakout(tag.name, new Map())))
+				)
+					isAnywhere = left === open && open.every((e) => e.ns !== "html");
+				const inUnknown = (elements: OpenElements) =>
+					elements.some((e) => e.tag === "" && e.takes === null);
+				if (tag.name === "p" || tag.name === "br")
+					ended ||= inUnknown(open) && !inUnknown(left);
 				open = left;
 				return null;
 			}
-			const placed = start(
-				open,
-				tag.name,
-				attributesOf(tag, marks),
-				tag.selfClosing,
-			);
+			const attrs = attributesOf(tag, marks);
+			const placed = start(open, tag.name, attrs, tag.selfClosing);
+			if (isBreakout(tag.name, attrs)) ended = false;
 			open = placed.open;
 			if (holdsText(placed)) text = placed.tag;
 			return placed;
@@ -492,11 +532,10 @@ function read(rendered: Rendered) {
 			// they did not, they are text.
 			if (text !== null && textEnd(source, 0, text) === 0) text = null;
 			if (text !== null) {
-				if (endTagStart(source, 0, text) === 0)
-					return { open, text, tail: spans, lost };
+				if (endTagStart(source, 0, text) === 0) return now(spans);
 			} else {
 				const markup = markupAt(source, 0, cdataIn(open));
-				if (markup === null) return { open, text, tail: spans, lost };
+				if (markup === null) return now(spans);
 				at =
 					item.to -
 					source.length +
@@ -512,25 +551,19 @@ function read(rendered: Rendered) {
 			}
 		}
 		for (;;) {
-			if (next !== null) return [next, at];
+			if (isAnywhere !== null) return [now([]), at, isAnywhere];
 			if (text !== null) {
 				const close = textEnd(part, at, text);
 				if (close >= item.to) {
 					const begun = endTagStart(part, at, text);
-					return {
-						open,
-						text,
-						tail: begun === null ? [] : [[begun, item.to]],
-						lost,
-					};
+					return now(begun === null ? [] : [[begun, item.to]]);
 				}
 				at = close;
 				text = null;
 			}
 			const tag = nextTag(part, at, cdataIn(open));
-			if (tag === null) return { open, text, tail: [], lost };
-			if (typeof tag === "number")
-				return { open, text, tail: [[tag, item.to]], lost };
+			if (tag === null) return now([]);
+			if (typeof tag === "number") return now([[tag, item.to]]);
 			at = tag.next;
 			const marks = marksIn(tag.start, tag.next);
 			const inTemplate = open.some(isTemplate);
@@ -575,19 +608,19 @@ function read(rendered: Rendered) {
 				continue;
 			}
 			if (item.kind === "x") {
-				states = UNKNOWN;
+				states = unknown(states);
 				continue;
 			}
 			// Text not known, which Astro escapes, makes no markup, but may finish what is not.
 			if (item.kind === "t") {
-				if (states.some((s) => s.tail.length > 0)) states = UNKNOWN;
+				if (states.some((s) => s.tail.length > 0)) states = unknown(states);
 				continue;
 			}
 			// The end of a `<template>`: HTML not known in it may have ended it, and opened any after.
 			if (item.kind === "z") {
 				states = distinct(
 					states.flatMap((s) =>
-						s.lost && end(s.open, "template") === s.open ? UNKNOWN : [s],
+						s.lost && end(s.open, "template") === s.open ? unknown([s]) : [s],
 					),
 				);
 				continue;
@@ -611,8 +644,8 @@ function read(rendered: Rendered) {
 					if (pass === passes) {
 						states = distinct([
 							...states,
-							...walk(item.items, UNKNOWN, maybe).states,
-							...UNKNOWN,
+							...walk(item.items, unknown(states), maybe).states,
+							...unknown(states),
 						]);
 						break;
 					}
@@ -651,7 +684,16 @@ function read(rendered: Rendered) {
 
 	const { list } = walk(
 		root.items,
-		[{ open: [], text: null, tail: [], lost: false }],
+		[
+			{
+				open: [],
+				text: null,
+				tail: [],
+				lost: false,
+				around: [],
+				ended: false,
+			},
+		],
 		{
 			maybe: false,
 			raw: false,

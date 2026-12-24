@@ -115,6 +115,35 @@ const BREAKOUT_TAGS = new Set(
 );
 const FONT_BREAKOUT_ATTRS = ["color", "face", "size"];
 
+/** Whether an HTML start tag ends SVG and MathML, which so never hold an element made by one. */
+export function isBreakout(
+	tag: string,
+	attrs: ReadonlyMap<string, string | null>,
+): boolean {
+	return (
+		BREAKOUT_TAGS.has(tag) ||
+		(tag === "font" && FONT_BREAKOUT_ATTRS.some((a) => attrs.has(a)))
+	);
+}
+
+/**
+ * The open elements once a tag has ended the SVG and MathML elements up to one whose content is
+ * HTML. MathML that HTML not known left open (an element with no name) may be such an element:
+ * `<mi>`.
+ */
+function leave(open: OpenElements): OpenElements {
+	const kept = open.findLastIndex(
+		(e) => e.ns === "html" || e.takes === "html" || e.takes === "text",
+	);
+	return [
+		...open.slice(0, kept + 1),
+		...open
+			.slice(kept + 1)
+			.filter((e) => e.tag === "" && e.ns === "mathml")
+			.map((e) => ({ ...e, takes: "text" as const })),
+	];
+}
+
 /** HTML elements the parser closes as it makes them. */
 const VOID_ELEMENTS = new Set(
 	"area base basefont bgsound br col embed frame hr img input keygen link meta param source track wbr".split(
@@ -192,10 +221,7 @@ export function start(
 	const current = open.at(-1);
 	if (!takesHtml(current, tag)) {
 		const { ns } = current as OpenElement;
-		if (
-			!BREAKOUT_TAGS.has(tag) &&
-			!(tag === "font" && FONT_BREAKOUT_ATTRS.some((a) => attrs.has(a)))
-		) {
+		if (!isBreakout(tag, attrs)) {
 			const name = ns === "svg" ? (SVG_TAG_NAMES.get(tag) ?? tag) : tag;
 			const element = { tag: name, ns, takes: takes(name, ns, attrs) };
 			return {
@@ -205,11 +231,7 @@ export function start(
 				droppable: false,
 			};
 		}
-		// An HTML tag closes SVG and MathML elements up to one whose content is HTML.
-		const kept = open.findLastIndex(
-			(e) => e.ns === "html" || e.takes === "html" || e.takes === "text",
-		);
-		rest = open.slice(0, kept + 1);
+		rest = leave(open);
 	}
 	const ns: Namespace =
 		tag === "svg" ? "svg" : tag === "math" ? "mathml" : "html";
@@ -225,10 +247,12 @@ export function start(
 
 /**
  * The open elements after an end tag, `tag` in lower case. Among SVG and MathML elements it
- * closes the nearest of that name; in HTML, the nearest HTML element of that name, as in
- * markup whose end tags match its start tags, but none around the `<template>` it is in.
+ * closes the nearest of that name, and `</p>` and `</br>` end them as an HTML start tag does; in
+ * HTML, the nearest HTML element of that name, as in markup whose end tags match its start
+ * tags, but none around the `<template>` it is in.
  */
-export function end(open: OpenElements, tag: string): OpenElements {
+export function end(before: OpenElements, tag: string): OpenElements {
+	const open = tag === "p" || tag === "br" ? leave(before) : before;
 	for (let i = open.length - 1; i >= 0; i--) {
 		const element = open[i] as OpenElement;
 		if (element.ns === "html") break;
