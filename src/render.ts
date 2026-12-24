@@ -1530,6 +1530,7 @@ export async function openTemplates(
 ): Promise<Templates> {
 	const { parseSync, Visitor }: typeof import("vite") = await fromAstro("vite");
 	const compiler = await fromAstro("@astrojs/compiler-rs");
+	const { default: MagicString } = await fromAstro("magic-string");
 	const moduleRunner: typeof import("vite/module-runner") =
 		await fromAstro("vite/module-runner");
 	const templates = compiled.get(environment) as Map<string, Compile>;
@@ -1538,6 +1539,7 @@ export async function openTemplates(
 		Visitor,
 		parseAstro: (source) => compiler.parse(source),
 		moduleRunner,
+		MagicString,
 		compiled: (id) => templates.get(id) as Compile,
 	});
 	tellPages(environment);
