@@ -925,31 +925,18 @@ const NP = { __proto__: null, a: "np" } as const;
 			]);
 		});
 
-		test("`this` in a function around the element is what its call gives, set at run time; in an arrow function, the template's own", async () => {
-			const parsed = await parse(`---
-const { f } = Astro.props;
----
-{[1].map(() => <p id={\`arrow-\${typeof this}\`}></p>)}
-{[1].map(function () { return <p id={\`called-\${typeof this}\`}></p>; }, {})}
-{[1].map(function () { return <div>{this ? <p id="with"></p> : <b id="without"></b>}</div>; }, {})}
-{({ render() { return <p id={\`method-\${typeof this}\`}></p>; } }).render()}
-{f(class { static e = <p id={\`static-\${typeof this}\`}></p>; })}
-{[1].map(function () { return <p id={\`key-\${(class { static [typeof this] = "a"; }).object}\`}></p>; }, {})}
-{[1].map(() => { function declared() { return <p id={\`declared-\${typeof this}\`}></p>; } return declared.call({}); })}
-{f(class { static { this.e = <p id={\`block-\${typeof this}\`}></p>; } })}`);
+		test("`this` is `undefined`, also in a function around the element: a property of it is set at run time", async () => {
+			const parsed =
+				await parse(`{[1].map(() => <p id={\`arrow-\${typeof this}\`}></p>)}
+{[1].map(function () { return <p id={this.slug}></p>; }, { slug: "x" })}
+{[1].map(function () { return <p id={\`row-\${this.id}\`}>{this.label}</p>; }, { id: "x" })}`);
 			expect(parsed.diagnostics).toEqual([]);
 			expect(
 				parsed.bindings.map((b) => [b.propName, idOf(b), b.isNullable]),
 			).toEqual([
 				["arrowUndefined", "arrow-undefined", true],
-				["called", "called-{value}", true],
-				["with", "with", true],
-				["without", "without", true],
-				["method", "method-{value}", true],
-				["static", "static-{value}", true],
-				["key", "key-{object}", true],
-				["declared", "declared-{value}", true],
-				["block", "block-{value}", true],
+				["slug", "{slug}", true],
+				["row", "row-{id}", true],
 			]);
 			// The build decides a class's own properties, set as it is defined or made.
 			const members =
@@ -1431,7 +1418,7 @@ const full = \`\${await Promise.race([])} | Site\`;
 				).toEqual(["{a}", "b", "last"]);
 			});
 
-			test("in a module is given up before what imports the module, and in the last of several by their ids, whichever began to load first", async () => {
+			test("in a module is given up before what imports the module, whichever of several began to load first", async () => {
 				for (const names of ["waits, settles", "settles, waits"])
 					expect(
 						await found(
@@ -4099,42 +4086,7 @@ ${source}<a id="after"></a><i id="d"></i><i id="d"></i>`);
 			}
 		});
 
-		test("that HTML not known in it may have ended leaves what follows in any namespace, whatever opened after that HTML; one opened after such HTML, where it opened", async () => {
-			for (const [source, tag] of [
-				[
-					`<template>{v}<Fragment set:html="<svg>" /></template><a id="after"></a>`,
-					"a",
-				],
-				[
-					`<math><mi><template><Fragment set:html={v} /><b></b></template><mglyph id="after"></mglyph></mi></math>`,
-					"mglyph",
-				],
-				[
-					`<template>{v}<Fragment set:html="<b title='" /></template><a id="after"></a>`,
-					"a",
-				],
-			] as const)
-				expect(await read(source), source).toEqual([["after", any(tag), true]]);
-			// `<b>` ends SVG and MathML.
-			expect(
-				await read(`{v}<b></b><template></template><a id="after"></a>`),
-			).toEqual([["after", [dom("a")], true]]);
-		});
-
-		test("closes with all that opens in it; another end tag in it closes none of the elements it is in", async () => {
-			expect(
-				await read(
-					`<div><template><Fragment set:html="</div>" /><a id="in"></a></template></div><a id="after"></a>`,
-				),
-			).toEqual([["after", [dom("a")], false]]);
-			expect(
-				await read(
-					`<svg><foreignObject><template><Fragment set:html="</foreignObject></svg>" /><a id="in"></a></template><a id="in-html"></a></foreignObject><a id="in-svg"></a></svg>`,
-				),
-			).toEqual([
-				["inHtml", [dom("a")], false],
-				["inSvg", [dom("a", "svg")], false],
-			]);
+		test("closes with all that opens in it", async () => {
 			for (const open of [`<div><p>`, `<svg><g>`])
 				expect(
 					await read(

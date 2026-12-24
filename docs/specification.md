@@ -87,7 +87,7 @@ Unknown HTML is:
 - a `<slot>`;
 - a component, whose template the types do not read.
 
-It may be any HTML, so it may leave markup unfinished: a comment, an element whose content is text, a tag, `<svg>` or `<math>`. Whether the browser makes an element of what follows, and in which namespace, is then not known. So every element after it is nullable, typed in each namespace it may be made in ([Tag types and namespaces](#tag-types-and-namespaces)), and renders for certain nowhere, but in the check of a page ([Ids rendered twice](#ids-rendered-twice)). In an element the template writes as `<template>…</template>`, it may also end that element, so the elements after the `</template>` are typed in each namespace they may be made in, whatever comes between that HTML and the `</template>`.
+It may be any HTML, so it may leave markup unfinished: a comment, an element whose content is text, a tag, `<svg>` or `<math>`. Whether the browser makes an element of what follows, and in which namespace, is then not known. So every element after it is nullable, typed in each namespace it may be made in ([Tag types and namespaces](#tag-types-and-namespaces)), and renders for certain nowhere, but in the check of a page ([Ids rendered twice](#ids-rendered-twice)).
 
 Not unknown HTML:
 
@@ -98,7 +98,7 @@ Not unknown HTML:
 
 ### Markup left unfinished
 
-What `set:html` renders when its value is a build-time constant binds nothing, but is read as the browser reads it. Markup it leaves unfinished (an element whose content is text, such as `<textarea>`; a comment; a tag; an end tag) is finished by what follows it, and the browser makes no elements of what follows until then: after `<Fragment set:html="<!--" />`, the markup up to a `-->` is a comment. An end tag in a `<template>` closes no element around the `<template>`: after `<div><template><Fragment set:html="</div>" />`, the markup up to `</template>` is still in the `<template>`.
+What `set:html` renders when its value is a build-time constant binds nothing, but is read as the browser reads it. Markup it leaves unfinished (an element whose content is text, such as `<textarea>`; a comment; a tag; an end tag) is finished by what follows it, and the browser makes no elements of what follows until then: after `<Fragment set:html="<!--" />`, the markup up to a `-->` is a comment.
 
 What may render any number of times (`{items.map(() => …)}`, markup passed to a function) is read as the browser reads it rendered any number of times:
 
@@ -140,7 +140,7 @@ Each tag is typed by your project's `lib.dom`, in the namespace the browser pars
 - An HTML breakout tag inside SVG or MathML (`<p>`, `<span>`, `<div>`, `<font>` with `color`, `face` or `size`, and the like) closes the SVG and MathML elements it is in, up to one whose content is HTML. Where such a tag may or may not render (`{a && <p />}`), the elements after it are typed by both namespaces; one that never renders closes nothing. The end tag `</p>` closes them as well.
 - Consequently, `<a>` is `HTMLAnchorElement` in HTML and `SVGAElement` inside `<svg>`.
 - After unknown HTML, which may leave `<svg>` or `<math>` open ([Unknown HTML](#unknown-html)), an element is typed in each namespace the browser may make it in: `<button>` is `HTMLButtonElement | SVGElement | MathMLElement`. A breakout tag stays HTML, and leaves the browser in HTML, until an end tag may close an element that HTML left open; so does `</p>`: in `<p>{title}</p><button id="x" />`, `<button>` is `HTMLButtonElement`.
-- After unknown HTML, the end tag of `<svg>`, `<math>`, or an element in them whose content is HTML (`<foreignObject>`) may close one that HTML left open, so the elements after it are typed in each namespace: in `<svg>{icon}</svg><a id="x" />`, `</svg>` may close an `<svg>` of `icon`, and `<a>` be in the outer one. It does not where it closes an element opened since (`{icon}<p /><svg></svg><a id="x" />`), or where an HTML element opened since is still open, in which the browser ignores it. The end tag of any other element but `<p>` is taken to close no such element, but for the `</template>` of an element the template writes as `<template>…</template>` with unknown HTML in it; that of a `<template>` named by a constant (`const T = "template";` and `<T>`) or opened by `set:html` is as any other.
+- After unknown HTML, the end tag of `<svg>`, `<math>`, or an element in them whose content is HTML (`<foreignObject>`) may close one that HTML left open, so the elements after it are typed in each namespace: in `<svg>{icon}</svg><a id="x" />`, `</svg>` may close an `<svg>` of `icon`, and `<a>` be in the outer one. It does not where it closes an element opened since (`{icon}<p /><svg></svg><a id="x" />`), or where an HTML element opened since is still open, in which the browser ignores it. The end tag of any other element but `<p>` is taken to close no such element.
 
 ## Unions and repeated ids
 
@@ -275,7 +275,7 @@ Each is reported in the lines of the page, or of the component, for example:
 starbind evaluates every expression the build decides, and leaves to run time only what it does not. A build-time constant is an expression whose value these alone decide, as JavaScript would compute it:
 
 - **The source**:
-  - literals; `undefined`, `NaN` and `Infinity`; `this`, which is `undefined`, as at the top of any module, where no function or class gives another ([Left to run time](#left-to-run-time));
+  - literals; `undefined`, `NaN` and `Infinity`; `this`, which is `undefined`, as at the top of any module, also in a function around the element ([Left to run time](#left-to-run-time)); in a class, it is known where the build makes the class or its object;
   - the names the frontmatter declares at its top level with `const`, and its imports, each evaluated in turn (`const PREFIX = "order"; const PLAN = PREFIX + "-plan";`);
   - what the modules it imports export ([Imports](#imports));
   - objects and arrays written `as const`, and those in them;
@@ -345,7 +345,7 @@ These are not build-time constants:
 - The text of an object whose `toString` is a function the source declares, and of one written `as const` and bound to a name with its own `toString`, or with `__proto__: …`, which sets its prototype.
 - A property of `Astro` but those above, and of a function or class bound to a name, but a class's `static readonly` ones ([Classes](#classes)). A property that an import namespace does not export, or that an object written `as const` does not list and not every object has, is `undefined`.
 - `new` of a class bound to a name, but in its own static initializers ([Classes](#classes)), and of any class with a constructor.
-- `this` in a function around the expression, which its call gives: `{items.map(function () { return <p id={this.id} />; }, options)}`. In an arrow function, it is the one around that function; in a class, it is known where the build makes the class or its object.
+- A property of the `this` of a function around the element, which its call gives: `{items.map(function () { return <p id={this.id} />; }, options)}`.
 - A name that a function or class around the expression declares, which hides the frontmatter's: `{items.map((PLAN) => <p id={PLAN} />)}`. A function or class declares its name (a declaration's, also in the function around it), its parameters, and the variables, function and class declarations and `catch` parameters in it; not those of the functions and classes in it.
 
 What throws, as JavaScript would (reading a property of `null`, `2n + 1`, `"a" in "b"`), is not a build-time constant either: it is left to run time, where it fails the render (`id={2n + 1}` is bound as the function `ui.value(value)`). In a build, so is what waits for a promise that nothing settles (`await Promise.race([])`).

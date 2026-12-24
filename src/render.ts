@@ -215,20 +215,6 @@ function ownNodes(node: unknown, type: string, caught = true): Node[] {
 	);
 }
 
-/** What gives the code in it a `this` of its own: an arrow function passes on the one around it. */
-const BINDS_THIS = new Set([
-	"FunctionDeclaration",
-	"FunctionExpression",
-	"PropertyDefinition",
-	"AccessorProperty",
-	"StaticBlock",
-]);
-/**
- * The function that passes on such a `this`, named with where the code starts and one of the names
- * declared in it: the value is its call's, which a template in it rendered on its own is without.
- */
-const SELF = "$$self";
-
 /** The request's result, as the compiler names it in a component's function and in a slot's. */
 const REQUEST = "$$result";
 
@@ -1160,20 +1146,13 @@ export class Renderer {
 						const at = q.start + m.index;
 						edits.replace(at, at, mark("e", site(twin(q).start + m.index)));
 					}
-				for (const [i, e] of (quasi.expressions as Node[]).entries()) {
+				for (const e of quasi.expressions as Node[]) {
 					const name = runtimeName((e as { callee?: unknown }).callee);
 					// Astro counts the `<template>`s open in the request that renders them, by these two.
-					// HTML not known in one may have closed it before its end tag, which is marked.
-					const { start } = quasis[i + 1] as Node;
-					if (name === "templateExit") edits.replace(start, start, mark("z"));
-					else if (name !== "templateEnter") visitHole(e, shadowed);
+					if (name !== "templateEnter" && name !== "templateExit")
+						visitHole(e, shadowed);
 				}
 				return;
-			}
-			if (node.type === "ThisExpression") {
-				const self = shadowed.findLast((name) => name.startsWith(SELF));
-				// In parentheses, for `new this()`.
-				if (self) edits.wrap(node.start, node.end, `(${self}(`, "))");
 			}
 			if (node.type === "Identifier" && !shadowed.includes(node.name as string))
 				inHole?.names.add(node.name as string);
@@ -1254,11 +1233,6 @@ export class Renderer {
 			// A class expression's name is declared inside it.
 			if (node.type === "ClassExpression" && node.id)
 				names.push((node.id as Node).name as string);
-			if (BINDS_THIS.has(node.type)) {
-				const self = SELF + node.start;
-				Object.defineProperty(scope, self, { value: (own: unknown) => own });
-				names.push(self);
-			}
 			// The key of a class's property is code around it.
 			for (const [key, value] of Object.entries(node))
 				visit(value, inHole, key === "key" ? shadowed : names, inner);
