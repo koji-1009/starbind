@@ -626,7 +626,11 @@ export default getViteConfig(
 		expect(await types()).toContain('declare module "starbind:Broken"');
 		expect(errors).toEqual([COLLIDE("x")]);
 		const file = path.join(srcDir, "Broken.astro");
-		await expect(module("starbind:Broken")).rejects.toMatchObject({
+		// What fails is a module it imports: Vite links to a module that failed no file.
+		expect(await module("starbind:Broken")).toContain(
+			'export * from "/@id/__x00__starbind:Broken?diagnostic"',
+		);
+		await expect(module("starbind:Broken?diagnostic")).rejects.toMatchObject({
 			message: `[starbind] ${COLLIDE("x")}`,
 			id: vitePath(file),
 			loc: { file, line: 2, column: 0 },
@@ -1102,7 +1106,7 @@ export function bind(root) {
 
 	test.each([
 		["another id", CARD.replace('"title"', '"heading"'), '"heading": _e0'],
-		["only a diagnostic", CARD + CARD, "an id must be unique"],
+		["only a diagnostic", CARD + CARD, "starbind:components/Card?diagnostic"],
 	])(
 		"the browser's request for a component's module waits for the check of the last change, and is given what it finds, also where Vite took the module before: %s",
 		async (_, edited, found) => {
@@ -2762,11 +2766,15 @@ export function bind(root) {
 			await write({
 				"src/ids.ts": `export const IDS = { a: "plan-type", b: "plan_type" } as const;`,
 				"src/Uses.astro": `---\nimport { IDS } from "./ids";\n---\n<p id={IDS.a}></p><p id={IDS.b}></p>`,
-				"src/entry.ts": `import "starbind:Uses";`,
+				// The browser may load `ids.ts` too, and has not: Vite and Astro then reload nothing for it.
+				"src/entry.ts": `import "starbind:Uses";\nexport const later = () => import("./ids");`,
 			});
 			const { module, request, server } = await astroDev();
 			await module("/src/entry.ts");
-			await expect(module("starbind:Uses")).rejects.toThrow("collide");
+			await module("starbind:Uses");
+			await expect(module("starbind:Uses?diagnostic")).rejects.toThrow(
+				"collide",
+			);
 			const sent = vi.spyOn(server.environments.client.hot, "send");
 			await write({
 				"src/ids.ts": `export const IDS = { a: "plan-type", b: "plan-kind" } as const;`,
@@ -2786,7 +2794,10 @@ export function bind(root) {
 			});
 			const { module, request, server } = await astroDev();
 			await module("/src/entry.ts");
-			await expect(module("starbind:Broken")).rejects.toThrow(COLLIDE("x"));
+			await module("starbind:Broken");
+			await expect(module("starbind:Broken?diagnostic")).rejects.toThrow(
+				COLLIDE("x"),
+			);
 			const sent = vi.spyOn(server.environments.client.hot, "send");
 			await write({ "src/Broken.astro": `<p id="fixed"></p>` });
 			await eventually(() => {

@@ -92,6 +92,8 @@ const realPath = (dir: string) => fs.realpath(dir).catch(() => dir);
 
 const VIRTUAL_PREFIX = "starbind:";
 const RESOLVED_VIRTUAL_PREFIX = `\0${VIRTUAL_PREFIX}`;
+/** Ends the id of the module that fails to load on a component's diagnostic. */
+const DIAGNOSTIC = "?diagnostic";
 
 /** The declarations' file, beside the injected one, which only references it. */
 const BINDINGS_FILE = "bindings.d.ts";
@@ -150,7 +152,10 @@ export default function starbind(): AstroIntegration {
 		viteFile(path.relative(srcDir, absFile)).replace(/\.astro$/, "");
 	/** The .astro file of the component a module is of, which may not be there. */
 	const templateOf = (id: string) =>
-		path.resolve(srcDir, `${id.slice(RESOLVED_VIRTUAL_PREFIX.length)}.astro`);
+		path.resolve(
+			srcDir,
+			`${id.slice(RESOLVED_VIRTUAL_PREFIX.length).replace(DIAGNOSTIC, "")}.astro`,
+		);
 	/** A .astro file under srcDir; any spelling of the path (Vite's, another drive's) is resolved first. */
 	const isSourceFile = (file: string) =>
 		file.endsWith(".astro") &&
@@ -507,8 +512,9 @@ export default function starbind(): AstroIntegration {
 			load: {
 				filter: { id: new RegExp(`^${RESOLVED_VIRTUAL_PREFIX}`) },
 				handler(id) {
-					const moduleKey = id.slice(RESOLVED_VIRTUAL_PREFIX.length);
+					const isDiagnostic = id.endsWith(DIAGNOSTIC);
 					const absFile = templateOf(id);
+					const moduleKey = moduleKeyOf(absFile);
 					if (!isSourceFile(absFile))
 						this.error(
 							`[starbind] "${VIRTUAL_PREFIX}${moduleKey}" is outside srcDir.`,
@@ -534,7 +540,11 @@ export default function starbind(): AstroIntegration {
 							`[starbind] ${failure ?? `Cannot find Astro component for "${VIRTUAL_PREFIX}${moduleKey}".`}`,
 						);
 					const [diag] = result.diagnostics;
-					// A diagnostic fails the import, and names the template's line: Vite shows its code.
+					// A diagnostic fails a module this one imports: Vite links the watched files to a module
+					// once it has loaded, so an edit that fixes the diagnostic reloads this one.
+					if (diag !== undefined && !isDiagnostic)
+						return `export * from ${JSON.stringify(`${VIRTUAL_PREFIX}${moduleKey}${DIAGNOSTIC}`)};`;
+					// It names the template's line: Vite shows its code.
 					if (diag !== undefined)
 						this.error({
 							message: `[starbind] ${formatDiagnostic(absFile, diag)}`,
