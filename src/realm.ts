@@ -1,6 +1,7 @@
 // The server's modules as Vite's module runner gives them, run one statement at a time in one
-// node:vm realm: what a statement declares is a build-time constant unless the statement
-// failed or read what the build does not decide (docs/guide.md, "Build-time constants").
+// node:vm realm: a name that a statement declares is a build-time constant unless what gives
+// it its value failed or read what the build does not decide (docs/guide.md, "Build-time
+// constants").
 
 import { AsyncLocalStorage } from "node:async_hooks";
 import {

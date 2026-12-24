@@ -33,8 +33,8 @@ export function resolveDomType(tagName: string, namespace: Namespace): string {
 
 /**
  * `kebab-case`, `snake_case` or any other separators → `camelCase`: a character an
- * identifier cannot hold, or `_`, separates words. `_` before a character an identifier
- * cannot start with, such as a digit; empty when no letter or digit is left.
+ * identifier cannot hold, or `_` or `$`, separates words. `_` before a character an
+ * identifier cannot start with, such as a digit; empty when no letter or digit is left.
  */
 export function toCamelCaseIdentifier(raw: string): string {
 	const camel = raw
