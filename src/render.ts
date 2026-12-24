@@ -8,7 +8,6 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 import type { AstroConfig } from "astro";
 import type {
-	Environment,
 	Plugin,
 	ResolvedConfig,
 	RunnableDevEnvironment,
@@ -1355,10 +1354,12 @@ interface Templates {
 }
 
 /**
- * What Astro's compile wrote for each `.astro` module the templates run, by the module's id, in
- * each environment they run in (`templateEnvironment`).
+ * What Astro's compile wrote for each `.astro` module, by the module's id, in each environment:
+ * Vite gives an environment's own to a plugin that runs in it.
  */
-export type Compiled = WeakMap<Environment, Map<string, Compile>>;
+export type Compiled = ReturnType<
+	typeof import("vite").perEnvironmentState<Map<string, Compile>>
+>;
 
 /**
  * The environment of a server the templates run in: `ssr`, the one its pages run in, or where an
@@ -1409,9 +1410,9 @@ export function astroEnvironment(): Plugin {
 }
 
 /**
- * Keeps the code and map of each `.astro` module as Astro's compile wrote it in the environments
- * the templates run in, those `compiled` holds: Vite passes on only the map of all its plugins,
- * in which one that prints the module again (`vite:define`) may place no element of a template.
+ * Keeps the code and map of each `.astro` module as Astro's compile wrote it: Vite passes on only
+ * the map of all its plugins, in which one that prints the module again (`vite:define`) may place
+ * no element of a template.
  */
 export function compiledTemplates(compiled: Compiled): Plugin {
 	return {
@@ -1419,7 +1420,7 @@ export function compiledTemplates(compiled: Compiled): Plugin {
 		transform: {
 			filter: { id: /\.astro$/ },
 			handler(code, id) {
-				compiled.get(this.environment)?.set(id, {
+				compiled(this).set(id, {
 					code,
 					map: this.getCombinedSourcemap() as unknown as Compile["map"],
 				});
@@ -1532,7 +1533,8 @@ export async function openTemplates(
 	const compiler = await fromAstro("@astrojs/compiler-rs");
 	const moduleRunner: typeof import("vite/module-runner") =
 		await fromAstro("vite/module-runner");
-	const templates = compiled.get(environment) as Map<string, Compile>;
+	// Of a plugin's context, it reads only the environment.
+	const templates = compiled({ environment } as never);
 	const renderer = new Renderer({
 		parseSync,
 		Visitor,

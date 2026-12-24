@@ -134,8 +134,8 @@ export default function starbind(): AstroIntegration {
 	 */
 	const running = () =>
 		servers.findLast(({ started, accepted }) => started && accepted);
-	/** What Astro's compile wrote for each template, as the environments they run in transformed it. */
-	const compiled: Compiled = new WeakMap();
+	/** What Astro's compile wrote for each template. Set by astro:config:setup. */
+	let compiled: Compiled;
 
 	/**
 	 * A path as Vite names a file, in its ids and in the file hotUpdate is passed: with `/`, on
@@ -452,11 +452,9 @@ export default function starbind(): AstroIntegration {
 			configureServer: {
 				order: "pre",
 				handler(s) {
-					const templates = templateEnvironment(vite, s);
-					compiled.set(templates, new Map());
 					const server: Server = {
 						environments: s.environments,
-						templates,
+						templates: templateEnvironment(vite, s),
 						watch(file) {
 							if (!file.startsWith(`${s.config.root}/`)) s.watcher.add(file);
 						},
@@ -600,6 +598,8 @@ export default function starbind(): AstroIntegration {
 			"astro:config:setup": async ({ command, updateConfig, logger }) => {
 				dev = command === "dev";
 				vite = await fromAstro("vite");
+				// Kept as the config is set up again: the server there is may go on.
+				compiled ??= vite.perEnvironmentState(() => new Map());
 				updateConfig({
 					vite: {
 						plugins: [
