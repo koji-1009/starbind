@@ -733,6 +733,28 @@ export class Renderer {
 	}
 
 	/**
+	 * What a component may render of a value it is passed: what an array or a plain object holds,
+	 * each object once. Not a text or a number, which Astro renders as text.
+	 */
+	#contents(value: unknown, seen = new Set<unknown>()): unknown[] {
+		if (Object(value) !== value || seen.has(value)) return [];
+		seen.add(value);
+		return attempt(
+			() => {
+				if (this.#known.has(value as object)) return [value];
+				const prototype = Object.getPrototypeOf(value);
+				return Array.isArray(value) ||
+					(prototype && Object.getPrototypeOf(prototype) === null)
+					? Object.values(value as object).flatMap((v) =>
+							this.#contents(v, seen),
+						)
+					: [value];
+			},
+			() => [value],
+		);
+	}
+
+	/**
 	 * `Astro` as the build knows it: `site`, `generator`, the props and slots of a component a
 	 * page renders, and the route of the page; anything else is not known.
 	 */
@@ -841,8 +863,9 @@ export class Renderer {
 				if (!ctx.page)
 					return unknownHTML(
 						...Object.values(slots).map((slot) => slot(result)),
-						...Object.values(props as object).map(async (value) =>
-							this.#html((await this.#renderValue(value)) ?? ""),
+						...this.#contents(Object.values(props as object)).map(
+							async (value) =>
+								this.#html((await this.#renderValue(value)) ?? ""),
 						),
 					);
 				if (unnamed !== -1) unknown();

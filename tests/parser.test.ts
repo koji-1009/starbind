@@ -2460,7 +2460,7 @@ const words = "a b c".split(" "), full = Astro.props.on ? words.shift() : "", re
 			expect(ids(parsed)).toEqual([["rest", "{rest}"]]);
 		});
 
-		test("in a block is read by its code alone:whether the code returns by it is not known", async () => {
+		test("in a block is read by its code alone: whether the code returns by it is not known", async () => {
 			for (const frontmatter of [
 				`for (const old of ["a"]) { const isOld = label === old; if (isOld) return Astro.redirect("/new"); }`,
 				`try { const slug = String(label); if (!slug) return Astro.redirect("/404"); } catch {}`,
@@ -3024,6 +3024,69 @@ const { items } = Astro.props;
 			expect(parsed.bindings).toMatchObject([
 				{ propName: "fb", isNullable: true },
 				{ propName: "kept", isNullable: true },
+			]);
+		});
+
+		test("markup in an array or an object in a component's props is nullable, but what a build-time constant leaves out", async () => {
+			const parsed = await parse(
+				`---
+import Card from "./Card.astro";
+import Tabs from "./Tabs.astro";
+const { open } = Astro.props;
+const SHOW = false;
+---
+<Tabs items={[{ label: "A", content: <p id="panel">{open}</p> }, { content: [<p id="second" />] }]} />
+<Card opts={{ left: open && <nav id="left" />, right: SHOW && <nav id="right" />, map: new Map(), none: null }} />`,
+				{ "Card.astro": "<slot />", "Tabs.astro": "<slot />" },
+			);
+			expect(parsed.diagnostics).toEqual([]);
+			expect(parsed.bindings.map((b) => [b.propName, b.isNullable])).toEqual([
+				["panel", true],
+				["second", true],
+				["left", true],
+			]);
+		});
+
+		test("much data may be passed beside markup under conditions", async () => {
+			const countries = Array.from({ length: 250 }, (_, i) => ({
+				code: `c${i}`,
+				name: `Country ${i}`,
+				dial: `+${i}`,
+				currency: `C${i}`,
+			}));
+			const ids = Array.from({ length: 8 }, (_, i) => `p${i}`);
+			const parsed = await parse(
+				`---
+import Form from "./Form.astro";
+import { COUNTRIES } from "./countries";
+const { a } = Astro.props;
+---
+<Form countries={COUNTRIES} ${ids.map((id) => `${id}={a.${id} && <p id="${id}" />}`).join(" ")} />`,
+				{
+					"Form.astro": "<slot />",
+					"countries.ts": `export const COUNTRIES = ${JSON.stringify(countries)} as const;`,
+				},
+			);
+			expect(parsed.bindings.map((b) => b.propName).sort()).toEqual(ids);
+		});
+
+		test("data in a component's props may refer to itself", async () => {
+			const parsed = await parse(
+				`---
+import { menu } from "menu";
+import Tabs from "./Tabs.astro";
+---
+<Tabs items={[menu, <p id="panel" />]} />`,
+				{
+					"Tabs.astro": "<slot />",
+					"node_modules/menu/package.json": `{ "name": "menu", "type": "module", "exports": "./index.js" }`,
+					"node_modules/menu/index.js": `export const menu = { children: [] };
+for (const label of ["a", "b", "c"]) menu.children.push({ label, parent: menu });
+Object.freeze(menu);`,
+				},
+			);
+			expect(parsed.bindings.map((b) => [b.propName, b.isNullable])).toEqual([
+				["panel", true],
 			]);
 		});
 
