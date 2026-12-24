@@ -2229,7 +2229,7 @@ const { label, index } = Astro.props;
 		}
 	});
 
-	test("a primitive not known is text where the `{…}` writes it: bound to a name, it is a value like any other", async () => {
+	test("a primitive not known is text where the `{…}` writes it, and where it writes the name of a `const` bound to it", async () => {
 		const parsed = await parse(`---
 const full = \`\${Astro.props.title} | Site\`;
 ---
@@ -2237,8 +2237,161 @@ const full = \`\${Astro.props.title} | Site\`;
 <title>{full}</title><b id="after"></b>`);
 		expect(parsed.bindings.map((b) => [b.propName, b.isNullable])).toEqual([
 			["text", false],
-			["after", true],
+			["after", false],
 		]);
+	});
+
+	describe("the name of a `const`", () => {
+		const files = {
+			"consts.ts": `export const SITE = "Site";
+export const CONFIG = { site: "Site" } as const;
+export const html = globalThis.process?.env.NOT_SET ?? {};`,
+		};
+		const bindingsOf = async (frontmatter: string, source: string) => {
+			const parsed = await parse(
+				`---
+import { SITE, CONFIG, html } from "./consts.ts";
+const { label, f } = Astro.props;
+${frontmatter}
+---
+${source}`,
+				files,
+			);
+			return parsed.bindings.map((b) => [b.propName, b.domTypes, b.isNullable]);
+		};
+		const HTML = [dom("button")];
+		const ANY = [dom("button"), dom("button", "svg"), dom("button", "mathml")];
+
+		test("is text where each value its code may give is a primitive: what follows stays required, typed in its own namespace", async () => {
+			for (const frontmatter of [
+				'const full = label + " | Site";',
+				"const full = label + 1;",
+				"const full = String(label);",
+				`const full = label ? \`\${label} | Site\` : "Site";`,
+				`const name = \`\${label}\`;\nconst full = name;`,
+				`const full = label ? \`\${label} | \${SITE}\` : SITE;`,
+				`const full = label ? \`\${label}\` : CONFIG.site;`,
+				`const full = label ? \`\${label}\` : undefined;`,
+				`const full = label && \`\${label} | Site\`;`,
+				`const full = \`\${label}\` || "none";`,
+				`const full = (f, \`\${label}\`);`,
+				// Code that waits runs once, where it is: its name has the value.
+				`const name = await Promise.resolve("a");\nconst full = label ? \`\${label}\` : name;`,
+			])
+				expect(
+					await bindingsOf(frontmatter, `{full}<button id="after"></button>`),
+					frontmatter,
+				).toEqual([["after", HTML, false]]);
+			for (const source of [
+				"{(full)}",
+				"{[full, 1]}",
+				"{label ? full : 1}",
+				'{full || "none"}',
+				"<p set:text={full}></p>",
+			])
+				expect(
+					await bindingsOf(
+						`const full = label ? \`\${label} | \${SITE}\` : SITE;`,
+						`${source}<button id="after"></button>`,
+					),
+					source,
+				).toEqual([["after", HTML, false]]);
+		});
+
+		test("is not where a value may be HTML, or is not known", async () => {
+			for (const frontmatter of [
+				"const full = label;",
+				'const full = label || "Untitled";',
+				`const full = label ? \`\${label}\` : html;`,
+				`const full = label ? \`\${label}\` : /a/;`,
+				`const full = label ? \`\${label}\` : [1].map(() => 1).join();`,
+				// Read before it is bound, which throws.
+				`const full = label ? \`\${label}\` : full;`,
+				`let full = \`\${label}\`;\nif (f) full = label;`,
+			])
+				for (const source of ["{full}", '{full || "none"}'])
+					expect(
+						await bindingsOf(
+							frontmatter,
+							`${source}<button id="after"></button>`,
+						),
+						`${frontmatter} ${source}`,
+					).toEqual([["after", ANY, true]]);
+		});
+
+		test("is the one JavaScript finds: that of the innermost function or block around the `{…}`", async () => {
+			const item = `<li>{full}<button id="after"></button></li>`;
+			const text = `const full = \`\${label}\`;`;
+			for (const [frontmatter, source, types] of [
+				[text, `{[1].map(() => ${item})}`, HTML],
+				["", `{[1].map((n) => { ${text} return ${item}; })}`, HTML],
+				["", `{[1].map(() => { const full = "a"; return ${item}; })}`, HTML],
+				["", `{[1].map(() => { const full = SITE; return ${item}; })}`, HTML],
+				[
+					"const full = label;",
+					`{[1].map((n) => { if (n) { ${text} return ${item}; } })}`,
+					HTML,
+				],
+				// A property is no name.
+				[
+					`const full = label ? \`\${label}\` : CONFIG.site;`,
+					`{[1].map((site) => ${item})}`,
+					HTML,
+				],
+				[text, `{[1].map((full) => ${item})}`, ANY],
+				[text, `{[1].map(({ full }) => ${item})}`, ANY],
+				[text, `{[1].map(() => { let full = f; return ${item}; })}`, ANY],
+				[
+					text,
+					`{[1].map(() => { if (f) { var full = f; } return ${item}; })}`,
+					ANY,
+				],
+				[text, `{[1].map(() => { function full() {} return ${item}; })}`, ANY],
+				[text, `{[1].map(() => { class full {} return ${item}; })}`, ANY],
+				[text, `{[1].map(function full() { return ${item}; })}`, ANY],
+				[
+					text,
+					`{[1].map(() => { try { f(); } catch (full) { return ${item}; } })}`,
+					ANY,
+				],
+				[
+					text,
+					`{[1].map(() => { for (const full of f) return ${item}; })}`,
+					ANY,
+				],
+				// Declared in a block the `{…}` is not in.
+				[
+					"const full = label;",
+					`{[1].map((n) => { if (n) { ${text} } return ${item}; })}`,
+					ANY,
+				],
+				// What it may be is read by a name that is another's where the `{…}` is.
+				[
+					`const { name } = CONFIG;\nconst full = label ? \`\${label}\` : name;`,
+					`{[1].map((name) => ${item})}`,
+					ANY,
+				],
+				[
+					`const x = "text";`,
+					`{[1].map(() => { class A { static r; static { let x = f; const full = label ? "a" : x; A.r = ${item}; } } return A.r; })}`,
+					ANY,
+				],
+				// What only the function's own call has.
+				[
+					"",
+					`{[1].map(function () { const full = f ? "a" : arguments[0]; return ${item}; })}`,
+					ANY,
+				],
+				[
+					"",
+					`{[1].map(() => { const full = f ? "a" : <b></b>; return ${item}; })}`,
+					ANY,
+				],
+			] as const)
+				expect(await bindingsOf(frontmatter, source), source).toEqual([
+					["after", types, true],
+				]);
+		});
 	});
 
 	test("text not known may finish a tag left unfinished before it, whichever way a test goes, or not: what follows is nullable; it finishes no element whose content is text", async () => {

@@ -35,7 +35,7 @@ Unknown HTML may leave a comment, a `<textarea>` or an `<svg>` open. So every el
 
 Put the elements your script needs before unknown HTML. In the [README's example](../README.md), `<output id="selected-count">` comes before the `<ul>` with the `.map`, so it stays required.
 
-Text is not unknown HTML, because Astro escapes it. The build cannot tell that a prop or another name, `{title}`, is text, but it can of what the `{…}` itself writes as text: `{String(title)}`, a template literal, or a sum such as `{count + 1}`. So a layout with `<title>{String(title)}</title>` keeps the elements after it required.
+Text is not unknown HTML, because Astro escapes it. The build cannot tell that a prop, `{title}`, is text, but it can of what the `{…}` itself writes as text: `{String(title)}`, a template literal, or a sum such as `{count + 1}`; and of the name of a `const` that can only hold text, such as ``const full = `${title} | Site`;``. So a layout with `<title>{String(title)}</title>` or `<title>{full}</title>` keeps the elements after it required.
 
 ### Conditions decided at build time
 
