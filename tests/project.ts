@@ -167,7 +167,7 @@ export async function project(
 	);
 	let server: vite.ViteDevServer | undefined;
 	let astroConfig: AstroConfig | undefined;
-	const compiled: Compiled = new WeakMap();
+	const compiled: Compiled = vite.perEnvironmentState(() => new Map());
 	const astro = await dev({
 		...config,
 		root,
@@ -190,7 +190,6 @@ export async function project(
 					"astro:server:setup": ({ server: s }) => {
 						server = s;
 						const environment = templateEnvironment(vite, s);
-						compiled.set(environment, new Map());
 						const { fetchModule } = environment;
 						environment.fetchModule = async (...args) => {
 							unanswered++;
