@@ -218,7 +218,7 @@ function regions(html: string) {
 			const region: Region = { kind, n, items: [], worlds: [] };
 			top.items.push(region);
 			stack.push(region);
-		} else if ("xt".includes(kind)) {
+		} else if ("xtz".includes(kind)) {
 			flush();
 			top.items.push({ kind, n, items: [], worlds: [] });
 		} else if (kind === "w") {
@@ -581,6 +581,15 @@ function read(rendered: Rendered) {
 			// Text not known, which Astro escapes, makes no markup, but may finish what is not.
 			if (item.kind === "t") {
 				if (states.some((s) => s.tail.length > 0)) states = UNKNOWN;
+				continue;
+			}
+			// The end of a `<template>`: HTML not known in it may have ended it, and opened any after.
+			if (item.kind === "z") {
+				states = distinct(
+					states.flatMap((s) =>
+						s.lost && end(s.open, "template") === s.open ? UNKNOWN : [s],
+					),
+				);
 				continue;
 			}
 			if (item.kind === "m") {

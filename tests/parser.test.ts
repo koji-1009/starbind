@@ -2161,6 +2161,27 @@ ${source}<button id="after"></button><i id="d"></i><i id="d"></i>`);
 		}
 	});
 
+	test("markup a test in a `<Fragment>` is passed is known, what Astro's runtime renders of the request included", async () => {
+		// Each is rendered by a function of the runtime that is passed the request.
+		for (const markup of [
+			`<b></b>`,
+			`<Tag></Tag>`,
+			`<script>const a = 1;</script>`,
+			`<b transition:name="a"></b>`,
+			`<template></template>`,
+		]) {
+			const parsed = await parse(`---
+const { f } = Astro.props;
+const Tag = "section";
+---
+<Fragment>{f(${markup}) && <i></i>}</Fragment><a id="after"></a>`);
+			expect(
+				parsed.bindings.map((b) => [b.propName, b.domTypes, b.isNullable]),
+				markup,
+			).toEqual([["after", [dom("a")], false]]);
+		}
+	});
+
 	test("a primitive not known is text only where it is rendered: beside a value not known, markup in it still is not, and code that reads it is not known", async () => {
 		const parsed = await parse(`---
 const { label, index } = Astro.props;
@@ -3527,6 +3548,168 @@ const Heading = { level: "h2" } as const;
 			expect(parsed.bindings.map((b) => [b.propName, b.isNullable])).toEqual([
 				["after", true],
 			]);
+		});
+	});
+
+	describe("a `<template>`, whose content is not in the document", () => {
+		/** What a template binds: each name, its types, and whether it is nullable. */
+		const read = async (source: string) =>
+			(await parse(source)).bindings.map((b) => [
+				b.propName,
+				b.domTypes,
+				b.isNullable,
+			]);
+		const any = (tag: string) => [
+			dom(tag),
+			dom(tag, "svg"),
+			dom(tag, "mathml"),
+		];
+
+		test("leaves what follows it as if it were not there, whatever known it holds", async () => {
+			const sources = [
+				`<template></template>`,
+				`<template><template><a id="in"></a></template><a id="in"></a></template>`,
+				`<template>{String(label)}</template>`,
+				`<template set:html={"<a id='in'></a>"} />`,
+				`<template is:raw>{a}<a id="in"></a></template>`,
+				`{label && <template></template>}`,
+				`{label ? <template></template> : <template><a id="in"></a></template>}`,
+				`{label(<template><a id="in"></a></template>) && <template></template>}`,
+				`<Tag><template></template></Tag>`,
+				`<Template><a id="in"></a></Template>`,
+				`<svg><foreignObject><template><a id="in"></a></template></foreignObject></svg>`,
+			];
+			for (const source of sources) {
+				const parsed = await parse(`---
+const { label } = Astro.props;
+const Tag = "section";
+const Template = "template";
+---
+${source}<a id="after"></a><i id="d"></i><i id="d"></i>`);
+				expect(parsed.diagnostics, source).toEqual([
+					{
+						line: 6,
+						message:
+							'`id="d"` on <i> repeats the id of <i> on line 6: both always render, and an id must be unique.',
+					},
+				]);
+				expect(
+					parsed.bindings.map((b) => [b.propName, b.domTypes, b.isNullable]),
+					source,
+				).toEqual([
+					["after", [dom("a")], false],
+					["d", [dom("i")], false],
+				]);
+			}
+		});
+
+		test("in SVG is an element like any other", async () => {
+			expect(
+				await read(
+					`<svg><template id="t"><a id="in"></a></template><a id="after"></a></svg><a id="outside"></a>`,
+				),
+			).toEqual([
+				["t", [dom("template", "svg")], false],
+				["in", [dom("a", "svg")], false],
+				["after", [dom("a", "svg")], false],
+				["outside", [dom("a")], false],
+			]);
+		});
+
+		test("with HTML not known in it, or in such HTML, leaves what follows it as that HTML does", async () => {
+			const sources = [
+				`<template>{html}</template>`,
+				`<template set:html={html} />`,
+				`<template><slot /></template>`,
+				`{html.map(() => <template></template>)}`,
+			];
+			for (const source of sources) {
+				const parsed = await parse(`---
+const { html } = Astro.props;
+---
+${source}<a id="after"></a><i id="d"></i><i id="d"></i>`);
+				expect(parsed.diagnostics, source).toEqual([]);
+				expect(
+					parsed.bindings.map((b) => [b.propName, b.domTypes, b.isNullable]),
+					source,
+				).toEqual([
+					["after", any("a"), true],
+					// `<i>` ends SVG and MathML.
+					["d", [dom("i")], true],
+				]);
+			}
+		});
+
+		test("that HTML not known in it may have ended leaves what follows in any namespace, whatever opened after that HTML; one opened after such HTML, where it opened", async () => {
+			for (const [source, tag] of [
+				[
+					`<template>{v}<Fragment set:html="<svg>" /></template><a id="after"></a>`,
+					"a",
+				],
+				[
+					`<math><mi><template><Fragment set:html={v} /><b></b></template><mglyph id="after"></mglyph></mi></math>`,
+					"mglyph",
+				],
+				[
+					`<template>{v}<Fragment set:html="<b title='" /></template><a id="after"></a>`,
+					"a",
+				],
+			] as const)
+				expect(await read(source), source).toEqual([["after", any(tag), true]]);
+			// `<b>` ends SVG and MathML.
+			expect(
+				await read(`{v}<b></b><template></template><a id="after"></a>`),
+			).toEqual([["after", [dom("a")], true]]);
+		});
+
+		test("closes with all that opens in it; another end tag in it closes none of the elements it is in", async () => {
+			expect(
+				await read(
+					`<div><template><Fragment set:html="</div>" /><a id="in"></a></template></div><a id="after"></a>`,
+				),
+			).toEqual([["after", [dom("a")], false]]);
+			expect(
+				await read(
+					`<svg><foreignObject><template><Fragment set:html="</foreignObject></svg>" /><a id="in"></a></template><a id="in-html"></a></foreignObject><a id="in-svg"></a></svg>`,
+				),
+			).toEqual([
+				["inHtml", [dom("a")], false],
+				["inSvg", [dom("a", "svg")], false],
+			]);
+			for (const open of [`<div><p>`, `<svg><g>`])
+				expect(
+					await read(
+						`<template><Fragment set:html={${JSON.stringify(open)}} /></template><a id="after"></a>`,
+					),
+					open,
+				).toEqual([["after", [dom("a")], false]]);
+		});
+
+		test("closed by known HTML in it leaves what follows where that HTML leaves the browser", async () => {
+			for (const [html, ns] of [
+				["</template>", "html"],
+				["</template><template>", "html"],
+				["</template><svg>", "svg"],
+			] as const)
+				expect(
+					await read(
+						`<template><Fragment set:html="${html}" /></template><a id="after"></a>`,
+					),
+					html,
+				).toEqual([["after", [dom("a", ns)], false]]);
+		});
+
+		test("goes on after its end tag where that is text or in a comment", async () => {
+			for (const [open, close] of [
+				["<textarea>", "</textarea></template>"],
+				["<!--", "--></template>"],
+			])
+				expect(
+					await read(
+						`<template><Fragment set:html={${JSON.stringify(open)}} /></template><a id="in"></a><Fragment set:html={${JSON.stringify(close)}} /><a id="after"></a>`,
+					),
+					open,
+				).toEqual([["after", [dom("a")], false]]);
 		});
 	});
 });
