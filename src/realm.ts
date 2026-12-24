@@ -125,6 +125,20 @@ export function opaque(value: object): object {
 	return view;
 }
 
+/**
+ * Leaves out the functions an object holds by the names that match: each is read as the function
+ * it is, and only a call of it is not known.
+ */
+function leaveOut(
+	holder: Record<string, () => unknown> | undefined,
+	names: RegExp,
+) {
+	const functions = Object(holder);
+	for (const name of Object.getOwnPropertyNames(functions))
+		if (names.test(name))
+			functions[name] = new Proxy(functions[name], { apply: unknown });
+}
+
 /** What is put into the code from `from` to `to`: around it, or with no `after` in its place. */
 interface Edit {
 	from: number;
@@ -606,38 +620,39 @@ export class Realm {
 		const global = vm.runInContext("globalThis", this.context);
 		this.#global = global;
 		global.$sb = this.helpers;
-		// What gives another value for the same arguments: the locale, chance, the clock.
-		const owners = Object.getOwnPropertyNames(global).map((n) => global[n]);
-		for (const owner of [
-			...owners,
-			Object.getPrototypeOf(global.Int8Array),
-		] as ({ prototype?: Record<string, unknown> } | null)[]) {
-			const prototype = owner?.prototype;
-			for (const key of prototype ? Object.getOwnPropertyNames(prototype) : [])
-				if (/^(toLocale|localeCompare)/.test(key))
-					(prototype as Record<string, unknown>)[key] = unknown;
-		}
-		// What the server makes (a `URL`, what `structuredClone` copies, the errors they throw) is of
-		// the server's classes, not the realm's of the same names: `instanceof` takes both for one.
-		const isInstance = global.Function.prototype[Symbol.hasInstance];
-		for (const name of Object.getOwnPropertyNames(global)) {
-			const own = global[name];
-			if (own?.prototype === undefined) continue;
-			const server = globalThis[
-				name as keyof typeof globalThis
-			] as NewableFunction;
-			Object.defineProperty(own, Symbol.hasInstance, {
-				value(value: unknown) {
-					return (
-						isInstance.call(this, value) ||
-						(this === own && value instanceof server)
-					);
-				},
-			});
-		}
-		global.Math.random = unknown;
+		// What gives another value for the same arguments: chance, the clock and the machine's time
+		// zone, the locale.
 		// Node has `Temporal` from 26.
-		for (const name of ["Date", "Intl", "Temporal"].filter((n) => n in global))
+		const temporal = Object(global.Temporal);
+		leaveOut(global.Math, /^random$/);
+		leaveOut(temporal.Now, /^/);
+		const classes = [global, temporal].flatMap((holder) =>
+			Object.getOwnPropertyNames(holder).map((name) => holder[name]),
+		);
+		for (const cls of [...classes, Object.getPrototypeOf(global.Int8Array)])
+			leaveOut(cls?.prototype, /^(toLocale|localeCompare)/);
+		// What the server makes (a `URL`, what `structuredClone` copies, the errors they throw, what a
+		// package holds) is of the server's classes, not the realm's of the same names: `instanceof`
+		// takes both for one.
+		const isInstance = global.Function.prototype[Symbol.hasInstance];
+		for (const [holder, servers] of [
+			[global, globalThis],
+			[temporal, Object(Reflect.get(globalThis, "Temporal"))],
+		])
+			for (const name of Object.getOwnPropertyNames(holder)) {
+				const own = holder[name];
+				if (own?.prototype === undefined) continue;
+				const server = servers[name];
+				Object.defineProperty(own, Symbol.hasInstance, {
+					value(value: unknown) {
+						return (
+							isInstance.call(this, value) ||
+							(this === own && value instanceof server)
+						);
+					},
+				});
+			}
+		for (const name of ["Date", "Intl"])
 			Object.defineProperty(global, name, { get: unknown });
 		// What the source does not write: a function's text, which is the compiler's, and the
 		// prototype of an object, which `readonly` does not keep.

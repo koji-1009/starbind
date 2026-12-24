@@ -298,15 +298,19 @@ An object renders its text as `String` gives it: `[object Object]`; an array, it
 
 These are evaluated, called with `new` or without:
 
-- the globals of JavaScript itself, such as `String`, `Number`, `Boolean`, `BigInt`, `Symbol`, `Array`, `Object`, `Math`, `JSON`, `Reflect`, `RegExp`, `Map`, `Set`, `WeakMap`, `WeakSet`, `Promise`, `ArrayBuffer`, `DataView`, the typed arrays, `parseInt`, `parseFloat`, `isNaN`, `isFinite`, `encodeURI`, `encodeURIComponent`, `decodeURI`, `decodeURIComponent`, `escape` and `unescape`, and of the web platform, `URL`, `URLSearchParams`, `atob`, `btoa` and `structuredClone`, with their properties and functions (`Number.parseInt`, `Object.keys`, `String.raw`, `Symbol.iterator`);
+- the globals of JavaScript itself, such as `String`, `Number`, `Boolean`, `BigInt`, `Symbol`, `Array`, `Object`, `Math`, `JSON`, `Reflect`, `RegExp`, `Map`, `Set`, `WeakMap`, `WeakSet`, `Promise`, `ArrayBuffer`, `DataView`, the typed arrays, `parseInt`, `parseFloat`, `isNaN`, `isFinite`, `encodeURI`, `encodeURIComponent`, `decodeURI`, `decodeURIComponent`, `escape` and `unescape`, and `Temporal`, which Node has from 26, and of the web platform, `URL`, `URLSearchParams`, `atob`, `btoa` and `structuredClone`, with their properties and functions (`Number.parseInt`, `Object.keys`, `String.raw`, `Symbol.iterator`);
 - the methods strings, numbers, bigints, booleans, arrays, regular expressions and objects inherit (`"a".toUpperCase()`, `[…].join()`, `"abc".match(/b/)`).
 
 Left out, as what may not return the same for the same arguments:
 
 - what returns another value each time: `Math.random`;
-- what reads the locale: `localeCompare` and the `toLocale…` methods;
-- `Date`, `Intl` and `Temporal`, whose values depend on the clock, the time zone and the locale of the machine that renders, which the build does not decide;
+- what reads the locale: `localeCompare` and the `toLocale…` methods, those of `Temporal`'s classes too;
+- `Temporal.Now`, `Date` and `Intl`, whose values depend on the clock, the time zone and the locale of the machine that renders, which the build does not decide;
 - `eval` and `Function`, which make code from a string: they throw ([Left to run time](#left-to-run-time)).
+
+What is left out of `Math`, of the methods and of `Temporal` is read as the function it is (`Math.random.name` is `random`), and only what a call of it returns is not known; `Date` and `Intl` are left out whole.
+
+Everything else of `Temporal` is decided by its arguments, and evaluated: dates, times, durations, and instants in a time zone that is named (`Temporal.ZonedDateTime.from("2026-07-01T00:00[Asia/Tokyo]").epochMilliseconds`). The rules of a named time zone are those of the IANA Time Zone Database, which ECMAScript requires, in the release Node has: the machine's own time zone and locale do not change them.
 
 What changes what it is passed (`Object.assign`, `Reflect.set`, `push`, `sort`, …), `delete`, and `exec`, `test` and `lastIndex` of a global or sticky regular expression, which read and write where it last matched, are evaluated on a value made where they are called, which nothing else reads: `[1, 2].push(3)` is `3`, `Object.assign({ a: 1 }, { b: 2 })` is `{ a: 1, b: 2 }`, `delete { a: 1 }.a` is `true`, `/a/g.test("a")` is `true`, `/a/g.lastIndex` is `0`. On an object or regular expression bound to a name, they are not known ([Left to run time](#left-to-run-time)); on one written `as const`, which is frozen, a change throws, and is not known either.
 
