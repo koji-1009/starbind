@@ -41,6 +41,11 @@ interface Server {
 	environments: ViteDevServer["environments"];
 	/** The one of them the templates run in. */
 	templates: RunnableDevEnvironment;
+	/**
+	 * Has it watch a file: of itself it watches its root, and elsewhere the files no plugin reads.
+	 * Asked with each check, as the watcher lets go of a file that is removed.
+	 */
+	watch(file: string): void;
 	/** Whether the build of `client` has started, which Vite starts with the server. */
 	started: boolean;
 	/**
@@ -138,6 +143,11 @@ export default function starbind(): AstroIntegration {
 	/** The files the templates and pages read, as they were last checked, as Vite names them. */
 	let watched = new Set<string>();
 	/**
+	 * The files each template, by file, and each page read as Astro could last build it: one that
+	 * it cannot is checked again as one of them is added again.
+	 */
+	const readBy = new Map<string, Set<string>>();
+	/**
 	 * Each template's bindings and diagnostics, by file, as they were last checked: a build
 	 * checks them before any module loads, and changes no file.
 	 */
@@ -220,6 +230,15 @@ export default function starbind(): AstroIntegration {
 			return rendered;
 		};
 		const before = checked;
+		/** The files a template or page reads, with those it read as Astro could last build it. */
+		const readOf = (
+			of: string,
+			rendered: Awaited<ReturnType<typeof render>>,
+		) => {
+			if (rendered.html !== null) readBy.set(of, rendered.files);
+			return [...(readBy.get(of) ?? []), ...rendered.files];
+		};
+		const read: string[] = [];
 		try {
 			const next = new Map<string, string[]>();
 			const blocks = [...HEADER];
@@ -237,6 +256,7 @@ export default function starbind(): AstroIntegration {
 				};
 				if (rendered.html !== null)
 					counted.set(rendered.module.file, new Set(result.counted));
+				read.push(...readOf(absFile, rendered));
 				found.set(absFile, result);
 				report(absFile, result.diagnostics, logger, next);
 				blocks.push(
@@ -254,6 +274,7 @@ export default function starbind(): AstroIntegration {
 			);
 			for (const c of found.values())
 				c.files = c.files.filter((file) => present.has(file));
+			for (const file of present) server.watch(file);
 			checked = found;
 			failure = undefined;
 			const declarations = blocks.join("\n");
@@ -268,12 +289,10 @@ export default function starbind(): AstroIntegration {
 				// node:fs throws only Errors.
 				logger.error((err as Error).message);
 			}
-			// The files read: the templates' modules, and those of what Astro reports.
-			const read = [...checked.values()].flatMap((c) => c.files);
 			for (const [entrypoint, route] of pages) {
 				const page = path.resolve(rootDir, entrypoint);
 				const rendered = await render(viteFile(page), true, route);
-				read.push(...rendered.files);
+				read.push(...readOf(`page ${page}`, rendered));
 				const diagnostics =
 					rendered.html === null
 						? []
@@ -343,6 +362,9 @@ export default function starbind(): AstroIntegration {
 					const server: Server = {
 						environments: s.environments,
 						templates,
+						watch(file) {
+							if (!file.startsWith(`${s.config.root}/`)) s.watcher.add(file);
+						},
 						started: false,
 						accepted: !dev,
 					};
@@ -405,10 +427,15 @@ export default function starbind(): AstroIntegration {
 					// code and waits for Vite's plugins, and either may be what loads this module.
 					const result = checked.get(absFile);
 					if (dev) {
-						// An edit to the file, or to a module it reads, then reloads this module.
+						// An edit to the file, or to a module it reads, then reloads this module. It goes by a
+						// name of its own: by the file's, Vite takes it for one the browser has loaded, and of
+						// those Astro keeps what the server has made as a file is added or removed. The page
+						// does have the browser load a stylesheet, which takes an edit to it in place.
 						for (const ids of awaitedBy.values()) ids.delete(id);
 						for (const file of result?.files ?? [viteFile(absFile)]) {
-							this.addWatchFile(file);
+							this.addWatchFile(
+								vite.isCSSRequest(file) ? file : `${file}?starbind`,
+							);
 							if (result === undefined || result.diagnostics.length > 0)
 								awaitedBy.set(file, (awaitedBy.get(file) ?? new Set()).add(id));
 						}
@@ -432,20 +459,32 @@ export default function starbind(): AstroIntegration {
 			},
 			// Vite calls it for an edited, added or removed file, and waits for it to send the browser
 			// the update: the check comes after.
-			hotUpdate({ file, timestamp: at, modules }) {
-				const server = running();
-				queued(async () => {
-					if (!isSourceFile(file) && !watched.has(file)) return;
-					// The hook runs once per environment for one change: check once.
-					if (at === timestamp) return;
-					timestamp = at;
-					await checkInDev(server, logger);
-				});
-				// The modules Vite's graph does not link to the file, in this environment.
-				const awaiting = [...(awaitedBy.get(file) ?? [])].flatMap(
-					(id) => this.environment.moduleGraph.getModuleById(id) ?? [],
-				);
-				return awaiting.length === 0 ? undefined : [...modules, ...awaiting];
+			hotUpdate: {
+				// After Vite's own plugins, which add the modules whose `import.meta.glob` finds an added
+				// or removed file.
+				order: "post",
+				handler({ file, timestamp: at, modules }) {
+					const server = running();
+					// Of the modules the browser runs, the check reads none.
+					const found = this.environment === server?.templates ? modules : [];
+					queued(async () => {
+						if (
+							!isSourceFile(file) &&
+							!watched.has(file) &&
+							!found.some((m) => m.file !== null && watched.has(m.file))
+						)
+							return;
+						// The hook runs once per environment for one change: check once.
+						if (at === timestamp) return;
+						timestamp = at;
+						await checkInDev(server, logger);
+					});
+					// The modules Vite's graph does not link to the file, in this environment.
+					const awaiting = [...(awaitedBy.get(file) ?? [])].flatMap(
+						(id) => this.environment.moduleGraph.getModuleById(id) ?? [],
+					);
+					return awaiting.length === 0 ? undefined : [...modules, ...awaiting];
+				},
 			},
 			// Vite names its root by where a link leads, and so its files. Astro's root may be
 			// another, as where Vitest sets its own.

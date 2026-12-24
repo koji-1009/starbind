@@ -114,7 +114,22 @@ async function write(files: Record<string, string>) {
 	}
 }
 
+/** Removes a file, by its path from the root, and tells the servers of it once. */
+async function remove(name: string) {
+	await rm(path.join(root, name));
+	tell("unlink", name);
+}
+
 const types = () => readFile(typesFile, "utf8");
+
+/** The ids a component's module is declared with, none where it is not declared. */
+const declaredIds = async (key: string) => {
+	const [, block = ""] = (await types()).split(
+		`declare module "starbind:${key}"`,
+	);
+	const [own = ""] = block.split("declare module");
+	return [...own.matchAll(/readonly "(.*?)"/g)].map(([, id]) => id);
+};
 
 /** A path as Vite writes it, in ids and in the files it passes: with `/`, on Windows too. */
 const vitePath = (p: string) => p.split(path.sep).join("/");
@@ -1803,6 +1818,8 @@ export function bind(root) {
 			await eventually(async () => {
 				expect(await types()).toContain('readonly "heading"');
 			});
+			// Vite's watcher tells of the write of the types as well.
+			tell("change", path.relative(root, typesFile));
 			// Vite runs the hook once in each environment for one change, one after another.
 			await settled();
 			expect(checks()).toBe(1);
@@ -1924,6 +1941,301 @@ export function bind(root) {
 				expect(await types()).toContain('readonly "renamed"');
 			});
 			expect(await load()).toEqual(["second", "renamed", "added"]);
+		});
+
+		const ID = (id: string) => `export const ID = "${id}";`;
+		const FOUND = `import.meta.glob("./found/*.ts", { eager: true })["./found/two.ts"]?.ID ?? "none"`;
+		const USES_ID = `---\nimport { ID } from "./id";\n---\n<p id={ID}></p>`;
+		describe.each([
+			["before the browser has loaded the component's module", false],
+			["once the browser has loaded the component's module", true],
+		])("%s", (_, loads) => {
+			test.each<{
+				what: string;
+				files: Record<string, string>;
+				/** The file that `src/Uses.astro` is a link to. */
+				link?: string;
+				first: string;
+				/** A file's text, or null as it is removed, and the ids that the component then has. */
+				steps: [name: string, text: string | null, ids: string[]][];
+			}>([
+				{
+					what: "a file its `import.meta.glob` finds",
+					files: {
+						"src/found/one.ts": ID("one"),
+						"src/Uses.astro": `---\nconst id = ${FOUND};\n---\n<p id={id}></p>`,
+					},
+					first: "none",
+					steps: [
+						["src/found/two.ts", ID("two"), ["two"]],
+						["src/found/two.ts", ID("edited"), ["edited"]],
+						["src/found/two.ts", null, ["none"]],
+					],
+				},
+				{
+					what: "a file the `import.meta.glob` of a module it imports finds",
+					files: {
+						"src/found/one.ts": ID("one"),
+						"src/id.ts": `export const ID = ${FOUND};`,
+						"src/Uses.astro": USES_ID,
+					},
+					first: "none",
+					steps: [
+						["src/found/two.ts", ID("two"), ["two"]],
+						["src/found/two.ts", null, ["none"]],
+					],
+				},
+				{
+					what: "a module it imports",
+					files: { "src/id.ts": ID("first"), "src/Uses.astro": USES_ID },
+					first: "first",
+					steps: [
+						["src/id.ts", null, []],
+						["src/id.ts", ID("second"), ["second"]],
+					],
+				},
+				{
+					what: "the component itself",
+					files: { "src/Uses.astro": `<p id="first"></p>` },
+					first: "first",
+					steps: [
+						["src/Uses.astro", null, []],
+						["src/Uses.astro", `<p id="second"></p>`, ["second"]],
+						["src/Uses.astro", `<p id="third"></p>`, ["third"]],
+					],
+				},
+				{
+					what: "the component a link leads to",
+					files: { "shared/Uses.astro": `<p id="first"></p>` },
+					link: "shared/Uses.astro",
+					first: "first",
+					steps: [
+						["shared/Uses.astro", null, []],
+						["shared/Uses.astro", `<p id="second"></p>`, ["second"]],
+						["shared/Uses.astro", `<p id="third"></p>`, ["third"]],
+					],
+				},
+			])(
+				"the page and the types follow $what as it is added, edited and removed",
+				async ({ files, link, first, steps }) => {
+					// Set, Astro's dev server gives no page.
+					delete process.env.VITEST;
+					await write({
+						...files,
+						"src/pages/index.astro": `---\nimport Uses from "../Uses.astro";\n---\n<Uses />`,
+					});
+					if (link !== undefined)
+						await symlink(
+							path.join(root, link),
+							path.join(srcDir, "Uses.astro"),
+							"file",
+						);
+					const { request } = await astroDev();
+					/** The ids of the page, none where Astro shows an error; a script then imports the module. */
+					const load = async () => {
+						const page = await request("/");
+						if (loads) await request("/@id/__x00__starbind:Uses");
+						return [...page.matchAll(/<p id="(.*?)"/g)].map(([, id]) => id);
+					};
+					expect(await load()).toEqual([first]);
+					for (const [name, text, ids] of steps) {
+						if (text === null) await remove(name);
+						else await write({ [name]: text });
+						await eventually(async () => {
+							expect(await declaredIds("Uses")).toEqual(ids);
+						});
+						expect(await load()).toEqual(ids);
+					}
+				},
+			);
+		});
+
+		test("a module a component imports, removed, rewrites the types as it is added again, also where another component is edited in between", async () => {
+			await write({ "src/id.ts": ID("first"), "src/Uses.astro": USES_ID });
+			await astroDev();
+			await remove("src/id.ts");
+			await eventually(async () => {
+				expect(await declaredIds("Uses")).toEqual([]);
+			});
+			await write({
+				"src/components/Card.astro": CARD.replace('"title"', '"heading"'),
+			});
+			await eventually(async () => {
+				expect(await types()).toContain('readonly "heading"');
+			});
+			await write({ "src/id.ts": ID("second") });
+			await eventually(async () => {
+				expect(await declaredIds("Uses")).toEqual(["second"]);
+			});
+		});
+
+		test("a component removed while a check that has found it goes on, and added again, reaches the page and the types", async () => {
+			// Set, Astro's dev server gives no page.
+			delete process.env.VITEST;
+			await write({
+				"src/A.astro": `<b id="a"></b>`,
+				"src/pages/index.astro": `<p id="page"></p>`,
+			});
+			const edited = hold();
+			let begun = false;
+			const { request, server } = await astroDev({
+				vite: {
+					plugins: [
+						{
+							name: "slow",
+							async transform(code, id) {
+								if (!id.endsWith("/src/A.astro") || !code.includes("edited"))
+									return;
+								begun = true;
+								await edited.held;
+							},
+						},
+					],
+				},
+			});
+			await writeFile(path.join(srcDir, "New.astro"), `<i id="gone"></i>`);
+			await write({ "src/A.astro": `<b id="edited"></b>` });
+			await eventually(() => {
+				expect(begun).toBe(true);
+			});
+			await rm(path.join(srcDir, "New.astro"));
+			edited.release();
+			await checksEnded(server);
+			await write({
+				"src/New.astro": `<i id="again"></i>`,
+				"src/pages/index.astro": `---\nimport New from "../New.astro";\n---\n<New />`,
+			});
+			await eventually(async () => {
+				expect(await declaredIds("New")).toEqual(["again"]);
+			});
+			expect(await request("/")).toContain('id="again"');
+		});
+
+		test("a component is the file in srcDir also where an alias leads its path from the root elsewhere", async () => {
+			await write({
+				"src/Uses.astro": `<p id="own"></p>`,
+				"other/Uses.astro": `<p id="other"></p>`,
+			});
+			await astroDev({
+				vite: {
+					resolve: { alias: { "/src": vitePath(path.join(root, "other")) } },
+				},
+			});
+			expect(await declaredIds("Uses")).toEqual(["own"]);
+		});
+
+		test("a component that a plugin fails to resolve binds nothing, and the others are bound", async () => {
+			await write({
+				"src/Bad.astro": `<p id="bad"></p>`,
+				"src/Uses.astro": `<p id="own"></p>`,
+			});
+			const { errors } = await astroDev({
+				vite: {
+					plugins: [
+						{
+							name: "refuses",
+							enforce: "pre",
+							resolveId(id) {
+								if (id.endsWith("/src/Bad.astro")) throw new Error("refused");
+							},
+						},
+					],
+				},
+			});
+			expect(await declaredIds("Bad")).toEqual([]);
+			expect(await declaredIds("Uses")).toEqual(["own"]);
+			expect(errors).toEqual([]);
+		});
+
+		test("a file added that no template reads begins no check, also where a component's script imports a file not found", async () => {
+			await write({
+				"src/Uses.astro": `<p id="x"></p><script>import "./missing";</script>`,
+			});
+			const { request } = await astroDev();
+			await request("/src/Uses.astro?astro&type=script&index=0&lang.ts");
+			const checks = checksBegun();
+			await write({ "notes/a.txt": "" });
+			await settled();
+			expect(checks()).toBe(0);
+		});
+
+		test("an edit to a stylesheet a component imports is the page's to take in place, also once the browser has loaded the component's module", async () => {
+			await write({
+				"src/style.css": "p { top: 1px }",
+				"src/Uses.astro": `---\nimport "./style.css";\n---\n<p id="x"></p>`,
+			});
+			const { request, server } = await astroDev();
+			await request("/@id/__x00__starbind:Uses");
+			// The page has the browser load it as well.
+			await request("/src/style.css?import");
+			const sent = vi.spyOn(server.environments.client.hot, "send");
+			await write({ "src/style.css": "p { top: 2px }" });
+			await eventually(() => {
+				expect(sent).toHaveBeenCalled();
+			});
+			await settled();
+			expect(sent.mock.calls).toEqual([
+				[
+					{
+						type: "update",
+						updates: [
+							expect.objectContaining({
+								type: "js-update",
+								path: "/src/style.css",
+							}),
+						],
+					},
+				],
+			]);
+		});
+
+		test("a file outside the root that a plugin reads, which Vite does not watch of itself, is watched, also once it is removed and added again, and an edit to it rewrites the types; Vite is asked to watch none of srcDir's", async ({
+			onTestFinished,
+		}) => {
+			const folder = await realpath(
+				await mkdtemp(path.join(tmpdir(), "starbind-outside-")),
+			);
+			onTestFinished(() => rm(folder, { recursive: true }));
+			const file = path.join(folder, "text.id");
+			await writeFile(file, "first");
+			await write({
+				"src/Uses.astro": `---\nimport { ID } from "${vitePath(file)}";\n---\n<p id={ID}></p>`,
+			});
+			const { server } = await astroDev({
+				vite: {
+					plugins: [
+						{
+							name: "text",
+							configureServer: ({ watcher }) => void vi.spyOn(watcher, "add"),
+							load: async (id) =>
+								id.endsWith("/text.id") ? ID(await readFile(id, "utf8")) : null,
+						},
+					],
+				},
+			});
+			expect(await declaredIds("Uses")).toEqual(["first"]);
+			const { mock } = vi.mocked(server.watcher.add);
+			const asked = () => mock.calls.map(String);
+			expect(asked()).toContain(vitePath(file));
+			await writeFile(file, "second");
+			server.watcher.emit("change", file);
+			await eventually(async () => {
+				expect(await declaredIds("Uses")).toEqual(["second"]);
+			});
+			await rm(file);
+			server.watcher.emit("unlink", file);
+			await eventually(async () => {
+				expect(await declaredIds("Uses")).toEqual([]);
+			});
+			// The watcher has let go of the file as it was removed.
+			mock.calls.length = 0;
+			await writeFile(file, "third");
+			server.watcher.emit("add", file);
+			await eventually(async () => {
+				expect(await declaredIds("Uses")).toEqual(["third"]);
+			});
+			expect(asked()).toContain(vitePath(file));
+			expect(asked().filter((f) => f.startsWith(vitePath(srcDir)))).toEqual([]);
 		});
 
 		test("once an edit has been checked and the page loaded, `import.meta.hot` in the server's code calls the edited module's listeners, not those of the version before", async () => {
@@ -2341,15 +2653,42 @@ export function bind(root) {
 			);
 			const { module } = await astroDev();
 			expect(await module("starbind:Chip")).toContain('"chip": _e0');
+			// Vite's watcher tells of an edit by the link's path as well.
 			await write({ "shared/Chip.astro": `<i id="edited"></i>` });
+			tell("change", "src/Chip.astro");
 			await eventually(async () => {
 				expect(await types()).toContain('readonly "edited"');
 				expect(await module("starbind:Chip")).toContain('"edited": _e0');
 			});
 			await write({ "shared/more/Deep.astro": `<b id="deeper"></b>` });
+			tell("change", "src/linked/Deep.astro");
 			await eventually(async () => {
 				expect(await types()).toContain('readonly "deeper"');
 			});
+		});
+
+		test("where Vite keeps the names of links (`resolve.preserveSymlinks`), a linked component is read by the link's: what it imports is found from there", async () => {
+			await write({
+				"shared/Linked.astro": `---\nimport { ID } from "./id";\n---\n<p id={ID}></p>`,
+				"src/id.ts": `export const ID = "beside";`,
+			});
+			// What Astro's packages import is then found from their links too: linked beside them, as
+			// where npm installs them.
+			const hoisted = path.join(modules, ".pnpm/node_modules");
+			for (const name of await readdir(hoisted))
+				if (!existsSync(path.join(root, "node_modules", name)))
+					await symlink(
+						path.join(hoisted, name),
+						path.join(root, "node_modules", name),
+						"junction",
+					);
+			await symlink(
+				path.join(root, "shared/Linked.astro"),
+				path.join(srcDir, "Linked.astro"),
+				"file",
+			);
+			await astroDev({ vite: { resolve: { preserveSymlinks: true } } });
+			expect(await declaredIds("Linked")).toEqual(["beside"]);
 		});
 
 		test("where the project's root is a link, which Vite names by where it leads, an added component rewrites the types, and a page's diagnostics name its files from the root", async ({
@@ -2687,6 +3026,30 @@ import Missing from "../components/ui/nested.ts"; import Tree from "../component
 		await eventually(() => {
 			expect(errors).toEqual([
 				`outside/Page.astro:4: id "widget" renders twice on this page: <aside> at node_modules/pkg/Widget.astro:1 through <Widget> on line 4, and <aside> at node_modules/pkg/Widget.astro:1 through <Widget> on line 4.`,
+			]);
+		});
+	});
+
+	test("a page outside srcDir is checked again as a module it imports, removed, is added again", async () => {
+		const id = (id: string) => `export const ID = "${id}";`;
+		await write({
+			"outside/id.ts": id("first"),
+			"outside/Page.astro": `---\nimport { ID } from "./id";\n---\n<p id={ID}></p><b id={ID}></b>`,
+		});
+		const { errors, server } = await astroDev(PAGES, [
+			injected("/outside", "./outside/Page.astro"),
+		]);
+		errors.length = 0;
+		const checks = checksBegun();
+		await remove("outside/id.ts");
+		await eventually(() => {
+			expect(checks()).toBe(1);
+		});
+		await checksEnded(server);
+		await write({ "outside/id.ts": id("second") });
+		await eventually(() => {
+			expect(errors).toEqual([
+				`outside/Page.astro:4: id "second" renders twice on this page: <p> on line 4, and <b> on line 4.`,
 			]);
 		});
 	});
