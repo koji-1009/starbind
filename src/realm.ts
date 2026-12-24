@@ -150,14 +150,24 @@ interface Edit {
 	after?: string;
 }
 
+/** What is called of a `magic-string`, whose types the package cannot name: it is Astro's. */
+interface EditedText {
+	appendRight(at: number, text: string): unknown;
+	prependLeft(at: number, text: string): unknown;
+	update(from: number, to: number, text: string): unknown;
+	toString(): string;
+}
+
 /** Text put into a module's code, read back by range: edits inside the range only. */
 class Edits {
 	/** Of two that start at the same place, the first is around the other. */
 	readonly #edits: Edit[] = [];
 	readonly code: string;
+	readonly #MagicString: Dependencies["MagicString"];
 
-	constructor(code: string) {
+	constructor(code: string, { MagicString }: Dependencies) {
 		this.code = code;
+		this.#MagicString = MagicString;
 	}
 
 	/** Puts `before` and `after` around the code from `from` to `to`. */
@@ -181,20 +191,10 @@ class Edits {
 	 * statement a template starts, say.
 	 */
 	slice(from: number, to: number, inside = false): string {
-		let text = "";
+		const text = new this.#MagicString(this.code.slice(from, to), {
+			offset: -from,
+		});
 		let at = from;
-		const put = (offset: number, added: string) => {
-			text += this.code.slice(at, offset) + added;
-			at = offset;
-		};
-		/** The wraps begun and not ended, the innermost last. */
-		const open: Edit[] = [];
-		const endUpTo = (offset: number) => {
-			while (open.length > 0 && (open.at(-1) as Edit).to <= offset) {
-				const { to, after } = open.pop() as Edit;
-				put(to, after as string);
-			}
-		};
 		const edits = this.#edits
 			.filter(
 				(edit) =>
@@ -205,16 +205,19 @@ class Edits {
 					!(inside && edit.from === from && edit.to === to),
 			)
 			.sort((a, b) => a.from - b.from);
-		for (const edit of edits) {
-			endUpTo(edit.from);
+		for (const { from, to, before, after } of edits) {
 			// In code that another is in place of.
-			if (edit.from < at) continue;
-			put(edit.from, edit.before);
-			if (edit.after === undefined) at = edit.to;
-			else open.push(edit);
+			if (from < at) continue;
+			if (after !== undefined) {
+				text.appendRight(from, before);
+				text.prependLeft(to, after);
+			} else if (from === to) text.appendRight(from, before);
+			else {
+				text.update(from, to, before);
+				at = to;
+			}
 		}
-		endUpTo(to);
-		return text + this.code.slice(at, to);
+		return text.toString();
 	}
 }
 
@@ -666,6 +669,11 @@ export interface Dependencies {
 	/** compiler-rs's `parse`. */
 	parseAstro(source: string): { ast: Node };
 	moduleRunner: typeof import("vite/module-runner");
+	/** `offset` is added to each place it is given. */
+	MagicString: new (
+		code: string,
+		options: { offset: number },
+	) => EditedText;
 	/** What Astro's compile wrote for the `.astro` module of an id, as Vite's plugins passed it on. */
 	compiled(id: string): Compile;
 }
@@ -1270,7 +1278,7 @@ export class Realm {
 			id,
 			file,
 			program,
-			edits: new Edits(code),
+			edits: new Edits(code, this.dependencies),
 			positions,
 			declarations,
 			template,
