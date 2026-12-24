@@ -1,6 +1,8 @@
+.DS_Store
 dist
 node_modules
 .astro
 .vitest
 coverage
 __screenshots__
+tmp/
