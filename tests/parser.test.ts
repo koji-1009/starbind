@@ -1869,7 +1869,7 @@ const { ...fromNull } = null;
 			]);
 		});
 
-		test("what `Temporal`, which Node has from 26, gives is left to run time, as what `Date` and `Intl` give: it reads the clock, the time zone or the locale", async () => {
+		test("what `Temporal.Now`, `Date` and `Intl` give is left to run time: it reads the clock, the time zone or the locale", async () => {
 			const parsed = await parse(`---
 const YEAR = Temporal.Now.plainDateISO().year;
 const FORMAT = new Intl.NumberFormat().format(1);
@@ -1884,6 +1884,120 @@ const FORMAT = new Intl.NumberFormat().format(1);
 				["year", "year-{YEAR}"],
 				["format", "format-{FORMAT}"],
 			]);
+		});
+
+		test("a function of the standard library left to run time is read as the function it is: only a call of it is not known", async () => {
+			const parsed =
+				await parse(`<p id={\`random-\${Math.random.name}-\${Math.random.length}\`}></p>
+<p id={\`upper-\${"".toLocaleUpperCase.name}-\${"".localeCompare.length}\`}></p>
+<p id={\`own-\${Object.getOwnPropertyNames(Math.random).join("-")}\`}></p>
+<p id={\`one-\${Array.prototype.toLocaleString === Object.prototype.toLocaleString}\`}></p>
+<p id={\`call-\${Math.random()}\`}></p>
+<p id={\`called-\${"a".toLocaleUpperCase()}\`}></p>`);
+			expect(parsed.bindings.map(idOf)).toEqual([
+				"random-random-0",
+				"upper-toLocaleUpperCase-1",
+				"own-length-name",
+				"one-false",
+				"call-{MathRandom}",
+				"called-{toLocaleUpperCase}",
+			]);
+		});
+
+		// Node has `Temporal` from 26.
+		describe.runIf("Temporal" in globalThis)("Temporal", () => {
+			test("gives what its arguments decide: dates, times, durations, and instants in a time zone that is named", async () => {
+				const parsed = await parse(`---
+const YEAR = Temporal.PlainDate.from("2026-12-24").year;
+const DAY = Object.freeze(Temporal.PlainDate.from("2026-12-24"));
+---
+<p id={\`year-\${YEAR}\`}></p>
+<p id={\`day-\${DAY.dayOfWeek}\`}></p>
+<p id={\`add-\${Temporal.PlainDate.from("2026-12-24").add({ days: 8 }).toString()}\`}></p>
+<p id={\`total-\${Temporal.Duration.from("PT2H").total("minutes")}\`}></p>
+<p id={\`instant-\${Temporal.Instant.from("2026-01-01T00:00Z").epochMilliseconds}\`}></p>
+<p id={\`compare-\${Temporal.PlainDate.compare("2026-12-24", "2027-01-01")}\`}></p>
+<p id={\`utc-\${Temporal.ZonedDateTime.from("2026-01-01T00:00[UTC]").epochMilliseconds}\`}></p>
+<p id={\`tokyo-\${Temporal.ZonedDateTime.from("2026-07-01T00:00[Asia/Tokyo]").epochMilliseconds}\`}></p>
+<p id={\`new-york-\${Temporal.Instant.from("2026-07-01T00:00Z").toZonedDateTimeISO("America/New_York").offset}\`}></p>
+<p id={\`japanese-\${Temporal.PlainDate.from("2026-12-24[u-ca=japanese]").eraYear}\`}></p>
+<p id={\`json-\${JSON.stringify([Temporal.PlainTime.from("10:00")])}\`}></p>`);
+				expect(parsed.bindings.map(idOf)).toEqual([
+					"year-2026",
+					"day-4",
+					"add-2027-01-01",
+					"total-120",
+					"instant-1767225600000",
+					"compare--1",
+					"utc-1767225600000",
+					// Nine hours before 2026-07-01T00:00Z, 1782864000000.
+					"tokyo-1782831600000",
+					"new-york--04:00",
+					"japanese-8",
+					'json-["10:00:00"]',
+				]);
+			});
+
+			test("is of the classes the template's code names, and one property of the global object", async () => {
+				const parsed = await parse(`<p id={\`typeof-\${typeof Temporal}\`}></p>
+<p id={\`instance-\${Temporal.PlainDate.from("2026-12-24") instanceof Temporal.PlainDate}\`}></p>
+<p id={\`object-\${Object.getPrototypeOf(Temporal) === Object.prototype}\`}></p>
+<p id={\`list-\${Object.keys(Temporal.Duration.from({ hours: 1 })).constructor === Array}\`}></p>
+<p id={\`function-\${Temporal.PlainDate.constructor === Function}\`}></p>
+<p id={\`global-\${Object.getOwnPropertyDescriptor(globalThis, "Temporal").value === Temporal}\`}></p>`);
+				expect(parsed.bindings.map(idOf)).toEqual([
+					"typeof-object",
+					"instance-true",
+					"object-true",
+					"list-true",
+					"function-true",
+					"global-true",
+				]);
+			});
+
+			test("takes what a package makes of it, which the server runs, for an instance of the class of the same name", async () => {
+				const parsed = await parse(
+					`---
+import { HOLIDAY } from "holidays";
+---
+<p id={\`day-\${HOLIDAY.date instanceof Temporal.PlainDate}-\${HOLIDAY.date instanceof Temporal.PlainTime}\`}></p>
+<p id={\`next-\${HOLIDAY.date.add({ days: 1 }) instanceof Temporal.PlainDate}\`}></p>
+{HOLIDAY.date instanceof Temporal.PlainDate ? <time id="date"></time> : <p id="text"></p>}`,
+					{
+						"node_modules/holidays/package.json":
+							'{ "name": "holidays", "type": "module", "exports": "./index.js" }',
+						"node_modules/holidays/index.js":
+							'export const HOLIDAY = Object.freeze({ date: Temporal.PlainDate.from("2026-12-24") });',
+					},
+				);
+				expect(parsed.bindings.map((b) => [idOf(b), b.isNullable])).toEqual([
+					["day-true-false", false],
+					["next-true", false],
+					["date", false],
+				]);
+			});
+
+			test("reads the clock and the machine's time zone in `Temporal.Now`, and the locale in `toLocaleString`: these are the functions they are, and only a call of them is not known", async () => {
+				const parsed =
+					await parse(`<p id={\`now-\${Temporal.Now.instant()}\`}></p>
+<p id={\`zone-\${Temporal.Now.timeZoneId()}\`}></p>
+<p id={\`now-utc-\${Temporal.Now.plainDateISO("UTC").year}\`}></p>
+<p id={\`date-\${Temporal.PlainDate.from("2026-12-24").toLocaleString("en-US")}\`}></p>
+<p id={\`duration-\${Temporal.Duration.from("PT2H").toLocaleString()}\`}></p>
+<p id={\`names-\${typeof Temporal.Now.instant}-\${Temporal.Now.instant.name}-\${Temporal.Now.plainDateISO.length}\`}></p>
+<p id={\`locale-\${Temporal.PlainDate.prototype.toLocaleString.name}-\${Object.keys(Temporal.PlainDate.prototype).length}\`}></p>
+<p id={\`flags-\${Object.values(Object.getOwnPropertyDescriptor(Temporal.Now, "timeZoneId")).slice(1).join("-")}\`}></p>`);
+				expect(parsed.bindings.map(idOf)).toEqual([
+					"now-{TemporalNowInstant}",
+					"zone-{TemporalNowTimeZoneId}",
+					"now-utc-{TemporalNowPlainDateISOYear}",
+					"date-{TemporalPlainDateFromToLocaleString}",
+					"duration-{TemporalDurationFromToLocaleString}",
+					"names-function-instant-0",
+					"locale-toLocaleString-0",
+					"flags-true-false-true",
+				]);
+			});
 		});
 
 		test("what changes what it is passed, or reads where a regular expression last matched, computes on a value made where it is called, and not on one bound to a name", async () => {
