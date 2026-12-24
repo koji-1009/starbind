@@ -45,11 +45,15 @@ interface Last {
 	stale: boolean;
 	route: Route | null;
 	/**
-	 * The files it read, as Vite names them, with those it read as Astro could last build it: one
-	 * that it cannot is checked again as one of them is added again.
+	 * The files it read, as Vite names them; null where Astro could not build it, and any may be
+	 * one that it reads.
 	 */
-	files: Set<string>;
+	files: Set<string> | null;
 }
+
+/** Whether a template or page may render other than it last did after a change of `files`. */
+const mayRead = (last: Last, files: string[]) =>
+	last.files === null || files.some((file) => last.files?.has(file));
 
 /** A Vite server. */
 interface Server {
@@ -162,11 +166,8 @@ export default function starbind(): AstroIntegration {
 	let changes: string[][] = [];
 	/** Whether a template or page may render other than it did after a change. */
 	const reaches = (change: string[]) =>
-		change.some(
-			(file) =>
-				isSourceFile(file) ||
-				[...last.values()].some(({ files }) => files.has(file)),
-		);
+		change.some(isSourceFile) ||
+		[...last.values()].some((l) => mayRead(l, change));
 	/**
 	 * Each template's bindings and diagnostics, by file, as they were last checked: a build
 	 * checks them before any module loads, and changes no file.
@@ -233,10 +234,10 @@ export default function starbind(): AstroIntegration {
 		templatesRead = () => {},
 	): Promise<void> {
 		// A change made from here on is weighed by the check after this one.
-		const made = changes.flat();
+		const made = changes;
 		changes = [];
 		for (const l of last.values())
-			l.stale ||= made.some((file) => l.files.has(file));
+			l.stale ||= made.some((change) => mayRead(l, change));
 		const files: string[] = [];
 		// Where srcDir holds node_modules, a package's components are not the project's.
 		for await (const file of fs.glob("**/*.astro", {
@@ -277,9 +278,8 @@ export default function starbind(): AstroIntegration {
 			if (before?.stale === false && isDeepStrictEqual(before.route, route))
 				return;
 			const rendered = await render(viteFile(absFile), page, route);
-			const read = [...rendered.files];
-			if (rendered.html === null) read.push(...(before?.files ?? []));
-			last.set(of, { stale: false, route, files: new Set(read) });
+			const files = rendered.html === null ? null : rendered.files;
+			last.set(of, { stale: false, route, files });
 			return rendered;
 		};
 		const before = checked;
@@ -348,6 +348,8 @@ export default function starbind(): AstroIntegration {
 				const rendered = await render(viteFile(absFile), "component", null);
 				// Edited since it rendered on its own: the next check reads it.
 				if (rendered.html === null) continue;
+				// With what those it renders import as they run.
+				(last.get(absFile) as Last).files = rendered.files;
 				const component = combine(rendered);
 				components.push([absFile, component]);
 				const { file } = component.rendered.module;
