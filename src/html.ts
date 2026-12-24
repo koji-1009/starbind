@@ -230,8 +230,7 @@ export function start(
 /**
  * The open elements after an end tag, `tag` in lower case. Among SVG and MathML elements it
  * closes the nearest of that name, and `</p>` closes them as an HTML start tag does; in HTML,
- * the nearest HTML element of that name, as in markup whose end tags match its start tags, but
- * none around the `<template>` it is in.
+ * the nearest HTML element of that name, as in markup whose end tags match its start tags.
  */
 export function end(before: OpenElements, tag: string): OpenElements {
 	const open = tag === "p" ? leave(before) : before;
@@ -240,10 +239,8 @@ export function end(before: OpenElements, tag: string): OpenElements {
 		if (element.ns === "html") break;
 		if (element.tag.toLowerCase() === tag) return open.slice(0, i);
 	}
-	const i = open.findLastIndex(
-		(e) => isTemplate(e) || (e.ns === "html" && e.tag === tag),
-	);
-	return open[i]?.tag === tag ? open.slice(0, i) : open;
+	const i = open.findLastIndex((e) => e.ns === "html" && e.tag === tag);
+	return i === -1 ? open : open.slice(0, i);
 }
 
 /**
