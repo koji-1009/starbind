@@ -9,7 +9,6 @@ import { pathToFileURL } from "node:url";
 import type { AstroConfig } from "astro";
 import type {
 	Environment,
-	ESTree,
 	Plugin,
 	ResolvedConfig,
 	RunnableDevEnvironment,
@@ -1346,7 +1345,7 @@ export class Renderer {
 			);
 			visitStatements(statements);
 		}
-		marking.visit(module.program as unknown as ESTree.Program);
+		marking.visit(module.program as never);
 	}
 }
 
