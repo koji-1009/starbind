@@ -1181,13 +1181,7 @@ export class Realm {
 	#importing(request: (...args: unknown[]) => Promise<object>) {
 		return async (...args: unknown[]) => {
 			// The server, and the Vite plugins it transforms the module with, are not the template's code.
-			const end = this.waits.importing();
-			let exports: object;
-			try {
-				exports = await evaluation.run(undefined, () => request(...args));
-			} finally {
-				end();
-			}
+			const exports = await evaluation.run(undefined, () => request(...args));
 			if (!this.#native.has(exports)) return exports;
 			let imported = this.#imported.get(exports);
 			if (imported === undefined) {
@@ -1217,9 +1211,7 @@ export class Realm {
 		return {
 			startOffset: vite.startOffset,
 			runExternalModule: async (file: string) => {
-				const exports = await this.waits.load(file, () =>
-					this.waits.for(vite.runExternalModule(file)),
-				);
+				const exports = await this.waits.for(vite.runExternalModule(file));
 				this.#native.add(exports);
 				return exports;
 			},
@@ -1270,10 +1262,8 @@ export class Realm {
 				this.hooks.instrument(module, scope);
 				for (const { start, end } of awaits)
 					module.edits.wrap(start, end, "$sb.goOn(", ")");
-				await this.waits.load(node.id, async () => {
-					for (const statement of inOrder(module.program.body as Node[]))
-						await this.declare(module, scope, statement);
-				});
+				for (const statement of inOrder(module.program.body as Node[]))
+					await this.declare(module, scope, statement);
 			},
 		};
 	}
