@@ -13,7 +13,11 @@ import type {
 	RunnableDevEnvironment,
 	ViteDevServer,
 } from "vite";
-import type { ModuleRunner } from "vite/module-runner";
+import type {
+	FetchFunction,
+	FetchResult,
+	ModuleRunner,
+} from "vite/module-runner";
 import {
 	attempt,
 	type Compile,
@@ -1334,6 +1338,90 @@ export function compiledTemplates(compiled: Compiled): Plugin {
 	};
 }
 
+/** What the server answers a runner about a module: that it has not changed, or what it is. */
+type Answer = Partial<
+	Extract<FetchResult, { cache: true }> & Extract<FetchResult, { code: string }>
+>;
+
+/** The environments whose pages are told of changes (`tellPages`). */
+const told = new WeakSet<RunnableDevEnvironment>();
+
+/**
+ * Has the runner the pages run in told of each module that has changed since it was given it, so
+ * that it runs the module again. The server tells only the first runner that asks for the module
+ * after the change, which a check's may be. The pages' is told as it asks, as the first is, and
+ * not before: it may have been given the module and be about to run it.
+ *
+ * It has that runner made where there is none yet, so a server's first check calls it: one made
+ * before the server that a restart replaces has closed would lose its source maps as that does.
+ */
+function tellPages(environment: RunnableDevEnvironment): void {
+	if (told.has(environment)) return;
+	told.add(environment);
+	const { moduleGraph, runner } = environment;
+	const { evaluatedModules } = runner;
+	/** The changes counted so far; 1 stands for all before the first check. */
+	let changes = 1;
+	/**
+	 * The count at the last change of each module, by its URL, 0 for none. The server invalidates a
+	 * module as it changes, and as one it imports does.
+	 */
+	const changed = new Map(
+		[...moduleGraph.idToModuleMap.values()].map((module) => [
+			module.url,
+			// Invalidated for HMR, as where a plugin has Vite reload it, it has the other timestamp.
+			Math.sign(
+				Math.max(module.lastInvalidationTimestamp, module.lastHMRTimestamp),
+			),
+		]),
+	);
+	/** The count as the runner asked for what it was last given of each module, by its URL. */
+	const asked = new Map<string, number>();
+	const { invalidateModule } = moduleGraph;
+	moduleGraph.invalidateModule = (module, ...how) => {
+		changed.set(module.url, ++changes);
+		invalidateModule.call(moduleGraph, module, ...how);
+	};
+	/**
+	 * Whether a module has changed since the runner asked for what it was given of it: also where
+	 * the answer was still on its way then.
+	 */
+	const isBehind = (id: string) => {
+		const url = evaluatedModules.getModuleByUrl(id)?.url ?? id;
+		return (changed.get(url) ?? 0) > (asked.get(url) ?? 0);
+	};
+	// Private in the runner's types: what it asks the server through. The server is not told who
+	// asks, and `ssrLoadModule` has another runner, which asks in the same way.
+	const { transport } = runner as unknown as {
+		transport: {
+			invoke(
+				name: string,
+				data: Parameters<FetchFunction>,
+			): Promise<Answer | undefined>;
+		};
+	};
+	const { invoke } = transport;
+	transport.invoke = async (name, data) => {
+		const [id, importer, options] = data;
+		let at = changes;
+		let answer = await invoke(name, data);
+		// Another has asked since the change: the server knows of none.
+		if (answer?.cache && isBehind(id)) {
+			at = changes;
+			answer = await invoke(name, [
+				id,
+				importer,
+				{ ...options, cached: false },
+			]);
+		}
+		if (answer?.url !== undefined) {
+			if (isBehind(answer.url)) answer.invalidate = true;
+			asked.set(answer.url, at);
+		}
+		return answer;
+	};
+}
+
 /** A module as the app's Astro resolves it: its Vite, its compiler. */
 export function fromAstro(specifier: string) {
 	const astro = createRequire(import.meta.resolve("astro"));
@@ -1361,36 +1449,13 @@ export async function openTemplates(
 		moduleRunner,
 		compiled: (id) => templates.get(id) as Compile,
 	});
-	const { idToModuleMap } = environment.moduleGraph;
-	/**
-	 * What the runner the pages run in keeps: the modules it ran, and since Vite 8.4, private in
-	 * its types, the `import.meta.hot` of each by the module's URL.
-	 */
-	const { evaluatedModules, moduleHotContexts } =
-		environment.runner as unknown as Pick<ModuleRunner, "evaluatedModules"> & {
-			moduleHotContexts?: Map<string, unknown>;
-		};
-	/**
-	 * Has the pages' runner run again each module that has changed since it ran, as it does where
-	 * the server says so. The server says so only to the first runner that asks for the module,
-	 * and this one is about to ask.
-	 */
-	const passOnChanges = () => {
-		for (const [id, ran] of evaluatedModules.idToModuleMap)
-			if (idToModuleMap.get(id)?.transformResult === null) {
-				evaluatedModules.invalidateModule(ran);
-				moduleHotContexts?.delete(ran.url);
-			}
-	};
+	tellPages(environment);
 	const runner: ModuleRunner = new moduleRunner.ModuleRunner(
 		{
 			// It asks the environment itself: the channel `createServerModuleRunner` asks through
 			// closes with the server, and what a check then waits for never comes.
 			transport: {
-				invoke(payload) {
-					passOnChanges();
-					return environment.hot.handleInvoke(payload);
-				},
+				invoke: (payload) => environment.hot.handleInvoke(payload),
 			},
 			createImportMeta: moduleRunner.createNodeImportMeta,
 			hmr: false,
