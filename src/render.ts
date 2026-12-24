@@ -191,7 +191,6 @@ interface Runtime {
 	unescapeHTML: Call;
 	renderComponent: Call;
 	renderSlot: Call;
-	spreadAttributes: Call;
 	Fragment: unknown;
 }
 
@@ -729,18 +728,6 @@ export class Renderer {
 			: null;
 	}
 
-	/** Attributes as Astro is given them: the value of an `id` is its mark. */
-	#marked(attributes: [string, unknown][]) {
-		return Object.fromEntries(
-			attributes.map(([key, value]) => [
-				key,
-				key.toLowerCase() === "id"
-					? (this.#idMark(value, null) ?? value)
-					: value,
-			]),
-		);
-	}
-
 	/**
 	 * The objects in the props a page passes are known as they are, but those known only as
 	 * themselves (an object that may change, bound to a name; `Astro`), whose properties are not.
@@ -845,12 +832,6 @@ export class Renderer {
 				real.unescapeHTML(...args),
 				mark("R"),
 			],
-			spreadAttributes: (values: unknown, ...rest: never[]) =>
-				real.spreadAttributes(
-					// Astro renders nothing of `null` and `undefined`.
-					(values && this.#marked(Object.entries(values))) as never,
-					...rest,
-				),
 			renderSlot: (...args: never[]) => {
 				const ctx = context.getStore() as Context;
 				if (ctx.page && (args[1] as unknown) !== ANY_SLOT)
@@ -882,10 +863,15 @@ export class Renderer {
 					// The browser keeps the first `id` Astro renders: its value is in the table. An
 					// attribute not known, whose value Astro escapes, is left out, as the parser reads
 					// one set at run time (`start`); a Fragment renders none.
-					const attributes = this.#marked(
-						Object.entries(props as object).filter(
-							([, value]) => value !== NOT_KNOWN,
-						),
+					const attributes = Object.fromEntries(
+						Object.entries(props as object)
+							.filter(([, value]) => value !== NOT_KNOWN)
+							.map(([key, value]) => [
+								key,
+								key.toLowerCase() === "id"
+									? (this.#idMark(value, null) ?? value)
+									: value,
+							]),
 					);
 					return real.renderComponent(
 						...([result, name, component, attributes, slots] as never[]),
