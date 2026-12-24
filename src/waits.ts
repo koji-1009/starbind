@@ -55,7 +55,8 @@ export class Waits {
 
 	/**
 	 * Node is about to end the process: nothing in it settles what the check waits for. It gives up
-	 * the last wait by its place, which none of the others is in.
+	 * the last wait by its place. None of the others is in it, but where it is an `import()`'s for a
+	 * module that another had begun to load.
 	 */
 	readonly onExit = () =>
 		[...this.#open]
