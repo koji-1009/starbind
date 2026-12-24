@@ -39,6 +39,18 @@ import {
 /** What a check finds of a template, and the files it reads, as Vite names them. */
 type Checked = ParsedAstroBindings & { files: string[] };
 
+/** What a template or page was last checked with: it is not again until that changes. */
+interface Last {
+	/** Whether a change may have reached it since. */
+	stale: boolean;
+	route: Route | null;
+	/**
+	 * The files it read, as Vite names them, with those it read as Astro could last build it: one
+	 * that it cannot is checked again as one of them is added again.
+	 */
+	files: Set<string>;
+}
+
 /** A Vite server. */
 interface Server {
 	environments: ViteDevServer["environments"];
@@ -141,19 +153,27 @@ export default function starbind(): AstroIntegration {
 		path.resolve(file).startsWith(path.resolve(srcDir) + path.sep);
 
 	/** The diagnostics last found, by file and by page: unchanged, they are not logged again. */
-	let reported = new Map<string, string[]>();
-	/** The files the templates and pages read, as they were last checked, as Vite names them. */
-	let watched = new Set<string>();
-	/**
-	 * The files each template, by file, and each page read as Astro could last build it: one that
-	 * it cannot is checked again as one of them is added again.
-	 */
-	const readBy = new Map<string, Set<string>>();
+	const reported = new Map<string, string[]>();
+	/** What each template, by file, and each page was last checked with. */
+	const last = new Map<string, Last>();
+	/** The server and the templates of the last check; none where it failed: the next checks all. */
+	let checkedIn: { server: Server; files: string[] } | undefined;
+	/** The changes no check has weighed yet: of each, the files a template may read it through. */
+	let changes: string[][] = [];
+	/** Whether a template or page may render other than it did after a change. */
+	const reaches = (change: string[]) =>
+		change.some(
+			(file) =>
+				isSourceFile(file) ||
+				[...last.values()].some(({ files }) => files.has(file)),
+		);
 	/**
 	 * Each template's bindings and diagnostics, by file, as they were last checked: a build
 	 * checks them before any module loads, and changes no file.
 	 */
 	let checked = new Map<string, Checked>();
+	/** What each check of a template counts, by its module's file: where a link leads. */
+	const counted = new Map<string, Counted[]>();
 	/**
 	 * The error of the last check that failed in the dev server, until a later one has read every
 	 * template.
@@ -174,15 +194,14 @@ export default function starbind(): AstroIntegration {
 		absFile: string,
 		diagnostics: BindingDiagnostic[],
 		logger: AstroIntegrationLogger,
-		next: Map<string, string[]>,
-		/** What they are of: the template, or the page it is. */
+		/** What they are of: the template, or the component or page it is. */
 		of = absFile,
 	): void {
 		const messages = diagnostics.map((d) => formatDiagnostic(absFile, d));
-		next.set(of, messages);
-		if (!dev || isDeepStrictEqual(reported.get(of), messages)) return;
+		const before = reported.get(of);
 		// Kept now, not as the check ends: a check another server cuts short has logged them too.
 		reported.set(of, messages);
+		if (!dev || isDeepStrictEqual(before, messages)) return;
 		for (const message of messages) logger.error(message);
 	}
 
@@ -202,9 +221,9 @@ export default function starbind(): AstroIntegration {
 	}
 
 	/**
-	 * Checks every template and page, and writes the declarations: each template's diagnostics
-	 * and bindings, rendered by Astro on its own, then each component's and each page's, with the
-	 * components it renders.
+	 * Checks every template and page that a change since it was last checked may reach, and writes
+	 * the declarations: each template's diagnostics and bindings, rendered by Astro on its own, then
+	 * the ids each component and each page renders twice with the components it renders.
 	 * It ends, with an error, once the templates run in another server. `templatesRead` is called
 	 * once each has been rendered on its own: nothing after it changes what their modules hold.
 	 */
@@ -213,6 +232,11 @@ export default function starbind(): AstroIntegration {
 		logger: AstroIntegrationLogger,
 		templatesRead = () => {},
 	): Promise<void> {
+		// A change made from here on is weighed by the check after this one.
+		const made = changes.flat();
+		changes = [];
+		for (const l of last.values())
+			l.stale ||= made.some((file) => l.files.has(file));
 		const files: string[] = [];
 		// Where srcDir holds node_modules, a package's components are not the project's.
 		for await (const file of fs.glob("**/*.astro", {
@@ -222,6 +246,14 @@ export default function starbind(): AstroIntegration {
 		}))
 			files.push(path.join(srcDir, file));
 		files.sort();
+		// A template added or removed may be what any other finds, as by a link to its file.
+		if (
+			checkedIn?.server !== server ||
+			!isDeepStrictEqual(checkedIn.files, files)
+		) {
+			counted.clear();
+			for (const l of last.values()) l.stale = true;
+		}
 		const templates = await openTemplates(
 			server.templates,
 			astroConfig,
@@ -234,51 +266,50 @@ export default function starbind(): AstroIntegration {
 			if (server !== running()) throw new Error("the server closed");
 			return rendered;
 		};
-		const before = checked;
-		/** The files a template or page reads, with those it read as Astro could last build it. */
-		const readOf = (
+		/** Renders a template, or a page, unless it renders what it last did. */
+		const renderChanged = async (
 			of: string,
-			rendered: Awaited<ReturnType<typeof render>>,
+			absFile: string,
+			page: boolean,
+			route: Route | null,
 		) => {
-			if (rendered.html !== null) readBy.set(of, rendered.files);
-			return [...(readBy.get(of) ?? []), ...rendered.files];
+			const before = last.get(of);
+			if (before?.stale === false && isDeepStrictEqual(before.route, route))
+				return;
+			const rendered = await render(viteFile(absFile), page, route);
+			const read = [...rendered.files];
+			if (rendered.html === null) read.push(...(before?.files ?? []));
+			last.set(of, { stale: false, route, files: new Set(read) });
+			return rendered;
 		};
-		const read: string[] = [];
+		const before = checked;
 		try {
-			const next = new Map<string, string[]>();
-			const blocks = [...HEADER];
 			// Only the templates there are: a removed one's module is not found.
 			const found = new Map<string, Checked>();
-			/** What each check of a template counts, by its module's file: where a link leads. */
-			const counted = new Map<string, Counted[]>();
 			const entries = new Set(
 				[...pages.keys()].map((page) => path.resolve(rootDir, page)),
 			);
 			/** The components that render others: what one renders alone, its own check has read. */
 			const nesting: string[] = [];
 			for (const absFile of files) {
-				const rendered = await render(viteFile(absFile), false, null);
+				const rendered = await renderChanged(absFile, absFile, false, null);
+				if (rendered === undefined) {
+					found.set(absFile, checked.get(absFile) as Checked);
+					continue;
+				}
 				const result: Checked = {
 					...(rendered.html === null
 						? { bindings: [], diagnostics: [], counted: new Map() }
 						: parseAstroBindings(rendered)),
 					files: [...rendered.files],
 				};
-				if (rendered.html !== null) {
+				if (rendered.html !== null)
 					counted.set(rendered.module.file, [result.counted]);
-					if (rendered.nests && !entries.has(absFile)) nesting.push(absFile);
-				}
-				read.push(...readOf(absFile, rendered));
+				if (rendered.html !== null && rendered.nests && !entries.has(absFile))
+					nesting.push(absFile);
+				else reported.delete(`component ${absFile}`);
 				found.set(absFile, result);
-				report(absFile, result.diagnostics, logger, next);
-				blocks.push(
-					generateTypeDeclarationBlock(
-						moduleKeyOf(absFile),
-						relFromRoot(absFile),
-						result.bindings,
-					),
-					"",
-				);
+				report(absFile, result.diagnostics, logger);
 			}
 			// Vite resolves a watched file as an import: only those that exist.
 			const present = new Set(
@@ -290,7 +321,15 @@ export default function starbind(): AstroIntegration {
 			checked = found;
 			failure = undefined;
 			renew(before);
-			const declarations = blocks.join("\n");
+			const blocks = [...found].flatMap(([absFile, { bindings }]) => [
+				generateTypeDeclarationBlock(
+					moduleKeyOf(absFile),
+					relFromRoot(absFile),
+					bindings,
+				),
+				"",
+			]);
+			const declarations = [...HEADER, ...blocks].join("\n");
 			// Left as it is when they do not change: an editor reads it again each time it is written.
 			const written = await fs.readFile(typesPath, "utf8").catch(() => null);
 			try {
@@ -302,14 +341,11 @@ export default function starbind(): AstroIntegration {
 				// node:fs throws only Errors.
 				logger.error((err as Error).message);
 			}
-			// A change is weighed against these now; those the pages read are known once they are checked.
-			for (const file of [...templates.files(), ...read]) watched.add(file);
 			templatesRead();
 			// What each counts, before any is reported: one leaves out what another in it reports.
 			const components: [string, Combined][] = [];
 			for (const absFile of nesting) {
 				const rendered = await render(viteFile(absFile), "component", null);
-				read.push(...rendered.files);
 				// Edited since it rendered on its own: the next check reads it.
 				if (rendered.html === null) continue;
 				const component = combine(rendered);
@@ -322,21 +358,30 @@ export default function starbind(): AstroIntegration {
 					absFile,
 					repeatedIds(component, "component", counted, relFromRoot),
 					logger,
-					next,
 					`component ${absFile}`,
 				);
+			checkedIn = { server, files };
+			const there = new Set(files.flatMap((f) => [f, `component ${f}`]));
 			for (const [entrypoint, route] of pages) {
 				const page = path.resolve(rootDir, entrypoint);
-				const rendered = await render(viteFile(page), true, route);
-				read.push(...readOf(`page ${page}`, rendered));
+				const of = `page ${page}`;
+				there.add(of);
+				// The browser waits for the templates of the check after this one, which comes to the
+				// pages left too.
+				if (changes.some(reaches)) return;
+				const rendered = await renderChanged(of, page, true, route);
+				if (rendered === undefined) continue;
 				const diagnostics =
 					rendered.html === null
 						? []
 						: repeatedIds(combine(rendered), "page", counted, relFromRoot);
-				report(page, diagnostics, logger, next, `page ${page}`);
+				report(page, diagnostics, logger, of);
 			}
-			reported = next;
-			watched = new Set([...templates.files(), ...read]);
+			for (const kept of [last, reported])
+				for (const of of kept.keys()) if (!there.has(of)) kept.delete(of);
+		} catch (err) {
+			checkedIn = undefined;
+			throw err;
 		} finally {
 			await templates.close();
 		}
@@ -354,18 +399,22 @@ export default function starbind(): AstroIntegration {
 	let reads = Promise.resolve();
 
 	/**
-	 * Has the dev server check after the checks before, where that is `needed` then: a change is
-	 * weighed against the files the imports name as the check before left them.
+	 * Has the dev server check after the checks before; for a `change`, where none of them has
+	 * weighed it and it may reach a template or page, by the files the imports name then.
 	 */
 	function queueCheck(
 		server: Server | undefined,
 		logger: AstroIntegrationLogger,
-		needed = () => true,
+		change?: string[],
 	): void {
+		if (change !== undefined) changes.push(change);
+		const needed = () =>
+			change === undefined || (changes.includes(change) && reaches(change));
 		const { promise, resolve } = Promise.withResolvers<void>();
 		reads = reads.then(() => (needed() ? promise : undefined));
 		checks = checks.then(async () => {
 			if (needed()) await checkInDev(server, logger, resolve);
+			changes = changes.filter((c) => c !== change);
 			resolve();
 		});
 	}
@@ -512,14 +561,14 @@ export default function starbind(): AstroIntegration {
 					// The hook runs once per environment for one change: check once. Of the modules the
 					// browser runs, the check reads none.
 					if (this.environment === server?.templates)
-						queueCheck(
-							server,
-							logger,
-							() =>
-								isSourceFile(file) ||
-								watched.has(file) ||
-								modules.some((m) => m.file !== null && watched.has(m.file)),
-						);
+						queueCheck(server, logger, [
+							file,
+							// Those it changes as well, as the module whose `import.meta.glob` finds it. Not a
+							// stylesheet made of every source, as Tailwind CSS has.
+							...modules.flatMap((m) =>
+								m.file === null || vite.isCSSRequest(m.file) ? [] : [m.file],
+							),
+						]);
 					// The modules Vite's graph does not link to the file, in this environment.
 					const awaiting = [...(awaitedBy.get(file) ?? [])].flatMap(
 						(id) => this.environment.moduleGraph.getModuleById(id) ?? [],
