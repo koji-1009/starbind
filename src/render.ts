@@ -23,14 +23,18 @@ import {
 	attempt,
 	type Compile,
 	type Dependencies,
+	declaredNames,
 	FUNCTIONS,
+	finderOf,
 	inOrder,
-	isNode,
+	isFunction,
+	isIn,
 	type Module,
 	NOT_KNOWN,
 	type Node,
 	nodesOf,
 	opaque,
+	ownOf,
 	patternNames,
 	Realm,
 	runnerImport,
@@ -99,8 +103,8 @@ interface Template {
 
 /** A test of a `{…}`. */
 interface Test {
-	/** The templates in it. */
-	templates: Template[];
+	/** Its code. */
+	test: Node;
 	/** Its value where what the template writes first renders. */
 	first: boolean;
 }
@@ -140,6 +144,8 @@ interface Body {
 	module: Module;
 	params: string[];
 	statements: Node[];
+	/** Those with a `return` of its own in them. */
+	returning: Set<Node>;
 }
 
 /** A `{…}` running: the way each test not known goes, and the test to fork on. */
@@ -200,50 +206,8 @@ interface Container {
 	renderToString(component: unknown, options: object): Promise<string>;
 }
 
-/**
- * The nodes of a type in code, not in the functions it writes; with `caught` false, not in a
- * `try` block whose `catch` may go on past them.
- */
-function ownNodes(node: unknown, type: string, caught = true): Node[] {
-	if (Array.isArray(node))
-		return node.flatMap((n) => ownNodes(n, type, caught));
-	if (!isNode(node) || FUNCTIONS.has(node.type)) return [];
-	if (node.type === type) return [node];
-	return Object.entries(node).flatMap(([key, value]) =>
-		!caught && node.type === "TryStatement" && node.handler && key === "block"
-			? []
-			: ownNodes(value, type, caught),
-	);
-}
-
 /** The request's result, as the compiler names it in a component's function and in a slot's. */
 const REQUEST = "$$result";
-
-/**
- * The names a function, or a class's `static` block, declares for the code in it: its name,
- * parameters and declarations.
- */
-function namesDeclaredBy(fn: Node): string[] {
-	const names = ((fn.params ?? []) as Node[]).flatMap(patternNames);
-	if (fn.id) names.push((fn.id as Node).name as string);
-	const visit = (node: unknown): void => {
-		if (Array.isArray(node)) node.forEach(visit);
-		if (!isNode(node)) return;
-		if (node.type === "VariableDeclaration")
-			for (const d of node.declarations as Node[])
-				names.push(...patternNames(d.id as Node));
-		if (node.type === "CatchClause")
-			names.push(...patternNames(node.param as Node | null));
-		if (FUNCTIONS.has(node.type) || node.type.startsWith("Class")) {
-			if (node.type.endsWith("Declaration") && node.id)
-				names.push((node.id as Node).name as string);
-			return;
-		}
-		Object.values(node).forEach(visit);
-	};
-	visit(fn.body);
-	return names;
-}
 
 /** The code Astro's compile wrote for a template's module, and where it is in the source. */
 export const compiledOf = (module: Module) =>
@@ -548,9 +512,10 @@ export class Renderer {
 						(await this.#maybe(hole, scope, hole.nested, hole.names))
 					: "";
 				// A test not known is not rendered, but a call in it may render its markup.
-				const tested = forked.flatMap(
-					(t) => (hole.tests.get(t) as Test).templates,
-				);
+				const tested = forked.flatMap((t) => {
+					const { test } = hole.tests.get(t) as Test;
+					return hole.nested.filter(({ node }) => isIn(node, test));
+				});
 				const before =
 					tested.length > 0
 						? await this.#maybe(hole, scope, tested, new Set())
@@ -640,7 +605,7 @@ export class Renderer {
 			this.#text(fn, () => mark("n", this.#unnamed++)),
 		body: async (k: number, ...values: unknown[]) => {
 			const ctx = context.getStore() as Context;
-			const { module, params, statements } = this.#bodies[k] as Body;
+			const { module, params, statements, returning } = this.#bodies[k] as Body;
 			const scope = Object.create(this.#scopes.get(module) as object);
 			Object.defineProperty(scope, "$$scope", { value: scope });
 			// Astro passes a component's function its result, its props and its slots.
@@ -662,8 +627,7 @@ export class Renderer {
 					const ran = await this.realm.declare(module, scope, statement);
 					// A `return` ends the function before its template, which Astro then does not render.
 					if (ran.returned) return this.runtime.render([""] as never);
-					mayReturn ||=
-						!ran.known && ownNodes(statement, "ReturnStatement").length > 0;
+					mayReturn ||= !ran.known && returning.has(statement);
 				}
 				// It returns the template, each `{…}` of which is wrapped: it is known.
 				const { value } = await this.realm.run(
@@ -891,6 +855,7 @@ export class Renderer {
 		this.#scopes.set(module, scope);
 		if (module.template === null) return;
 		const { edits } = module;
+		const { dependencies } = this.realm;
 		// The names the runtime is imported as: those of the import of `createComponent`.
 		const runtime = new Set(
 			(module.program.body as Node[]).flatMap((s) => {
@@ -903,12 +868,12 @@ export class Renderer {
 				const imported = (names?.elements as Node[] | undefined)?.some(
 					(e) => e.value === "createComponent",
 				);
-				return imported ? patternNames(d?.id as Node) : [];
+				return imported ? patternNames(dependencies, d?.id as Node) : [];
 			}),
 		);
 		/** The runtime function a callee names (`X.render`, `(0, X.render)`). */
 		const runtimeName = (callee: unknown) => {
-			let node = strip(callee as Node | undefined);
+			let node = callee as Node | undefined;
 			if (node?.type === "SequenceExpression")
 				node = (node.expressions as Node[]).at(-1) as Node;
 			return node?.type === "MemberExpression" &&
@@ -920,13 +885,13 @@ export class Renderer {
 		// map Vite passes on may place no element of them, as when `vite:define` prints the
 		// module again.
 		// It may write TypeScript: read it into the AST the code that runs is read into.
-		const { dependencies } = this.realm;
 		const compiled = dependencies.parseSync(
 			module.id,
 			compiledOf(module).code,
 			{
 				lang: "ts",
 				astType: "js",
+				preserveParens: false,
 			},
 		).program as unknown as Node;
 		// Its first statement imports the runtime.
@@ -936,12 +901,30 @@ export class Renderer {
 				(x) => (x.imported as Node).name === "render",
 			) as Node
 		).local as Node;
-		const templatesOf = (program: Node) =>
-			nodesOf(dependencies, "TaggedTemplateExpression", program);
-		const written = templatesOf(compiled).filter(
-			(t) => (t.tag as Node).name === render.name,
+		const written = nodesOf(
+			dependencies,
+			"TaggedTemplateExpression",
+			compiled,
+		).filter((t) => (t.tag as Node).name === render.name);
+		const all = finderOf(
+			dependencies,
+			[
+				...FUNCTIONS,
+				"ClassDeclaration",
+				"ClassExpression",
+				"VariableDeclaration",
+				"CatchClause",
+				"TryStatement",
+				"ReturnStatement",
+				"AwaitExpression",
+				"YieldExpression",
+				"CallExpression",
+				"Property",
+				"TaggedTemplateExpression",
+			],
+			module.program,
 		);
-		const run = templatesOf(module.program).filter(
+		const run = all("TaggedTemplateExpression").filter(
 			(t) => runtimeName(t.tag) === "render",
 		);
 		const raws = (templates: Node[]) =>
@@ -966,6 +949,43 @@ export class Renderer {
 					);
 		/** Where a quasi or `{…}` of a template that runs is in the code Astro's compile wrote. */
 		const twin = (node: Node) => twins.get(node) as Node;
+		const functions = all(...FUNCTIONS);
+		const waiting = all("AwaitExpression", "YieldExpression");
+		const returns = all("ReturnStatement");
+		/** The `try` blocks whose `catch` may go on past what they return. */
+		const caught = all("TryStatement")
+			.filter((n) => n.handler)
+			.map((n) => n.block as Node);
+		const declaring = all(
+			"VariableDeclaration",
+			"CatchClause",
+			"FunctionDeclaration",
+			"ClassDeclaration",
+		);
+		const bodies = [
+			...functions,
+			...all("ClassDeclaration", "ClassExpression"),
+		].map((n) => n.body as Node);
+		/**
+		 * The names a function, or a class's `static` block, declares for the code in it: its name,
+		 * parameters and declarations.
+		 */
+		const namesDeclaredBy = (fn: Node) => [
+			...((fn.params ?? []) as Node[]).flatMap((p) =>
+				patternNames(dependencies, p),
+			),
+			...declaredNames(dependencies, fn),
+			...ownOf(
+				declaring,
+				fn,
+				// It may be the body of the function around it: `(a) => (b) => …`.
+				bodies.filter((b) => b !== fn.body && b !== fn),
+			).flatMap((n) =>
+				n.type === "CatchClause" && n.param
+					? patternNames(dependencies, n.param as Node)
+					: declaredNames(dependencies, n),
+			),
+		];
 		const site = (at: number) => this.sites.push({ module, at }) - 1;
 		const piece = (source: Node) => this.pieces.push(source) - 1;
 
@@ -979,20 +999,8 @@ export class Renderer {
 		 * Whether code awaits a value, or yields one, but in what is not known on its own: a
 		 * template's `{…}`, or what a component's tag gives.
 		 */
-		const awaits = (node: unknown): boolean => {
-			if (Array.isArray(node)) return node.some(awaits);
-			if (
-				!isNode(node) ||
-				FUNCTIONS.has(node.type) ||
-				given.has(node) ||
-				(node.type === "TaggedTemplateExpression" && run.includes(node))
-			)
-				return false;
-			return (
-				/^(Await|Yield)Expression$/.test(node.type) ||
-				Object.values(node).some(awaits)
-			);
-		};
+		const awaits = (code: Node) =>
+			ownOf(waiting, code, [...functions, ...given, ...run]).length > 0;
 		/**
 		 * Has a helper, whose call `call` starts, give the value of some code, marked if not known:
 		 * one the code awaits is the request's, and the function a helper calls may not await it.
@@ -1007,9 +1015,8 @@ export class Renderer {
 		 * Wraps the values of an id's expression, each of which may be a parameter: the source
 		 * writes the same expression.
 		 */
-		const pieces = (code: Node, source: Node): void => {
-			const node = strip(code) as Node;
-			const src = strip(source) as Node;
+		const pieces = (node: Node, source: Node): void => {
+			const src = strip(source);
 			if (node.type === "TemplateLiteral")
 				for (const [i, e] of (node.expressions as Node[]).entries())
 					pieces(e, (src.expressions as Node[])[i] as Node);
@@ -1018,15 +1025,17 @@ export class Renderer {
 				const right = node.right as Node;
 				const p = piece(src);
 				edits.wrap(node.start, node.end, `$sb.plus(${p},()=>(`, "))");
+				// With the `( )` each side is in, of which the `+` between them may leave a half.
+				edits.replace(node.start, left.start, "");
 				edits.replace(left.end, right.start, "),()=>(");
+				edits.replace(right.end, node.end, "");
 				pieces(left, src.left as Node);
 				pieces(right, src.right as Node);
 			} else guard(node, `$sb.piece(${piece(src)},`);
 		};
 
 		/** Whether code writes markup: a `render` template in it. */
-		const writesMarkup = (node: Node) =>
-			run.some((t) => t.start >= node.start && t.end <= node.end);
+		const writesMarkup = (node: Node) => run.some((t) => isIn(t, node));
 		/**
 		 * Passes on a value a tag gives (a prop, a spread, a slot's name), marked if not known; one
 		 * that writes markup it may render is not known as the hole it is in. `id`: the expression
@@ -1051,8 +1060,7 @@ export class Renderer {
 				expression: expression ?? null,
 			}) - 1;
 		/** The function that tells whether what a `{…}` writes is text; `null` where it may not be. */
-		const textIf = (value: Node): string => {
-			const node = strip(value) as Node;
+		const textIf = (node: Node): string => {
 			if (PRIMITIVE.has(node.type)) return "()=>true";
 			if (node.type === "Identifier") return `()=>$sb.isText(()=>${node.name})`;
 			return (node.callee as Node | undefined)?.name === "String" &&
@@ -1089,41 +1097,90 @@ export class Renderer {
 			}
 		};
 
-		/** `reads`: what reads the node's value. */
-		const visit = (
-			node: unknown,
+		/** What some code is in; `reads`: what reads its value. */
+		interface Around {
+			code: Node;
+			inHole: Hole | null;
+			shadowed: string[];
+			reads: Reads;
+		}
+		/** What the code met so far is in, that in other code after it: `marking` goes from outside in. */
+		const arounds: Around[] = [
+			{ code: module.program, inHole: null, shadowed: [], reads: null },
+		];
+		/** Says what some code is in, before `marking` comes to it. */
+		const put = (
+			code: Node | null | undefined,
 			inHole: Hole | null,
 			shadowed: string[],
 			reads: Reads = null,
-		): undefined => {
-			if (Array.isArray(node)) {
-				for (const item of node) visit(item, inHole, shadowed, reads);
-				return;
-			}
-			if (!isNode(node)) return;
+		) => {
+			if (!code) return;
 			if (
 				constants.has(inHole) &&
-				!/^(Conditional|Logical|Parenthesized)Expression$/.test(node.type)
+				!/^(Conditional|Logical)Expression$/.test(code.type)
 			)
 				inHole = null;
-			if (reads === "html" && node.type !== "ParenthesizedExpression") {
-				const text = textIf(node);
+			if (reads === "html") {
+				const text = textIf(code);
 				if (text !== "null")
-					edits.wrap(node.start, node.end, `$sb.text(${text},()=>(`, "))");
+					edits.wrap(code.start, code.end, `$sb.text(${text},()=>(`, "))");
 				// Astro renders the text of a primitive, not markup in what makes it.
-				if (PRIMITIVE.has(node.type))
-					return visit(Object.values(node), null, shadowed);
+				if (PRIMITIVE.has(code.type)) inHole = reads = null;
 			}
-			// Astro renders each item of an array.
-			if (reads === "html" && node.type === "ArrayExpression")
-				return visit(node.elements, inHole, shadowed, reads);
-			// What code in a test reads of the values in it.
-			const inner = reads && reads !== "html" ? "more" : null;
-			if (run.includes(node)) {
+			arounds.push({ code, inHole, shadowed, reads });
+		};
+		/** The components' functions, whose statements the realm runs, which binds their names. */
+		const components = new Set<Node>();
+		/** What code in a test reads of the values in it. */
+		const innerOf = (reads: Reads) =>
+			reads && reads !== "html" ? "more" : null;
+		/** A handler of a node, given what it is in. */
+		const on =
+			(handle: (node: Node, around: Around) => void) => (node: unknown) => {
+				const n = node as Node;
+				const around = arounds.findLast((a) => isIn(n, a.code)) as Around;
+				handle(
+					n,
+					around.code === n
+						? around
+						: { ...around, reads: innerOf(around.reads) },
+				);
+			};
+		const onTest = on((node, { inHole, shadowed, reads }) => {
+			if (!inHole) return;
+			const { left, right, consequent, alternate, operator } = node;
+			const test = (node.test ?? left) as Node;
+			const values = [consequent, alternate, right] as (Node | undefined)[];
+			if (operator && reads && !DECIDED[reads].includes(operator as string)) {
+				for (const n of [test, ...values]) put(n, inHole, shadowed, "more");
+				return;
+			}
+			const text = reads === "html" ? textIf(test) : "null";
+			guard(test, `$sb.test(${test.end},${text},`);
+			put(test, inHole, shadowed, operator === "??" ? "nullish" : "truth");
+			inHole.tests.set(test.end, {
+				test,
+				// `a && X` renders `a` when `a` is falsy; `a || X`, `a ?? X` and `a ? X : Y`
+				// render what they write first when it is truthy.
+				first: operator !== "&&",
+			});
+			for (const n of values) put(n, inHole, shadowed, reads);
+		});
+		const onScope = (namesOf: (node: Node) => string[]) =>
+			on((node, { inHole, shadowed, reads }) => {
+				if (!components.has(node))
+					put(node, inHole, [...shadowed, ...namesOf(node)], innerOf(reads));
+			});
+		const onFunction = onScope(namesDeclaredBy);
+		const marking = new dependencies.Visitor({
+			TaggedTemplateExpression: on((node, { inHole, shadowed }) => {
+				if (!run.includes(node)) return;
 				inHole?.nested.push({ node, shadowed });
+				// Of the names in it, those its `{…}` read are theirs.
+				put(node, null, shadowed);
 				const quasi = node.quasi as Node;
-				const quasis = quasi.quasis as Node[];
-				for (const q of quasis)
+				for (const q of quasi.quasis as Node[])
 					for (const m of edits.code
 						.slice(q.start, q.end)
 						.matchAll(/<[A-Za-z]/g)) {
@@ -1136,91 +1193,38 @@ export class Renderer {
 					if (name !== "templateEnter" && name !== "templateExit")
 						visitHole(e, shadowed);
 				}
-				return;
-			}
-			if (node.type === "Identifier" && !shadowed.includes(node.name as string))
-				inHole?.names.add(node.name as string);
-			if (node.type === "MemberExpression" && !node.computed)
-				return visit(node.object, inHole, shadowed, inner);
-			if (node.type === "Property" && !node.computed)
-				return visit(
-					node.value,
-					given.has(node.value as Node) ? null : inHole,
-					shadowed,
-					inner,
-				);
-			if (node.type === "CallExpression") {
-				const [fn] = node.arguments as Node[];
-				if (
-					runtimeName(node.callee) === "createComponent" &&
-					fn?.type === "ArrowFunctionExpression"
-				) {
-					const body = fn.body as Node;
-					const params = (fn.params as Node[]).flatMap(patternNames);
-					const statements = body.body as Node[];
-					const k = this.#bodies.push({ module, params, statements }) - 1;
-					// A `return` before the template's, unless a `catch` may go on past it, returns
-					// for certain once reached by what is known.
-					for (const r of ownNodes(
-						statements.slice(0, -1),
-						"ReturnStatement",
-						false,
-					))
-						edits.wrap(r.start, r.end, "{$sb.returns();", "}");
-					edits.replace(
-						body.start,
-						body.end,
-						`{return $sb.body(${k},${params.join()})}`,
-					);
-					visitStatements(statements);
-					return;
-				}
-			}
-			if (node.type === "ParenthesizedExpression")
-				return visit(node.expression, inHole, shadowed, reads);
-			if (node.type === "SequenceExpression") {
-				const before = [...(node.expressions as Node[])];
-				const last = before.pop();
-				visit(before, inHole, shadowed, inner);
-				return visit(last, inHole, shadowed, reads);
-			}
-			if (
-				inHole &&
-				(node.type === "ConditionalExpression" ||
-					(node.type === "LogicalExpression" &&
-						(reads === null ||
-							DECIDED[reads].includes(node.operator as string))))
-			) {
-				const test = (node.test ?? node.left) as Node;
-				const text = reads === "html" ? textIf(test) : "null";
-				guard(test, `$sb.test(${test.end},${text},`);
-				const from = inHole.nested.length;
-				visit(
-					test,
-					inHole,
-					shadowed,
-					node.operator === "??" ? "nullish" : "truth",
-				);
-				inHole.tests.set(test.end, {
-					templates: inHole.nested.slice(from),
-					// `a && X` renders `a` when `a` is falsy; `a || X`, `a ?? X` and `a ? X : Y`
-					// render what they write first when it is truthy.
-					first: node.operator !== "&&",
-				});
-				for (const value of Object.values(node))
-					if (value !== test) visit(value, inHole, shadowed, reads);
-				return;
-			}
-			const names = [...shadowed];
-			if (FUNCTIONS.has(node.type) || node.type === "StaticBlock")
-				names.push(...namesDeclaredBy(node));
-			// A class expression's name is declared inside it.
-			if (node.type === "ClassExpression" && node.id)
-				names.push((node.id as Node).name as string);
-			// The key of a class's property is code around it.
-			for (const [key, value] of Object.entries(node))
-				visit(value, inHole, key === "key" ? shadowed : names, inner);
-		};
+			}),
+			Identifier: on(({ name }, { inHole, shadowed }) => {
+				if (!shadowed.includes(name as string))
+					inHole?.names.add(name as string);
+			}),
+			// A property's name reads no name.
+			MemberExpression: on(({ computed, property }) => {
+				if (!computed) put(property as Node, null, []);
+			}),
+			Property: on(({ computed, key, value }, { shadowed }) => {
+				if (computed) return;
+				put(key as Node, null, []);
+				if (given.has(value as Node)) put(value as Node, null, shadowed);
+			}),
+			// Astro renders each item of an array.
+			ArrayExpression: on((node, { inHole, shadowed, reads }) => {
+				if (reads === "html")
+					for (const item of node.elements as (Node | null)[])
+						put(item, inHole, shadowed, reads);
+			}),
+			SequenceExpression: on((node, { inHole, shadowed, reads }) =>
+				put((node.expressions as Node[]).at(-1), inHole, shadowed, reads),
+			),
+			ConditionalExpression: onTest,
+			LogicalExpression: onTest,
+			FunctionExpression: onFunction,
+			ArrowFunctionExpression: onFunction,
+			FunctionDeclaration: onFunction,
+			StaticBlock: onFunction,
+			// Its name is declared inside it.
+			ClassExpression: onScope((node) => declaredNames(dependencies, node)),
+		});
 
 		/** The holes of the values of `const`s, forked on the tests that choose the value alone. */
 		const constants = new Set<Hole | null>();
@@ -1230,18 +1234,17 @@ export class Renderer {
 				for (const d of statement.type === "VariableDeclaration" &&
 				statement.kind === "const"
 					? (statement.declarations as Node[])
-					: [statement]) {
+					: []) {
 					const value = d.init as Node;
-					const type = strip(value)?.type ?? "";
 					const isAwaited = awaits(value);
 					if (
-						(d.id as Node | null | undefined)?.type !== "Identifier" ||
-						!(isAwaited ? PRIMITIVE.has(type) : MAY_BE_TEXT.test(type)) ||
+						(d.id as Node).type !== "Identifier" ||
+						!(isAwaited
+							? PRIMITIVE.has(value.type)
+							: MAY_BE_TEXT.test(value.type)) ||
 						writesMarkup(value)
-					) {
-						visit(d, null, []);
+					)
 						continue;
-					}
 					if (isAwaited) {
 						// It runs once: a promise it makes is not made again for each way its tests go.
 						edits.wrap(
@@ -1250,13 +1253,12 @@ export class Renderer {
 							"(await $sb.later(async()=>(",
 							")))[0]",
 						);
-						visit(d, null, []);
 						continue;
 					}
 					const k = newHole(value.start, null);
 					edits.wrap(value.start, value.end, `$sb.value(${k},()=>(`, "))");
 					constants.add(this.holes[k] as Hole);
-					visit(value, this.holes[k] as Hole, [], "html");
+					put(value, this.holes[k] as Hole, [], "html");
 				}
 		};
 
@@ -1279,12 +1281,12 @@ export class Renderer {
 				edits.replace(e.start, v.start, `$sb.id(${k},${whole},()=>(`);
 				edits.replace(v.end, e.end, "))");
 				pieces(v, expression);
-				return visit(v, null, shadowed);
+				return put(e, null, shadowed);
 			}
 			if (named !== undefined || name === "spreadAttributes") {
 				const k = hole(named ?? null);
 				guard(e, `$sb.attr(${k},`);
-				return visit(e, null, shadowed);
+				return put(e, null, shadowed);
 			}
 			const k = hole("");
 			// A value a hole awaits is the request's: the hole is not known.
@@ -1292,15 +1294,12 @@ export class Renderer {
 			if (isAwaited)
 				edits.replace(e.start, e.end, `$sb.hole(${k},null,$$scope)`);
 			else edits.wrap(e.start, e.end, `$sb.hole(${k},()=>(`, "),$$scope)");
-			visit(e, this.holes[k] as Hole, shadowed, isAwaited ? null : "html");
+			put(e, this.holes[k] as Hole, shadowed, isAwaited ? null : "html");
 		};
 
 		// What a component's tag gives, before the `{…}` the tag is in.
-		for (const call of nodesOf(
-			dependencies,
-			"CallExpression",
-			module.program,
-		)) {
+		const calls = all("CallExpression");
+		for (const call of calls) {
 			const props = (call.arguments as Node[])[3];
 			if (
 				runtimeName(call.callee) === "renderComponent" &&
@@ -1308,21 +1307,46 @@ export class Renderer {
 			)
 				componentProps(call, props);
 		}
-		for (const { computed, key, value } of nodesOf(
-			dependencies,
-			"Property",
-			module.program,
-		)) {
+		for (const { computed, key, value } of all("Property")) {
 			// A slot named by an expression: `{ [name]: ($$result) => … }`.
 			const slot = value as Node;
 			if (
 				computed &&
-				FUNCTIONS.has(slot.type) &&
+				isFunction(slot) &&
 				((slot.params as Node[])[0]?.name as string) === REQUEST
 			)
 				known(key as Node, "slot");
 		}
 		visitStatements(module.program.body as Node[]);
+		for (const { callee, arguments: args } of calls) {
+			const [fn] = args as Node[];
+			if (
+				runtimeName(callee) !== "createComponent" ||
+				fn?.type !== "ArrowFunctionExpression"
+			)
+				continue;
+			components.add(fn);
+			const body = fn.body as Node;
+			const params = (fn.params as Node[]).map((p) => p.name as string);
+			const statements = body.body as Node[];
+			const returning = new Set(
+				statements.filter((s) => ownOf(returns, s, functions).length > 0),
+			);
+			const k =
+				this.#bodies.push({ module, params, statements, returning }) - 1;
+			// A `return` before the template's, unless a `catch` may go on past it, returns for
+			// certain once reached by what is known.
+			for (const s of statements.slice(0, -1))
+				for (const r of ownOf(returns, s, [...functions, ...caught]))
+					edits.wrap(r.start, r.end, "{$sb.returns();", "}");
+			edits.replace(
+				body.start,
+				body.end,
+				`{return $sb.body(${k},${params.join()})}`,
+			);
+			visitStatements(statements);
+		}
+		marking.visit(module.program as never);
 	}
 }
 

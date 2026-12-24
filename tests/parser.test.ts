@@ -181,7 +181,9 @@ const PREFIX = "row";
 <p id={\`y-\${this.yield}-\${this.eval}\`}></p>
 <p id={item[key]}></p>
 <p id={1 + count}></p>
-<p id={\`m-\${count - 1}\`}></p>`);
+<p id={\`m-\${count - 1}\`}></p>
+<p id={"sum-" + (count + 1)}></p>
+<p id={((name)) + ("-" + (count)) + "-both"}></p>`);
 			expect(parsed.diagnostics).toEqual([]);
 			expect(ids(parsed)).toEqual([
 				["row", "row-{itemId}"],
@@ -203,6 +205,8 @@ const PREFIX = "row";
 				// `+` between values that may be numbers adds them: one value.
 				["value", "{value}"],
 				["m", "m-{value}"],
+				["sum", "sum-{value}"],
+				["both", "{name}-{count}-both"],
 			]);
 			expect(parsed.bindings.every((b) => b.isNullable)).toBe(true);
 		});
@@ -1000,7 +1004,7 @@ try { new URL("no url"); } catch (err) { if (!(err instanceof TypeError)) return
 const ARROW = "arrow", OBJECT = "object", ARRAY = "array", REST = "rest", REST_PROP = "rest-prop";
 const FUNCTION = "function", VARIABLE = "variable", CAUGHT = "caught", CLASS = "class", PARAMETER_PROPERTY = "parameter-property";
 const DEFAULT = "default", OUTSIDE = "outside", INSIDE = "inside";
-const NESTED = "nested", HOISTED = "hoisted", CLASS_DECLARATION = "class-declaration", NAMED_EXPRESSION = "named-expression";
+const NESTED = "nested", HOISTED = "hoisted", CLASS_DECLARATION = "class-declaration", NAMED_EXPRESSION = "named-expression", CURRIED = "curried";
 ---
 {items.map((item) => <p id={NESTED}>{item.tags.map((NESTED) => <i>{NESTED}</i>)}</p>)}
 {(() => { function HOISTED() {} return <p id={HOISTED}></p>; })()}
@@ -1013,6 +1017,7 @@ const NESTED = "nested", HOISTED = "hoisted", CLASS_DECLARATION = "class-declara
 {items.map(({ ...REST_PROP }) => <p id={REST_PROP}></p>)}
 {(function FUNCTION() { return <p id={FUNCTION}></p>; })()}
 {(() => { const VARIABLE = "inner"; return <p id={VARIABLE}></p>; })()}
+{items.map(((a) => (b) => { const CURRIED = b.id; return <p id={CURRIED}></p>; })(1))}
 {(() => { try {} catch (CAUGHT) { return <p id={CAUGHT}></p>; } })()}
 {(() => { try {} catch { return <p id={OUTSIDE}></p>; } })()}
 {(class CLASS { m() { return <p id={CLASS}></p>; } })}
@@ -1038,6 +1043,8 @@ const NESTED = "nested", HOISTED = "hoisted", CLASS_DECLARATION = "class-declara
 				["RESTPROP", "{RESTPROP}", true],
 				["FUNCTION", "{FUNCTION}", true],
 				["VARIABLE", "{VARIABLE}", true],
+				// Of a function that is the whole body of another.
+				["CURRIED", "{CURRIED}", true],
 				["CAUGHT", "{CAUGHT}", true],
 				// After HTML not known, which the values of the `{…}` before it may be.
 				["outside", "outside", true],
