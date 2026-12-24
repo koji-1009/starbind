@@ -1146,6 +1146,204 @@ ${markup}`;
 	});
 });
 
+describe("a component is checked with the components it renders, as a page is", () => {
+	const CHILDREN = {
+		"Input.astro": `<input id={Astro.props.id} />`,
+		"Label.astro": `<label id={Astro.props.id}></label>`,
+		"Card.astro": `<h2 id="title"></h2>`,
+		"Box.astro": `<div><slot /></div>`,
+		"Two.astro": `<slot /><slot />`,
+		"Side.astro": `<div>{Astro.props.side}</div>`,
+	};
+	/** Its template is on line 4. */
+	const template = (source: string, names = ["F"]) =>
+		`---\n${names.map((name) => `import ${name} from "./${name}.astro";`).join(" ")}\n---\n${source}`;
+	const component = (source: string) =>
+		template(
+			source,
+			Object.keys(CHILDREN).map((file) => file.replace(".astro", "")),
+		);
+	/** What is reported where a page renders `F` always, and where it may. */
+	const inBoth = async (source: string) => {
+		const files = { ...CHILDREN, "F.astro": component(source) };
+		return Promise.all(
+			["<F />", "{Astro.props.a && <F />}"].map((page) =>
+				astro.repeated({ ...files, "page.astro": template(page) }),
+			),
+		);
+	};
+	const inF = (id: string, first: string, second: string) =>
+		`F.astro:4: id "${id}" renders twice in this component: ${first}, and ${second}.`;
+	const CARD = "<h2> at Card.astro:1 through <Card> on line 4";
+
+	test("an id it renders twice for certain is reported once, in it, whether a page renders it, or may", async () => {
+		for (const [source, message] of [
+			[
+				`<Label id="x" /><Input id="x" />`,
+				inF(
+					"x",
+					"<label> at Label.astro:1 through <Label> on line 4",
+					"<input> at Input.astro:1 through <Input> on line 4",
+				),
+			],
+			[
+				`<p id="x"></p><Input id="x" />`,
+				inF(
+					"x",
+					"<p> on line 4",
+					"<input> at Input.astro:1 through <Input> on line 4",
+				),
+			],
+			[`<Card /><Card />`, inF("title", CARD, CARD)],
+			// What follows a component its own check does not know.
+			[
+				`<Card /><p id="x"></p><b id="x"></b>`,
+				inF("x", "<p> on line 4", "<b> on line 4"),
+			],
+			[`<Two><p id="x"></p></Two>`, inF("x", "<p> on line 4", "<p> on line 4")],
+			[
+				`<Side side={<p id="x"></p>} /><Input id="x" />`,
+				inF(
+					"x",
+					"<p> on line 4",
+					"<input> at Input.astro:1 through <Input> on line 4",
+				),
+			],
+			[`<slot /><Card /><Card />`, inF("title", CARD, CARD)],
+			// Whichever way the test goes.
+			[
+				`{Astro.props.a ? <Card /> : <Card />}<Card />`,
+				inF("title", CARD, CARD),
+			],
+		] as const)
+			expect(await inBoth(source), source).toEqual([[message], [message]]);
+	});
+
+	test("what the props, the slots or the route it is given decide is not known in it: the page that gives them reports it", async () => {
+		const inPage = [
+			`page.astro:4: id "title" renders twice on this page: <h2> at Card.astro:1 through <F> on line 4, and <h2> at Card.astro:1 through <F> on line 4.`,
+		];
+		for (const [source, always] of [
+			[`{Astro.props.a ? <Card /> : <Card />}`, []],
+			[`<Card />{Astro.props.a && <Card />}`, []],
+			[`{Astro.props.a ? <Card /> : <><Card /><Card /></>}`, inPage],
+			[`<Card /><slot><Card /></slot>`, inPage],
+			[`<Card /><Box><slot><Card /></slot></Box>`, inPage],
+			[`<Card />{Astro.slots.has("a") ? <i></i> : <Card />}`, inPage],
+			[`<Label id={Astro.props.id} /><Input id={Astro.props.id} />`, []],
+		] as const)
+			expect(await inBoth(source), source).toEqual([always, []]);
+		// A component that may render nothing.
+		expect(
+			await astro.repeated({
+				...CHILDREN,
+				"F.astro": `---
+import Card from "./Card.astro";
+if (!Astro.props.ok) return;
+---
+<Card /><Card />`,
+				"page.astro": template("<F ok />"),
+			}),
+		).toEqual(inPage);
+	});
+
+	test("each component reports what is its own: those that render it, and the page, count it once", async () => {
+		expect(
+			await astro.repeated({
+				...CHILDREN,
+				"Pair.astro": template("<Card /><Card />", ["Card"]),
+				"F.astro": template("<Pair /><Card />", ["Pair", "Card"]),
+				"page.astro": template("<F /><F />"),
+			}),
+		).toEqual([
+			`Pair.astro:4: id "title" renders twice in this component: ${CARD}, and ${CARD}.`,
+			inF("title", "<h2> at Card.astro:1 through <Pair> on line 4", CARD),
+			`page.astro:4: id "title" renders twice on this page: <h2> at Card.astro:1 through <F> on line 4, and <h2> at Card.astro:1 through <F> on line 4.`,
+		]);
+		// One tag, whose element a prop the page passes has render twice: only the page knows.
+		const NAV = "<nav> at Nav.astro:1 through <F> on line 4";
+		const OWN = "<p> at F.astro:4 through <F> on line 4";
+		for (const [shell, slotted, id, twice] of [
+			["drawer={Astro.props.drawer}", `<Nav slot="nav" />`, "nav", NAV],
+			["{...Astro.props}", `<Nav slot="nav" />`, "nav", NAV],
+			["{...Astro.props}", `<p slot="nav" id="x"></p>`, "x", OWN],
+		])
+			expect(
+				await astro.repeated({
+					"Nav.astro": `<nav id="nav"></nav>`,
+					"Shell.astro": `<aside><slot name="nav" /></aside>{Astro.props.drawer && <dialog><slot name="nav" /></dialog>}<main><slot /></main>`,
+					"F.astro": template(`<Shell ${shell}>${slotted}<slot /></Shell>`, [
+						"Shell",
+						"Nav",
+					]),
+					"page.astro": template("<F drawer><p>Text</p></F>"),
+				}),
+				`${shell} ${slotted}`,
+			).toEqual([
+				`page.astro:4: id "${id}" renders twice on this page: ${twice}, and ${twice}.`,
+			]);
+		// Two tags, of which its own check has one render, whichever way a test goes.
+		const SIDE = "<ul> at Side.astro:1 through <F> on line 4";
+		for (const [shell, pass, use] of [
+			[
+				`{Astro.props.compact ? <slot name="nav" /> : <Fragment><dialog><slot name="mobile" /></dialog><slot name="nav" /></Fragment>}`,
+				"compact={Astro.props.compact}",
+				"<F />",
+			],
+			[
+				`{Astro.props.mobile ? <slot name="mobile" /> : <slot name="nav" />}{Astro.props.footer && <footer><slot name="nav" /></footer>}`,
+				"{...Astro.props}",
+				"<F mobile footer />",
+			],
+		] as const)
+			expect(
+				await astro.repeated({
+					"Nav.astro": `<nav id="nav"></nav>`,
+					"Side.astro": `<ul id="nav"></ul>`,
+					"Shell.astro": shell,
+					"F.astro": template(
+						`<Shell ${pass}><Side slot="mobile" /><Nav slot="nav" /></Shell>`,
+						["Shell", "Nav", "Side"],
+					),
+					"page.astro": template(use),
+				}),
+				shell,
+			).toEqual([
+				`page.astro:4: id "nav" renders twice on this page: ${SIDE}, and ${NAV}.`,
+			]);
+		// What is rendered over what it reports, in it or in one it renders.
+		expect(
+			await astro.repeated({
+				...CHILDREN,
+				"Pair.astro": template("<Card /><Card />", ["Card"]),
+				"F.astro": template("<Pair />{Astro.props.more && <Pair />}", ["Pair"]),
+				"page.astro": template("<F more />"),
+			}),
+		).toEqual([
+			`Pair.astro:4: id "title" renders twice in this component: ${CARD}, and ${CARD}.`,
+			`page.astro:4: id "title" renders twice on this page: <h2> at Card.astro:1 through <F> on line 4, and <h2> at Card.astro:1 through <F> on line 4.`,
+		]);
+		// Its own beside what the page passes it.
+		expect(
+			await astro.repeated({
+				"F.astro": `<slot /><p id="x"></p>`,
+				"page.astro": template(`<F><b id="x"></b></F>`),
+			}),
+		).toEqual([
+			`page.astro:4: id "x" renders twice on this page: <b> on line 4, and <p> at F.astro:1 through <F> on line 4.`,
+		]);
+		// Its own two, which its own check reports, whichever way a page has the test go.
+		expect(
+			await astro.repeated({
+				"F.astro": `<p id="x"></p>{Astro.props.a ? <i id="x"></i> : <b id="x"></b>}`,
+				"page.astro": template("<F /><F a />"),
+			}),
+		).toEqual([
+			`page.astro:4: id "x" renders twice on this page: <p> at F.astro:1 through <F> on line 4, and <p> at F.astro:1 through <F> on line 4.`,
+		]);
+	});
+});
+
 describe("import.meta.env", () => {
 	test("is what the server defines", async () => {
 		const served = await project({}, { PUBLIC_ID: "pub" });

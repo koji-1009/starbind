@@ -19,9 +19,12 @@ import {
 } from "./codegen.ts";
 import {
 	type BindingDiagnostic,
+	type Combined,
+	type Counted,
+	combine,
 	type ParsedAstroBindings,
-	pageDiagnostics,
 	parseAstroBindings,
+	repeatedIds,
 } from "./parser.ts";
 import {
 	astroEnvironment,
@@ -201,7 +204,8 @@ export default function starbind(): AstroIntegration {
 
 	/**
 	 * Checks every template and page, and writes the declarations: each template's diagnostics
-	 * and bindings, rendered by Astro on its own, then each page's, with the components it renders.
+	 * and bindings, rendered by Astro on its own, then each component's and each page's, with the
+	 * components it renders.
 	 * It ends, with an error, once the templates run in another server.
 	 */
 	async function check(
@@ -244,18 +248,25 @@ export default function starbind(): AstroIntegration {
 			const blocks = [...HEADER];
 			// Only the templates there are: a removed one's module is not found.
 			const found = new Map<string, Checked>();
-			/** What each template counts itself, by its module's file: where a link leads. */
-			const counted = new Map<string, Set<number>>();
+			/** What each check of a template counts, by its module's file: where a link leads. */
+			const counted = new Map<string, Counted[]>();
+			const entries = new Set(
+				[...pages.keys()].map((page) => path.resolve(rootDir, page)),
+			);
+			/** The components that render others: what one renders alone, its own check has read. */
+			const nesting: string[] = [];
 			for (const absFile of files) {
 				const rendered = await render(viteFile(absFile), false, null);
 				const result: Checked = {
 					...(rendered.html === null
-						? { bindings: [], diagnostics: [], counted: [] }
+						? { bindings: [], diagnostics: [], counted: new Map() }
 						: parseAstroBindings(rendered)),
 					files: [...rendered.files],
 				};
-				if (rendered.html !== null)
-					counted.set(rendered.module.file, new Set(result.counted));
+				if (rendered.html !== null) {
+					counted.set(rendered.module.file, [result.counted]);
+					if (rendered.nests && !entries.has(absFile)) nesting.push(absFile);
+				}
 				read.push(...readOf(absFile, rendered));
 				found.set(absFile, result);
 				report(absFile, result.diagnostics, logger, next);
@@ -289,6 +300,26 @@ export default function starbind(): AstroIntegration {
 				// node:fs throws only Errors.
 				logger.error((err as Error).message);
 			}
+			// What each counts, before any is reported: one leaves out what another in it reports.
+			const components: [string, Combined][] = [];
+			for (const absFile of nesting) {
+				const rendered = await render(viteFile(absFile), "component", null);
+				read.push(...rendered.files);
+				// Edited since it rendered on its own: the next check reads it.
+				if (rendered.html === null) continue;
+				const component = combine(rendered);
+				components.push([absFile, component]);
+				const { file } = component.rendered.module;
+				(counted.get(file) as Counted[]).push(component.counted);
+			}
+			for (const [absFile, component] of components)
+				report(
+					absFile,
+					repeatedIds(component, "component", counted, relFromRoot),
+					logger,
+					next,
+					`component ${absFile}`,
+				);
 			for (const [entrypoint, route] of pages) {
 				const page = path.resolve(rootDir, entrypoint);
 				const rendered = await render(viteFile(page), true, route);
@@ -296,11 +327,7 @@ export default function starbind(): AstroIntegration {
 				const diagnostics =
 					rendered.html === null
 						? []
-						: pageDiagnostics(
-								rendered,
-								(file, at) => counted.get(file)?.has(at) ?? false,
-								relFromRoot,
-							);
+						: repeatedIds(combine(rendered), "page", counted, relFromRoot);
 				report(page, diagnostics, logger, next, `page ${page}`);
 			}
 			reported = next;

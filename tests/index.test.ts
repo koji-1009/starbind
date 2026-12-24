@@ -3054,6 +3054,68 @@ import Missing from "../components/ui/nested.ts"; import Tree from "../component
 		});
 	});
 
+	describe("a component that renders an id twice with the components it renders, which no page renders", () => {
+		const FILES = {
+			"src/components/Field.astro": `<input id="field" />`,
+			"src/components/Form.astro": `---\nimport Field from "./Field.astro";\n---\n<form><Field /><Field /></form>`,
+			"src/pages/index.astro": `<h1 id="title"></h1>`,
+		};
+		const twice = (id: string) => {
+			const field =
+				"<input> at src/components/Field.astro:1 through <Field> on line 4";
+			return `src/components/Form.astro:4: id "${id}" renders twice in this component: ${field}, and ${field}.`;
+		};
+
+		test("fails a build", async () => {
+			await write(FILES);
+			await expect(astroBuild()).rejects.toThrow(
+				`[starbind] ${twice("field")}`,
+			);
+		});
+
+		test("is logged in astro dev, where its module loads, and checked again as one it renders changes", async () => {
+			await write(FILES);
+			const { errors, module } = await astroDev();
+			expect(errors).toEqual([twice("field")]);
+			expect(await module("starbind:components/Form")).toContain("bind");
+			errors.length = 0;
+			await write({ "src/components/Field.astro": `<input id="edited" />` });
+			await eventually(() => {
+				expect(errors).toEqual([twice("edited")]);
+			});
+		});
+
+		test("is left to the next check where it is saved broken in astro dev, once it has rendered on its own", async () => {
+			const form = FILES["src/components/Form.astro"];
+			await write({ ...FILES, "src/components/Late.astro": "<p></p>" });
+			const { errors, server } = await astroDev();
+			errors.length = 0;
+			const { begun, release } = heldModule(
+				server,
+				"src/components/Late.astro",
+			);
+			await write({
+				"src/components/Form.astro": `${form}<p></p>`,
+				"src/components/Late.astro": "<b></b>",
+			});
+			await begun();
+			await write({
+				"src/components/Form.astro": form.replace(
+					"---\n<",
+					"const = ;\n---\n<",
+				),
+			});
+			await settled();
+			release();
+			await checksEnded(server);
+			expect(errors).toEqual([]);
+			await write({ "src/components/Form.astro": form });
+			await eventually(() => {
+				expect(errors).toEqual([twice("field")]);
+			});
+		});
+	});
+
 	test("a page added in astro dev is checked as a page", async () => {
 		await write({ "src/components/Once.astro": `<b id="once"></b>` });
 		const { errors } = await astroDev(PAGES, INJECT);

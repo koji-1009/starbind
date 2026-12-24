@@ -58,6 +58,9 @@ const SPREAD = "\uE000s";
 const UNNAMED = "\uE000n";
 /** Text not known, which Astro escapes. */
 const TEXT = mark("t");
+/** What stands for each slot of a component checked with those it renders: any may be passed. */
+const ANY_SLOT = {};
+const ANY_SLOTS = new Proxy({}, { get: () => ANY_SLOT });
 
 /** What the route that renders a page decides of `Astro`. */
 export interface Route {
@@ -69,10 +72,10 @@ export interface Route {
 /**
  * How a template renders: on its own, in the types of its file, where its props and slots are
  * not known and components render only what it passes them; or as a page, with every component
- * it renders.
+ * it renders; or as a component, which is as a page whose slots are not known.
  */
 interface Context {
-	page: boolean;
+	page: boolean | "component";
 	/** The files of the components rendering, outermost first. */
 	ancestry: string[];
 	/** What renders it and each value in it: Astro's container keeps a route for each render. */
@@ -372,6 +375,8 @@ export class Renderer {
 	/** The source expressions the values of ids are named for, which may be parameters. */
 	readonly pieces: Node[] = [];
 	readonly instances: Instance[] = [];
+	/** Whether the template last rendered on its own has a component in it. */
+	nests = false;
 	readonly #bodies: Body[] = [];
 	readonly #scopes = new Map<Module, object>();
 	readonly #components = new WeakMap<object, string>();
@@ -420,7 +425,8 @@ export class Renderer {
 	}
 
 	/** Renders a component: its HTML, marked. */
-	async render(component: unknown, page: boolean, route: Route | null) {
+	async render(component: unknown, page: Context["page"], route: Route | null) {
+		this.nests = false;
 		const container = await this.#container();
 		return context.run({ page, ancestry: [], route, container }, () =>
 			container.renderToString(component, {}),
@@ -668,6 +674,9 @@ export class Renderer {
 			const { module, params, statements } = this.#bodies[k] as Body;
 			const scope = Object.create(this.#scopes.get(module) as object);
 			Object.defineProperty(scope, "$$scope", { value: scope });
+			// Astro passes a component's function its result, its props and its slots.
+			if (ctx.page === "component" && ctx.ancestry.length === 0)
+				values[2] = ANY_SLOTS;
 			for (const [i, name] of params.entries())
 				Object.defineProperty(scope, name, {
 					value: this.#views.get(values[i] as object) ?? values[i],
@@ -767,7 +776,9 @@ export class Renderer {
 			const known: Record<PropertyKey, unknown> = {
 				...(ctx.page ? ctx.route : {}),
 				...(ctx.ancestry.length === 1 ? { props: opaque({}) } : {}),
-				...(ctx.page ? {} : { slots: opaque({}) }),
+				...(!ctx.page || (ctx.page === "component" && ctx.ancestry.length === 1)
+					? { slots: opaque({}) }
+					: {}),
 			};
 			const own = (key: PropertyKey) =>
 				["props", "slots", "site", "generator", "self"].includes(key as string);
@@ -818,8 +829,10 @@ export class Renderer {
 			],
 			renderSlot: (...args: never[]) => {
 				const ctx = context.getStore() as Context;
-				if (ctx.page) return real.renderSlot(...args);
-				// A slot in the types: what is passed to it is not known, and its fallback may render.
+				if (ctx.page && (args[1] as unknown) !== ANY_SLOT)
+					return real.renderSlot(...args);
+				// A slot of the template checked: what is passed to it is not known, and its fallback
+				// may render.
 				return unknownHTML(args[2]);
 			},
 			renderComponent: (...args: never[]) => {
@@ -859,6 +872,7 @@ export class Renderer {
 						...([result, name, component, attributes, slots] as never[]),
 					);
 				}
+				this.nests = true;
 				// A component in the types: its own HTML, which is not read, is not known.
 				if (!ctx.page)
 					return unknownHTML(
@@ -1335,6 +1349,8 @@ export class Renderer {
 /** What a template rendered: its HTML, marked, by the renderer that marked it. */
 export interface Rendered {
 	html: string;
+	/** Whether it has a component in it. */
+	nests: boolean;
 	renderer: Renderer;
 	module: Module;
 	/** The files it reads, as the module runner ran it: its own, and its imports'. */
@@ -1349,10 +1365,10 @@ interface Reported {
 
 /** The templates of a Vite server, run by one module runner. */
 interface Templates {
-	/** A template's component, rendered on its own or as a page. */
+	/** A template's component, rendered on its own, or with the components it renders (`Context`). */
 	render(
 		file: string,
-		page: boolean,
+		page: Context["page"],
 		route: Route | null,
 	): Promise<Rendered | Reported>;
 	/** The files of the templates' modules run, as Vite names them. */
@@ -1614,7 +1630,8 @@ export async function openTemplates(
 			const module = renderer.realm.byExports.get(exports) as Module;
 			// What a `{…}` renders that fails is not known (`#renderValue`).
 			const html = await renderer.render(exports.default, page, route);
-			return { html, renderer, module, files: filesOf(module.id) };
+			const { nests } = renderer;
+			return { html, nests, renderer, module, files: filesOf(module.id) };
 		},
 		files: () => [...modules.values()].map((m) => m.file),
 		close: () => {

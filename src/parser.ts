@@ -1,5 +1,6 @@
 // What a template renders, as its marks say, → its bindings: the elements with an id, and what
-// is wrong with them; and the ids a page renders twice for certain.
+// is wrong with them; and the ids a page, or a component, renders twice for certain with the
+// components it renders.
 
 import { resolveDomType, toCamelCaseIdentifier } from "./dom-types.ts";
 import {
@@ -55,9 +56,11 @@ export interface BindingDiagnostic {
 export interface ParsedAstroBindings {
 	bindings: ElementBinding[];
 	diagnostics: BindingDiagnostic[];
-	/** Where in the template the elements it renders for certain start, which a page counts once. */
-	counted: number[];
+	counted: Counted;
 }
+
+/** How many elements with an id a check has render for certain, by the id (`Occurrence.key`). */
+export type Counted = Map<string, number>;
 
 /**
  * Where the browser's parser is at a point of the template: the elements open, the element
@@ -676,17 +679,19 @@ function read(rendered: Rendered, isPage = false) {
 
 /** Of the elements each way a fork may go renders, those every way renders, in the first. */
 function fewest(lists: Occurrence[][]): Occurrence[] {
-	const counts = lists.map((list) => {
-		const count = new Map<string, number>();
-		for (const o of list) count.set(o.key, (count.get(o.key) ?? 0) + 1);
-		return count;
-	});
-	const seen = new Map<string, number>();
+	const counts = lists.map(countedIn);
+	const seen: Counted = new Map();
 	return (lists[0] as Occurrence[]).filter((o) => {
 		const n = (seen.get(o.key) ?? 0) + 1;
 		seen.set(o.key, n);
 		return counts.every((count) => (count.get(o.key) ?? 0) >= n);
 	});
+}
+
+function countedIn(list: Occurrence[]): Counted {
+	const counted: Counted = new Map();
+	for (const { key } of list) counted.set(key, (counted.get(key) ?? 0) + 1);
+	return counted;
 }
 
 /** Each element with the id of one before it, after the first with that id. */
@@ -803,22 +808,37 @@ export function parseAstroBindings(rendered: Rendered): ParsedAstroBindings {
 	return {
 		bindings: [...bindings.values()].map((m) => m.binding),
 		diagnostics: [...errors.values()],
-		counted: list.map((o) => o.at),
+		counted: countedIn(list),
 	};
 }
 
+/** A template rendered with the components it renders, and the elements it renders for certain. */
+export interface Combined {
+	rendered: Rendered;
+	list: Occurrence[];
+	counted: Counted;
+}
+
+/** Reads a page, or a component as a page is, with the components it renders. */
+export function combine(rendered: Rendered): Combined {
+	const { list } = read(rendered, true);
+	return { rendered, list, counted: countedIn(list) };
+}
+
 /**
- * The ids a page renders twice for certain, with the components it renders. `counted` says
- * whether a template's own check counts an element of it, which this does once a time it
- * renders; `name` names a file as a diagnostic does.
+ * The ids a page renders twice for certain, with the components it renders; or a component does.
+ * `counted` has, by a template's file, what its own check counts, then what it counts as a
+ * component with those it renders. So many elements with an id that a template renders, each time
+ * it renders, are one here: its check reports that they repeat it. `name` names a file as a
+ * diagnostic does.
  */
-export function pageDiagnostics(
-	rendered: Rendered,
-	counted: (file: string, at: number) => boolean,
+export function repeatedIds(
+	{ rendered, list }: Combined,
+	where: "page" | "component",
+	counted: Map<string, Counted[]>,
 	name: (file: string) => string,
 ): BindingDiagnostic[] {
 	const { renderer, module: page } = rendered;
-	const { list } = read(rendered, true);
 	/**
 	 * The component written in the page that renders an element of another file: a page renders
 	 * another file's elements only through a component.
@@ -839,20 +859,25 @@ export function pageDiagnostics(
 		o.module === page
 			? `<${o.tagName}> on line ${line(o)}`
 			: `<${o.tagName}> at ${name(o.module.file)}:${line(o)} through <${through(o).name}> on line ${pageLine(o)}`;
-	// Of a template's own elements its own check counts, one a time it renders.
-	const owned = new Set<string>();
+	/** How many elements with an id each template has rendered so far, each time it renders. */
+	const times: Counted = new Map();
+	/** Whether a template's check, of those `checks` holds, reports the element. */
+	const reports = (o: Occurrence, checks: Counted | undefined, of: string) => {
+		const time = (times.get(`${of} ${o.key}`) ?? 0) + 1;
+		times.set(`${of} ${o.key}`, time);
+		return time > 1 && time <= (checks?.get(o.key) ?? 0);
+	};
 	const counts = list.filter((o) => {
-		const owner = o.instances.at(-1);
-		const file =
-			owner === undefined ? page.file : renderer.instances[owner]?.file;
-		if (o.module.file !== file || !counted(file, o.at)) return true;
-		const key = `${owner} ${o.key}`;
-		if (owned.has(key)) return false;
-		owned.add(key);
-		return true;
+		// What the template checked counts with its components is what is checked here.
+		const own = reports(o, counted.get(page.file)?.[0], "own");
+		const within = o.instances.map((n) => {
+			const { file } = renderer.instances[n] as Instance;
+			return reports(o, counted.get(file)?.at(-1), `${n}`);
+		});
+		return !own && !within.includes(true);
 	});
 	return repeats(counts).map(([first, o]) => ({
-		message: `id "${o.parts[0]}" renders twice on this page: ${describe(first)}, and ${describe(o)}.`,
+		message: `id "${o.parts[0]}" renders twice ${where === "page" ? "on this page" : "in this component"}: ${describe(first)}, and ${describe(o)}.`,
 		line: pageLine(o),
 	}));
 }
