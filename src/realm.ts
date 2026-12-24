@@ -11,6 +11,7 @@ import {
 } from "node:module";
 import { promiseHooks } from "node:v8";
 import vm from "node:vm";
+import type { ESTree, VisitorObject } from "vite";
 import type { ModuleRunner } from "vite/module-runner";
 import { GIVEN_UP, Waits } from "./waits.ts";
 
@@ -221,6 +222,19 @@ class Edits {
 	}
 }
 
+/** The nodes of a type in a program, or in a template but its frontmatter, in the order they start. */
+export function nodesOf(
+	{ Visitor }: Dependencies,
+	type: keyof VisitorObject,
+	tree: Node,
+): Node[] {
+	const nodes: Node[] = [];
+	new Visitor({ [type]: (node: Node) => nodes.push(node) }).visit(
+		tree as unknown as ESTree.Program,
+	);
+	return nodes.sort((a, b) => a.start - b.start);
+}
+
 function lineStarts(text: string, breaks: RegExp): number[] {
 	return [0, ...[...text.matchAll(breaks)].map((m) => m.index + m[0].length)];
 }
@@ -237,17 +251,13 @@ const LINE_ENDS = [/\r\n?|\n/g, /\r\n?|\n|\u2028|\u2029/g, /\n/g];
  * the most identifiers of the code map to their own name in the source: by the way the tool that
  * wrote the map ends one.
  */
-function byNames(candidates: Positions[], program: Node): Positions {
+function byNames(
+	candidates: Positions[],
+	program: Node,
+	dependencies: Dependencies,
+): Positions {
 	if (candidates.length === 1) return candidates[0] as Positions;
-	const names: Node[] = [];
-	const visit = (node: unknown): void => {
-		if (Array.isArray(node)) for (const item of node) visit(item);
-		else if (isNode(node)) {
-			if (node.type === "Identifier") names.push(node);
-			for (const value of Object.values(node)) visit(value);
-		}
-	};
-	visit(program);
+	const names = nodesOf(dependencies, "Identifier", program);
 	const scores = candidates.map(
 		(positions) =>
 			names.filter((n) => {
@@ -351,8 +361,8 @@ export interface Module {
 	positions: Positions | null;
 	/** The declarations of the source by where they start; null for a source not JavaScript. */
 	declarations: Map<number, Node> | null;
-	/** The template of an `.astro` source, as compiler-rs parses it. */
-	template: Node | null;
+	/** The tags an `.astro` source writes and their attributes, in the order they start. */
+	template: Record<"JSXOpeningElement" | "JSXAttribute", Node[]> | null;
 	/** For an `.astro` source: the code Astro's compile wrote, and where it is in the source. */
 	compiled: { code: string; positions: Positions } | null;
 	/** The names the module runner gives the module. */
@@ -583,6 +593,7 @@ export interface Compile {
 
 export interface Dependencies {
 	parseSync: typeof import("vite").parseSync;
+	Visitor: typeof import("vite").Visitor;
 	/** compiler-rs's `parse`. */
 	parseAstro(source: string): { ast: Node };
 	moduleRunner: typeof import("vite/module-runner");
@@ -1138,7 +1149,7 @@ export class Realm {
 			.program as unknown as Node;
 		let positions: Positions | null = null;
 		let declarations: Map<number, Node> | null = null;
-		let template: Node | null = null;
+		let template: Module["template"] = null;
 		let compiled: Module["compiled"] = null;
 		if (typeof source === "string") {
 			const map = new SourceMap(raw as SourceMapPayload);
@@ -1159,9 +1170,18 @@ export class Realm {
 						),
 				),
 				program,
+				this.dependencies,
 			);
 			if (file.endsWith(".astro")) {
-				template = this.dependencies.parseAstro(source).ast;
+				const { ast } = this.dependencies.parseAstro(source);
+				template = {
+					JSXOpeningElement: nodesOf(
+						this.dependencies,
+						"JSXOpeningElement",
+						ast,
+					),
+					JSXAttribute: nodesOf(this.dependencies, "JSXAttribute", ast),
+				};
 				const written = this.dependencies.compiled(id);
 				compiled = {
 					code: written.code,
@@ -1176,7 +1196,7 @@ export class Realm {
 				};
 				// compiler-rs gives a template with none an empty frontmatter.
 				declarations = declarationsOf(
-					(template.frontmatter as Node).program as Node,
+					(ast.frontmatter as Node).program as Node,
 				);
 			} else if (/\.[mc]?[jt]sx?$/.test(file))
 				// The parser reads the language from the file's extension.
