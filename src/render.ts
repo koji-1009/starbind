@@ -978,7 +978,8 @@ export class Renderer {
 			...ownOf(
 				declaring,
 				fn,
-				bodies.filter((b) => b !== fn.body),
+				// It may be the body of the function around it: `(a) => (b) => …`.
+				bodies.filter((b) => b !== fn.body && b !== fn),
 			).flatMap((n) =>
 				n.type === "CatchClause" && n.param
 					? patternNames(dependencies, n.param as Node)
