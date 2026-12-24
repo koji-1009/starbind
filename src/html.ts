@@ -271,8 +271,19 @@ function closeSame(open: OpenElements, tag: string): OpenElements {
 			isTemplate(e) ||
 			(e.ns === "html" && e.tag === tag),
 	);
-	return open[i]?.tag === tag ? open.slice(0, i) : open;
+	if (open[i]?.tag === tag) return open.slice(0, i);
+	if (tag !== "a") return open;
+	// An `<a>` out of that scope is closed too, and those opened in it stay open.
+	const a = open.findLastIndex(
+		(e) => e.ns === "html" && (e.tag === "a" || KEEPS_A.has(e.tag)),
+	);
+	return open[a]?.tag === "a" ? open.toSpliced(a, 1) : open;
 }
+
+/** HTML elements in which an `<a>` closes none around them. */
+const KEEPS_A = new Set(
+	"applet marquee object template caption td th".split(" "),
+);
 
 /**
  * The open elements after an end tag, `tag` in lower case. Among SVG and MathML elements it

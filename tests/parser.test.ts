@@ -3206,7 +3206,17 @@ const { items } = Astro.props;
 				],
 				[`<p>{t}</p><tr></tr><path id="x"></path>`, any],
 				[`<p>{t}</p><form><form></form></form><path id="x"></path>`, any],
-				[`<p>{t}</p><form></form><path id="x"></path>`, [dom("path")]],
+				// It makes none in a form that HTML left open either.
+				[`<p>{t}</p><form></form><path id="x"></path>`, any],
+				[`<form><p>{t}</p><form></form><path id="x"></path></form>`, any],
+				[
+					`<p>{t}</p><a><svg><foreignObject><a></a></foreignObject></svg></a><path id="x"></path>`,
+					any,
+				],
+				[
+					`<p>{t}</p><a><math><mi><a></a></mi></math></a><path id="x"></path>`,
+					any,
+				],
 				[
 					`<p>{t}</p><a><object><a></a></object></a><path id="x"></path>`,
 					[dom("path")],

@@ -504,13 +504,16 @@ function read(rendered: Rendered) {
 				const left = end(open, tag.name);
 				// Where it closes none of the elements opened since HTML not known, it may close one
 				// that HTML left open, and the browser be anywhere; in an HTML element, it ignores it.
+				// So it may where it closes a form: the browser makes none in one left open.
 				if (
 					lost &&
 					(isBoundary(tag.name) ||
 						state.around.includes(tag.name) ||
 						(ended && !isBreakout(tag.name, new Map())))
 				)
-					isAnywhere = left === open && open.every((e) => e.ns !== "html");
+					isAnywhere =
+						(left === open || tag.name === "form") &&
+						left.every((e) => e.ns !== "html");
 				const inUnknown = (elements: OpenElements) =>
 					elements.some((e) => e.tag === "" && e.takes === null);
 				if (tag.name === "p" || tag.name === "br")
