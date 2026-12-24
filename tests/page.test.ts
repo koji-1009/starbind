@@ -292,7 +292,33 @@ import D from "./D.astro";
 		]);
 	});
 
-	test("what a function not known returns may be any HTML, markup passed as a prop included: what follows it renders nothing certain", async () => {
+	test("HTML not known is taken to leave nothing open: what follows it is counted, in the page and in its components, but where markup before it is unfinished", async () => {
+		expect(
+			await check({
+				"Layout.astro": `<title>{Astro.props.title}</title><Fragment set:html={f()} /><slot /><p id="footer"></p>`,
+				"page.astro": `---
+import Layout from "./Layout.astro";
+const { title, posts } = Astro.props;
+---
+<Layout title={title}>
+	<h1 id="title">{title}</h1>
+	<ul>{posts.map((post) => <li id="post">{post.title}</li>)}</ul>
+	<b id="title"></b>
+	<b id="footer"></b>
+</Layout>`,
+			}),
+		).toEqual([
+			`8: id "title" renders twice on this page: <h1> on line 6, and <b> on line 8.`,
+			`5: id "footer" renders twice on this page: <b> on line 9, and <p> at Layout.astro:1 through <Layout> on line 5.`,
+		]);
+		expect(
+			await check({
+				"page.astro": `<Fragment set:html={"<!--"} />{Astro.props.html}<p id="x"></p><b id="x"></b>`,
+			}),
+		).toEqual([]);
+	});
+
+	test("what a function not known returns may be any HTML, markup passed as a prop included: what follows it is counted", async () => {
 		expect(
 			await check({
 				"Once.astro": `<b id="once"></b>`,
@@ -306,12 +332,14 @@ import Called from "./Called.astro";
 ---
 <Called side={<i></i>} />`,
 			}),
-		).toEqual([
-			`4: id "once" renders twice on this page: <b> at Once.astro:1 through <Called> on line 4, and <b> at Once.astro:1 through <Called> on line 4.`,
-		]);
+		).toEqual(
+			Array(3).fill(
+				`4: id "once" renders twice on this page: <b> at Once.astro:1 through <Called> on line 4, and <b> at Once.astro:1 through <Called> on line 4.`,
+			),
+		);
 	});
 
-	test("a component's `.map` of what the page passes renders HTML not known, which may hide what follows in a comment", async () => {
+	test("a component's `.map` of what the page passes renders HTML not known: a comment it leaves open is not seen", async () => {
 		expect(
 			await check({
 				"C.astro": `<ul>{Astro.props.items.map((i) => <li>{i}</li>)}</ul><p id="x"></p>`,
@@ -320,7 +348,9 @@ import C from "./C.astro";
 ---
 <C items={[<Fragment set:html={"<!--"} />]} /><C items={[]} />`,
 			}),
-		).toEqual([]);
+		).toEqual([
+			`4: id "x" renders twice on this page: <p> at C.astro:1 through <C> on line 4, and <p> at C.astro:1 through <C> on line 4.`,
+		]);
 	});
 
 	test("components in one `{…}` render as if written in its place, each with its props", async () => {
@@ -864,7 +894,7 @@ const Comp = ON > 0 ? A : B;
 		).toEqual([twice("a", "p", "A.astro:1", "Comp", 7)]);
 	});
 
-	test("the component Astro makes of an SVG file, whose value is not known, renders HTML not known: what follows it renders nothing certain", async () => {
+	test("the component Astro makes of an SVG file, whose value is not known, renders HTML not known: what follows it is counted", async () => {
 		// A rejection no one handles fails Vitest, as it ends `astro build`.
 		expect(
 			await check({
@@ -879,7 +909,10 @@ import Icon from "./icon.svg";
 <Icon />
 <C />`,
 			}),
-		).toEqual([twice("c", "p", "C.astro:1", "C", 5)]);
+		).toEqual([
+			twice("c", "p", "C.astro:1", "C", 5),
+			`8: id "c" renders twice on this page: <p> at C.astro:1 through <C> on line 5, and <p> at C.astro:1 through <C> on line 8.`,
+		]);
 	});
 
 	describe("a component with `server:defer`, a server island", () => {
@@ -971,6 +1004,7 @@ import Wait from "./Wait.astro";
 				}),
 			).toEqual([
 				`8: id "waiting" renders twice on this page: <p> on line 6, and <p> at Wait.astro:1 through <Wait> on line 8.`,
+				`10: id "waiting" renders twice on this page: <p> on line 6, and <p> at Wait.astro:1 through <Wait> on line 10.`,
 			]);
 		});
 	});
