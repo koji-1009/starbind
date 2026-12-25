@@ -1772,7 +1772,7 @@ export function bind(root) {
 				await a.begun();
 				const requested = request(url);
 				await settled();
-				return { a, b, requested };
+				return { a, b, request, requested };
 			};
 
 			test("is read next, and its module given, before the templates left are read", async () => {
@@ -1791,6 +1791,31 @@ export function bind(root) {
 						([, key]) => key,
 					),
 				).toEqual(["components/A", "components/B", "components/Card"]);
+			});
+
+			test("is given its module at once where the check has read it, before the templates left are read", async () => {
+				const { a, b, request } = await askedAtA();
+				a.release();
+				await b.begun();
+				const readA = request("/@id/__x00__starbind:components/A");
+				try {
+					expect(
+						await Promise.race([readA, settled().then(() => "waits")]),
+					).toContain('"second": _e0');
+				} finally {
+					b.release();
+				}
+			});
+
+			test("waits for the next check where the check has read it, and an edit made since may reach it", async () => {
+				const { a, b, request } = await askedAtA();
+				a.release();
+				await b.begun();
+				await write(using("third"));
+				const readA = request("/@id/__x00__starbind:components/A");
+				await settled();
+				b.release();
+				expect(await readA).toContain('"third": _e0');
 			});
 
 			test("waits for the next check where an edit made since may reach it", async () => {
