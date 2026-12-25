@@ -28,6 +28,7 @@ import {
 	repeatedIds,
 } from "../src/parser.ts";
 import {
+	astroEnvironment,
 	type Compiled,
 	compiledTemplates,
 	openTemplates,
@@ -181,7 +182,9 @@ export async function project(
 				hooks: {
 					"astro:config:setup": ({ updateConfig }) => {
 						updateConfig({
-							vite: { plugins: [compiledTemplates(compiled)] },
+							vite: {
+								plugins: [compiledTemplates(compiled), astroEnvironment()],
+							},
 						});
 					},
 					"astro:config:done": ({ config: c }) => {
@@ -189,7 +192,7 @@ export async function project(
 					},
 					"astro:server:setup": ({ server: s }) => {
 						server = s;
-						const environment = templateEnvironment(vite, s);
+						const environment = templateEnvironment(s);
 						const { fetchModule } = environment;
 						environment.fetchModule = async (...args) => {
 							unanswered++;
@@ -224,7 +227,7 @@ export async function project(
 		use: (templates: Awaited<ReturnType<typeof openTemplates>>) => Promise<T>,
 	) => {
 		const templates = await openTemplates(
-			templateEnvironment(vite, server as vite.ViteDevServer),
+			templateEnvironment(server as vite.ViteDevServer),
 			astroConfig as AstroConfig,
 			compiled,
 		);

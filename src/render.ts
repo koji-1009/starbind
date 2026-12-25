@@ -4,7 +4,6 @@
 
 import { AsyncLocalStorage } from "node:async_hooks";
 import { createRequire } from "node:module";
-import path from "node:path";
 import { pathToFileURL } from "node:url";
 import type { AstroConfig } from "astro";
 import type {
@@ -13,11 +12,7 @@ import type {
 	RunnableDevEnvironment,
 	ViteDevServer,
 } from "vite";
-import type {
-	FetchFunction,
-	FetchResult,
-	ModuleRunner,
-} from "vite/module-runner";
+import type { ModuleRunner } from "vite/module-runner";
 import {
 	attempt,
 	type Compile,
@@ -1386,25 +1381,20 @@ export type Compiled = ReturnType<
 >;
 
 /**
- * The environment of a server the templates run in: `ssr`, the one its pages run in, or where an
- * adapter runs that in a runtime of its own, as Cloudflare's does, Astro's, which runs in Node.
+ * The environment of a server the templates run in: Astro's own, which runs in Node whatever the
+ * adapter. Not `ssr`, the one its pages run in: Vite tells only the first runner that asks for a
+ * module after a change, which would be a check's, that the module has changed.
  */
-export function templateEnvironment(
-	vite: typeof import("vite"),
-	{ environments: { ssr, astro } }: ViteDevServer,
-): RunnableDevEnvironment {
-	return (
-		vite.isRunnableDevEnvironment(ssr) ? ssr : astro
-	) as RunnableDevEnvironment;
-}
+export const templateEnvironment = ({ environments }: ViteDevServer) =>
+	environments.astro as RunnableDevEnvironment;
 
 /**
- * Gives Astro's own environment what the templates find only in `ssr`: the modules built into
- * the runtime of `ssr`, which Node does not have, so that what they hold is not known; and the
- * pages Astro's container reads, of which there are none, as it renders one component. Its
- * modules are as in an app without an adapter, not bundled: the bundle Cloudflare's asks for is
- * made once the server listens, and has another copy of Astro's runtime than the templates ran
- * with before.
+ * Gives Astro's own environment what the templates find only in `ssr`: how it resolves imports,
+ * and its `define`, where Node runs `ssr` too; else only the names of the modules built into its
+ * runtime, which Node does not have, so that what they hold is not known; and the pages Astro's
+ * container reads, of which there are none, as it renders one component. Its modules are as in an
+ * app without an adapter, not bundled: the bundle Cloudflare's asks for is made once the server
+ * listens, and has another copy of Astro's runtime than the templates ran with before.
  */
 export function astroEnvironment(): Plugin {
 	const id = "\0starbind-pages";
@@ -1415,10 +1405,14 @@ export function astroEnvironment(): Plugin {
 				"ssr" | "astro",
 				ResolvedConfig["environments"][string]
 			>;
-			astro.resolve.builtins = [
-				...astro.resolve.builtins,
-				...ssr.resolve.builtins,
-			];
+			// An adapter whose runtime is not Node makes the environment itself.
+			if (ssr.dev.createEnvironment === astro.dev.createEnvironment)
+				Object.assign(astro, { resolve: ssr.resolve, define: ssr.define });
+			else
+				astro.resolve.builtins = [
+					...astro.resolve.builtins,
+					...ssr.resolve.builtins,
+				];
 			Object.assign(astro.optimizeDeps, { noDiscovery: true, include: [] });
 		},
 		applyToEnvironment: (environment) => environment.name === "astro",
@@ -1453,90 +1447,6 @@ export function compiledTemplates(compiled: Compiled): Plugin {
 	};
 }
 
-/** What the server answers a runner about a module: that it has not changed, or what it is. */
-type Answer = Partial<
-	Extract<FetchResult, { cache: true }> & Extract<FetchResult, { code: string }>
->;
-
-/** The environments whose pages are told of changes (`tellPages`). */
-const told = new WeakSet<RunnableDevEnvironment>();
-
-/**
- * Has the runner the pages run in told of each module that has changed since it was given it, so
- * that it runs the module again. The server tells only the first runner that asks for the module
- * after the change, which a check's may be. The pages' is told as it asks, as the first is, and
- * not before: it may have been given the module and be about to run it.
- *
- * It has that runner made where there is none yet, so a server's first check calls it: one made
- * before the server that a restart replaces has closed would lose its source maps as that does.
- */
-function tellPages(environment: RunnableDevEnvironment): void {
-	if (told.has(environment)) return;
-	told.add(environment);
-	const { moduleGraph, runner } = environment;
-	const { evaluatedModules } = runner;
-	/** The changes counted so far; 1 stands for all before the first check. */
-	let changes = 1;
-	/**
-	 * The count at the last change of each module, by its URL, 0 for none. The server invalidates a
-	 * module as it changes, and as one it imports does.
-	 */
-	const changed = new Map(
-		[...moduleGraph.idToModuleMap.values()].map((module) => [
-			module.url,
-			// Invalidated for HMR, as where a plugin has Vite reload it, it has the other timestamp.
-			Math.sign(
-				Math.max(module.lastInvalidationTimestamp, module.lastHMRTimestamp),
-			),
-		]),
-	);
-	/** The count as the runner asked for what it was last given of each module, by its URL. */
-	const asked = new Map<string, number>();
-	const { invalidateModule } = moduleGraph;
-	moduleGraph.invalidateModule = (module, ...how) => {
-		changed.set(module.url, ++changes);
-		invalidateModule.call(moduleGraph, module, ...how);
-	};
-	/**
-	 * Whether a module has changed since the runner asked for what it was given of it: also where
-	 * the answer was still on its way then.
-	 */
-	const isBehind = (id: string) => {
-		const url = evaluatedModules.getModuleByUrl(id)?.url ?? id;
-		return (changed.get(url) ?? 0) > (asked.get(url) ?? 0);
-	};
-	// Private in the runner's types: what it asks the server through. The server is not told who
-	// asks, and `ssrLoadModule` has another runner, which asks in the same way.
-	const { transport } = runner as unknown as {
-		transport: {
-			invoke(
-				name: string,
-				data: Parameters<FetchFunction>,
-			): Promise<Answer | undefined>;
-		};
-	};
-	const { invoke } = transport;
-	transport.invoke = async (name, data) => {
-		const [id, importer, options] = data;
-		let at = changes;
-		let answer = await invoke(name, data);
-		// Another has asked since the change: the server knows of none.
-		if (answer?.cache && isBehind(id)) {
-			at = changes;
-			answer = await invoke(name, [
-				id,
-				importer,
-				{ ...options, cached: false },
-			]);
-		}
-		if (answer?.url !== undefined) {
-			if (isBehind(answer.url)) answer.invalidate = true;
-			asked.set(answer.url, at);
-		}
-		return answer;
-	};
-}
-
 /** A module as the app's Astro resolves it: its Vite, its compiler. */
 export function fromAstro(specifier: string) {
 	const astro = createRequire(import.meta.resolve("astro"));
@@ -1568,7 +1478,6 @@ export async function openTemplates(
 		MagicString,
 		compiled: (id) => templates.get(id) as Compile,
 	});
-	tellPages(environment);
 	const runner: ModuleRunner = new moduleRunner.ModuleRunner(
 		{
 			// It asks the environment itself: the channel `createServerModuleRunner` asks through
@@ -1598,18 +1507,6 @@ export async function openTemplates(
 	};
 	return {
 		async render(file, page, route) {
-			// Asked for by its path, its module has that for its URL, where Vite gives an import of it
-			// one from the root: a change of it then has the server make each module that imports it
-			// again, also while it is not there, not only link it anew.
-			// Where a plugin fails to resolve it, so does the runner's import.
-			const node = await environment.moduleGraph
-				.ensureEntryFromUrl(file)
-				.catch(() => ({ id: file, url: file }));
-			const { root } = environment.config;
-			const id = node.id as string;
-			node.url = id.startsWith(`${root}/`)
-				? id.slice(root.length)
-				: path.posix.join("/@fs/", id);
 			// What the server could not transform, which Vite's runner marks, is Astro's to report;
 			// any other error is ours.
 			const imported = await waits.for(runner.import(file)).then(
@@ -1618,7 +1515,7 @@ export async function openTemplates(
 					if ((err as unknown) === GIVEN_UP) {
 						// What has run exports a `then`, and the runner waits for it as for a promise. The
 						// server does not end the transform of any other, which is Astro's to wait for.
-						const ran = runner.evaluatedModules.getModuleById(id)?.exports;
+						const ran = runner.evaluatedModules.getModuleByUrl(file)?.exports;
 						return ran ? { exports: ran } : { failed: file };
 					}
 					if (err.runnerError === undefined) throw err;
