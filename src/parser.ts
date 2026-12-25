@@ -18,7 +18,7 @@ import {
 	type Tag,
 	textEnd,
 } from "./html.ts";
-import type { Module, Node } from "./realm.ts";
+import { type Module, type Node, strip } from "./realm.ts";
 import {
 	compiledOf,
 	type Hole,
@@ -245,8 +245,9 @@ function unquote(text: string): string {
 }
 
 /** The words of an expression a parameter is named for (`item.id` → `item`, `id`). */
-function words(node: Node | null): string[] {
-	switch (node?.type) {
+function words(written: Node): string[] {
+	const node = strip(written);
+	switch (node.type) {
 		case "Identifier":
 			return [node.name as string];
 		case "MemberExpression": {
@@ -263,10 +264,6 @@ function words(node: Node | null): string[] {
 		case "AwaitExpression":
 			return words(node.argument as Node);
 		case "ChainExpression":
-		case "ParenthesizedExpression":
-		case "TSAsExpression":
-		case "TSSatisfiesExpression":
-		case "TSNonNullExpression":
 			return words(node.expression as Node);
 		default:
 			return [];
