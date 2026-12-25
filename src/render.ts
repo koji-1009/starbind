@@ -112,8 +112,6 @@ export interface Hole extends Site {
 	 * `a && b && c`, starts where `a` does.
 	 */
 	tests: Map<number, Test>;
-	/** The names it reads, which may be markup the frontmatter writes. */
-	names: Set<string>;
 	/** For an attribute: its name; null for a spread, which may set an id. */
 	attribute: string | null;
 	/** For an `id`: the expression the template writes, which a diagnostic quotes. */
@@ -456,16 +454,11 @@ export class Renderer {
 
 	/**
 	 * What may render where a hole is: each of its templates, the names the functions around it
-	 * declare not known, and the markup the names it reads are bound to.
+	 * declare not known.
 	 */
-	async #maybe(
-		{ module }: Hole,
-		scope: object,
-		templates: Template[],
-		names: Set<string>,
-	) {
-		const parts = await Promise.all([
-			...templates.map(async ({ node, shadowed }) => {
+	async #maybe({ module }: Hole, scope: object, templates: Template[]) {
+		const parts = await Promise.all(
+			templates.map(async ({ node, shadowed }) => {
 				const inner = Object.create(scope);
 				Object.defineProperty(inner, "$$scope", { value: inner });
 				// Astro passes a slot's function the request, which the scope has.
@@ -479,14 +472,8 @@ export class Renderer {
 				);
 				return this.#renderValue(value, place);
 			}),
-			...[...names].map(async (name) => {
-				const result = await this.realm.run(scope, `return ${name}`);
-				return result.known && this.#known.has(result.value as object)
-					? this.#renderValue(result.value)
-					: null;
-			}),
-		]);
-		return mark("m") + parts.map((p) => p ?? "").join("") + mark("M");
+		);
+		return mark("m") + parts.join("") + mark("M");
 	}
 
 	readonly #helpers = {
@@ -502,8 +489,7 @@ export class Renderer {
 				const html = await Promise.all(rendered);
 				// A value not known may be HTML, which may leave markup unfinished.
 				const maybe = html.includes(null)
-					? mark("x") +
-						(await this.#maybe(hole, scope, hole.nested, hole.names))
+					? mark("x") + (await this.#maybe(hole, scope, hole.nested))
 					: "";
 				// A test not known is not rendered, but a call in it may render its markup.
 				const tested = forked.flatMap((t) => {
@@ -511,9 +497,7 @@ export class Renderer {
 					return hole.nested.filter(({ node }) => isIn(node, test));
 				});
 				const before =
-					tested.length > 0
-						? await this.#maybe(hole, scope, tested, new Set())
-						: "";
+					tested.length > 0 ? await this.#maybe(hole, scope, tested) : "";
 				const parts = html.map((h) => h ?? maybe);
 				const body =
 					parts.length === 1
@@ -1049,7 +1033,6 @@ export class Renderer {
 				at,
 				nested: [],
 				tests: new Map(),
-				names: new Set(),
 				attribute,
 				expression: expression ?? null,
 			}) - 1;
@@ -1171,7 +1154,7 @@ export class Renderer {
 			TaggedTemplateExpression: on((node, { inHole, shadowed }) => {
 				if (!run.includes(node)) return;
 				inHole?.nested.push({ node, shadowed });
-				// Of the names in it, those its `{…}` read are theirs.
+				// The templates and tests in it are those of its own `{…}`.
 				put(node, null, shadowed);
 				const quasi = node.quasi as Node;
 				for (const q of quasi.quasis as Node[])
@@ -1188,18 +1171,10 @@ export class Renderer {
 						visitHole(e, shadowed);
 				}
 			}),
-			Identifier: on(({ name }, { inHole, shadowed }) => {
-				if (!shadowed.includes(name as string))
-					inHole?.names.add(name as string);
-			}),
-			// A property's name reads no name.
-			MemberExpression: on(({ computed, property }) => {
-				if (!computed) put(property as Node, null, []);
-			}),
-			Property: on(({ computed, key, value }, { shadowed }) => {
-				if (computed) return;
-				put(key as Node, null, []);
-				if (given.has(value as Node)) put(value as Node, null, shadowed);
+			// What a component's tag gives is not in the `{…}` the tag is in.
+			Property: on(({ computed, value }, { shadowed }) => {
+				if (!computed && given.has(value as Node))
+					put(value as Node, null, shadowed);
 			}),
 			// Astro renders each item of an array.
 			ArrayExpression: on((node, { inHole, shadowed, reads }) => {
