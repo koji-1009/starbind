@@ -926,9 +926,17 @@ export class Realm {
 			id as Node,
 		)) {
 			const { type, start, end } = right as Node;
-			// A function is named for what it is assigned to; one that is not async has no `await`.
+			// A function is named for what it is assigned to.
 			if (/Function|Class/.test(type)) continue;
-			if (/\bawait\b/.test(edits.code.slice(start, end)))
+			const find = finderOf(
+				this.dependencies,
+				[...FUNCTIONS, "AwaitExpression"],
+				{ type: "Program", start, end, body: [right] },
+			);
+			if (
+				ownOf(find("AwaitExpression"), right as Node, find(...FUNCTIONS))
+					.length > 0
+			)
 				edits.wrapAll(start, end, "(await $sbLater(async()=>(", ")))[0]");
 			else edits.wrapAll(start, end, "$sbOr(()=>(", "))");
 		}

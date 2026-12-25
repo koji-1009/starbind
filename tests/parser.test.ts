@@ -687,6 +687,21 @@ const e = \`\${await Promise.resolve("e")}-text\`;
 			]);
 		});
 
+		test("a default is waited for only where its own code awaits: one with `await` in a string, or in a function in it, gives the promise it makes", async () => {
+			const parsed = await parse(`---
+const { text = Promise.resolve("await"), inner = Promise.resolve([async () => await 1]), isPromise = inner instanceof Promise, own = await Promise.resolve("own") } = {};
+---
+<p id={\`text-\${typeof text}\`}></p>
+<p id={\`inner-\${isPromise}\`}></p>
+<p id={\`own-\${typeof own}\`}></p>`);
+			expect(parsed.diagnostics).toEqual([]);
+			expect(ids(parsed)).toEqual([
+				["textObject", "text-object"],
+				["innerTrue", "inner-true"],
+				["ownString", "own-string"],
+			]);
+		});
+
 		test("an import not known is not known to what a `const` with other names takes from it: no `undefined`, and no default", async () => {
 			const parsed = await parse(
 				`---
