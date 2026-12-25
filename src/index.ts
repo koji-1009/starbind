@@ -452,7 +452,7 @@ export default function starbind(): AstroIntegration {
 			configureServer: {
 				order: "pre",
 				handler(s) {
-					const templates = templateEnvironment(vite, s);
+					const templates = templateEnvironment(s);
 					const server: Server = {
 						environments: s.environments,
 						templates,
@@ -561,7 +561,10 @@ export default function starbind(): AstroIntegration {
 					const server = running();
 					// The hook runs once per environment for one change: check once. Of the modules the
 					// browser runs, the check reads none.
-					if (this.environment === server?.templates)
+					if (this.environment === server?.templates) {
+						// Astro runs its content config here. Vite tells only the first runner that asks for a
+						// module after a change, the check's, that it has changed: Astro's asks for all anew.
+						server.templates.runner.clearCache();
 						queueCheck(server, logger, [
 							file,
 							// Those it changes as well, as the module whose `import.meta.glob` finds it. Not a
@@ -570,6 +573,7 @@ export default function starbind(): AstroIntegration {
 								m.file === null || vite.isCSSRequest(m.file) ? [] : [m.file],
 							),
 						]);
+					}
 				},
 			},
 			// Vite names its root by where a link leads, and so its files. Astro's root may be
