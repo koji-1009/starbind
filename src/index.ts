@@ -169,6 +169,8 @@ export default function starbind(): AstroIntegration {
 	 * check has read.
 	 */
 	const nesting = new Set<string>();
+	/** The components whose modules the browser waits for, and what ends each wait. */
+	const awaited = new Set<{ file: string; read: () => void }>();
 	/** What each check of a template counts, by its module's file: where a link leads. */
 	const counted = new Map<string, Counted[]>();
 	/**
@@ -210,6 +212,30 @@ export default function starbind(): AstroIntegration {
 					if (!isDeepStrictEqual(checked.get(absFile), before.get(absFile)))
 						moduleGraph.invalidateModule(module);
 				}
+	}
+
+	/** The files, each as it is come to: those the browser waits for before the others. */
+	function* awaitedFirst(files: string[]): Generator<string> {
+		const left = new Set(files);
+		while (left.size > 0) {
+			const asked = [...awaited].find(({ file }) => left.has(file));
+			const [next] = asked === undefined ? left : [asked.file];
+			left.delete(next as string);
+			yield next as string;
+		}
+	}
+
+	/**
+	 * Gives the browser that waits for a component's module what a check has just found of it, but
+	 * where a change made since may reach it: the next check finds that.
+	 */
+	function answer(absFile: string, result: Checked): void {
+		const waits = [...awaited].filter(({ file }) => file === absFile);
+		if (waits.length === 0 || changes.some(reaches)) return;
+		const before = checked;
+		checked = new Map(before).set(absFile, result);
+		renew(before);
+		for (const { read } of waits) read();
 	}
 
 	/**
@@ -274,17 +300,18 @@ export default function starbind(): AstroIntegration {
 			return rendered;
 		};
 		const watch = server.watch as NonNullable<Server["watch"]>;
-		const before = checked;
 		try {
 			// Only the templates there are: a removed one's module is not found.
 			const found = new Map<string, Checked>();
 			const entries = new Set(
 				[...pages.keys()].map((page) => path.resolve(rootDir, page)),
 			);
-			for (const absFile of files) {
+			for (const absFile of awaitedFirst(files)) {
 				const rendered = await renderChanged(absFile, absFile, false, null);
 				if (rendered === undefined) {
-					found.set(absFile, checked.get(absFile) as Checked);
+					const result = checked.get(absFile) as Checked;
+					found.set(absFile, result);
+					answer(absFile, result);
 					continue;
 				}
 				const result: Checked = {
@@ -303,16 +330,18 @@ export default function starbind(): AstroIntegration {
 				}
 				found.set(absFile, result);
 				report(absFile, result.diagnostics, logger);
+				answer(absFile, result);
 			}
 			for (const c of found.values()) for (const file of c.files) watch(file);
+			const before = checked;
 			checked = found;
 			failure = undefined;
 			renew(before);
-			const blocks = [...found].flatMap(([absFile, { bindings }]) => [
+			const blocks = files.flatMap((absFile) => [
 				generateTypeDeclarationBlock(
 					moduleKeyOf(absFile),
 					relFromRoot(absFile),
-					bindings,
+					(found.get(absFile) as Checked).bindings,
 				),
 				"",
 			]);
@@ -452,10 +481,22 @@ export default function starbind(): AstroIntegration {
 						accepted: !dev,
 					};
 					servers.push(server);
-					// The browser's request for a component's module waits until the templates are read after
-					// the last change. Nothing else that loads one does (`load`).
+					// The browser's request for a component's module waits until its template is read after
+					// the last change, or, where its URL writes the path otherwise, until all are. Nothing
+					// else that loads one does (`load`).
 					s.middlewares.use(async (req, _, next) => {
-						if (req.url?.includes(VIRTUAL_PREFIX)) await reads;
+						// A request a server is given has one.
+						const [, key] = (req.url as string).split(VIRTUAL_PREFIX);
+						if (key !== undefined) {
+							const { promise, resolve: read } = Promise.withResolvers<void>();
+							const file = templateOf(
+								`${RESOLVED_VIRTUAL_PREFIX}${key.replace(/\?.*/, "")}`,
+							);
+							const wait = { file, read };
+							awaited.add(wait);
+							await Promise.race([reads, promise]);
+							awaited.delete(wait);
+						}
 						next();
 					});
 					// Vite calls it once every plugin has been given the server.

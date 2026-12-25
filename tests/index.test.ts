@@ -347,12 +347,12 @@ function heldWrite() {
 function heldModule(server: ViteDevServer, file: string) {
 	const { held, release } = hold();
 	const astro = server.environments.astro as DevEnvironment;
-	const original = astro.transformRequest;
+	const spy = vi.spyOn(astro, "transformRequest");
+	// What another module is held with, where one is.
+	const original =
+		spy.getMockImplementation() ?? DevEnvironment.prototype.transformRequest;
 	let asked = false;
-	vi.spyOn(astro, "transformRequest").mockImplementation(async function (
-		this: DevEnvironment,
-		url,
-	) {
+	spy.mockImplementation(async function (this: DevEnvironment, url) {
 		if (url.endsWith(`/${file}`)) {
 			asked = true;
 			await held;
@@ -1745,6 +1745,61 @@ export function bind(root) {
 			expect(await requested).toContain('"title": _e0');
 			await eventually(async () => {
 				expect(await types()).toContain('readonly "title"');
+			});
+		});
+
+		describe("a component whose module the browser asks for as a check goes on", () => {
+			const url = "/@id/__x00__starbind:components/Card";
+			const names = ["A", "B", "Card"].map((name) => `src/components/${name}`);
+			const using = (id: string) => ({
+				"src/ids.ts": `export const ID = "${id}";`,
+			});
+			/** The check of an edit all three read, held at the first, as the browser asks for the last. */
+			const askedAtA = async () => {
+				await write({
+					...using("first"),
+					...Object.fromEntries(
+						names.map((name) => [
+							`${name}.astro`,
+							`---\nimport { ID } from "../ids";\n---\n<p id={ID}></p>`,
+						]),
+					),
+				});
+				const { request, server } = await astroDev();
+				const a = heldModule(server, "src/components/A.astro");
+				const b = heldModule(server, "src/components/B.astro");
+				await write(using("second"));
+				await a.begun();
+				const requested = request(url);
+				await settled();
+				return { a, b, requested };
+			};
+
+			test("is read next, and its module given, before the templates left are read", async () => {
+				const { a, b, requested } = await askedAtA();
+				a.release();
+				expect(await requested).toContain('"second": _e0');
+				await b.begun();
+				expect(await types()).not.toContain('readonly "second"');
+				b.release();
+				await eventually(async () => {
+					expect(await types()).toContain('readonly "second"');
+				});
+				// In the order of their paths, whichever was read first.
+				expect(
+					[...(await types()).matchAll(/declare module "starbind:(.*?)"/g)].map(
+						([, key]) => key,
+					),
+				).toEqual(["components/A", "components/B", "components/Card"]);
+			});
+
+			test("waits for the next check where an edit made since may reach it", async () => {
+				const { a, b, requested } = await askedAtA();
+				await write(using("third"));
+				await settled();
+				a.release();
+				b.release();
+				expect(await requested).toContain('"third": _e0');
 			});
 		});
 
