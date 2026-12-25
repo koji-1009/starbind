@@ -69,13 +69,13 @@ A component's module is named by its path under `srcDir`, without `.astro`: `src
 ## Documentation
 
 - [Guide](https://github.com/koji-1009/starbind/blob/main/docs/guide.md): what each reference is, when it is `| null` or a function, `bind`, and where the types are written.
-- [Diagnostics](https://github.com/koji-1009/starbind/blob/main/docs/diagnostics.md): what fails `astro build`, `astro check` and `astro sync`, such as an id a page renders twice.
+- [Diagnostics](https://github.com/koji-1009/starbind/blob/main/docs/diagnostics.md): what fails `astro build`, `astro check` and `astro sync`, such as an id that a page, or a component, renders twice with the components it renders.
 - [Specification](https://github.com/koji-1009/starbind/blob/main/docs/specification.md): the exact rules for how a template is read and typed.
 
 ## Not supported
 
 - Reaching another component's elements: a parent's, or those a child renders. Share an element by passing its reference in code.
-- Checking how pages combine components beyond ids rendered twice for certain: components chosen by values that are not [build-time constants](https://github.com/koji-1009/starbind/blob/main/docs/guide.md#build-time-constants) or rendered by a framework, and ids that only some renders repeat.
+- Checking how pages and components combine components beyond ids rendered twice for certain: components chosen by values that are not [build-time constants](https://github.com/koji-1009/starbind/blob/main/docs/guide.md#build-time-constants) or rendered by a framework, and ids that only some renders repeat.
 - Files other than `.astro` under `srcDir`: framework components (`.jsx`, `.vue`, `.svelte`, …), Markdown and MDX. Nor a package's components, where `srcDir` holds `node_modules`.
 - Following `<ClientRouter />` navigations: `bind` has to be called again for each page, and only on pages that render the component ([`bind`](https://github.com/koji-1009/starbind/blob/main/docs/guide.md#bind)).
 - Events, state and rendering: starbind changes neither the template nor the HTML it renders.

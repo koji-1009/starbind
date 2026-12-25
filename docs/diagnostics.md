@@ -14,6 +14,8 @@ src/components/OrderForm.astro:3: …
 - **`astro dev`** starts without waiting for them. They are logged once found, and a script that imports the module of a component with one fails to load, so the error shows in the browser, with the template's code at its line.
 - **Code the server runs** (a frontmatter, or a module it imports) may import a `starbind:` module too. starbind runs that code to read the templates, so the import does not wait for that: it gets the references as last read, and never fails on a diagnostic. In `astro dev`, a page whose server code uses them has none until the templates are read for the first time, and after an edit has those from before it until the page is loaded again.
 
+A check may also fail on an error that is no diagnostic, such as a Vite plugin that changes the markup Astro's compile wrote. A build then fails with that error. `astro dev` logs it and goes on: the types and modules stay as last read, a script that imports the module of a component not read yet fails to load on the same error, and the next edit to a component, or to a file one reads, checks again.
+
 ## In a template
 
 - A [bound](specification.md#which-elements-are-bound) `id` with no letter or digit. An empty one without a value (`<p id>`) or from an expression (`id={""}`) is not bound.
