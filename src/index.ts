@@ -281,6 +281,13 @@ export default function starbind(): AstroIntegration {
 			last.set(of, { stale: false, route, files });
 			return rendered;
 		};
+		const watch = server.watch as NonNullable<Server["watch"]>;
+		/** Watches those of `files` that exist, and gives them: Vite resolves a watched file as an import. */
+		const watchExisting = async (files: Set<string>) => {
+			const present = new Set(await existing(files));
+			for (const file of present) watch(file);
+			return present;
+		};
 		const before = checked;
 		try {
 			// Only the templates there are: a removed one's module is not found.
@@ -310,14 +317,11 @@ export default function starbind(): AstroIntegration {
 				found.set(absFile, result);
 				report(absFile, result.diagnostics, logger);
 			}
-			// Vite resolves a watched file as an import: only those that exist.
-			const present = new Set(
-				await existing(new Set([...found.values()].flatMap((c) => c.files))),
+			const present = await watchExisting(
+				new Set([...found.values()].flatMap((c) => c.files)),
 			);
 			for (const c of found.values())
 				c.files = c.files.filter((file) => present.has(file));
-			const watch = server.watch as NonNullable<Server["watch"]>;
-			for (const file of present) watch(file);
 			checked = found;
 			failure = undefined;
 			renew(before);
@@ -350,6 +354,7 @@ export default function starbind(): AstroIntegration {
 				if (rendered.html === null) continue;
 				// With what those it renders import as they run.
 				(last.get(absFile) as Last).files = rendered.files;
+				await watchExisting(rendered.files);
 				const component = combine(rendered);
 				components.push([absFile, component]);
 				const { file } = component.rendered.module;
@@ -373,6 +378,7 @@ export default function starbind(): AstroIntegration {
 				if (changes.some(reaches)) return;
 				const rendered = await renderChanged(of, page, true, route);
 				if (rendered === undefined) continue;
+				await watchExisting(rendered.files);
 				const diagnostics =
 					rendered.html === null
 						? []

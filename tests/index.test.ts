@@ -2247,6 +2247,63 @@ export function bind(root) {
 			expect(asked().filter((f) => f.startsWith(vitePath(srcDir)))).toEqual([]);
 		});
 
+		test("so is one that only a page outside srcDir reads, or a component outside it as it runs in another", async ({
+			onTestFinished,
+		}) => {
+			const folder = await realpath(
+				await mkdtemp(path.join(tmpdir(), "starbind-outside-")),
+			);
+			onTestFinished(() => rm(folder, { recursive: true }));
+			const outside = (name: string) => path.join(folder, name);
+			await writeFile(outside("page.id"), "page");
+			await writeFile(outside("inner.id"), "inner");
+			await writeFile(
+				outside("Page.astro"),
+				`---\nimport { ID } from "./page.id";\n---\n<p id={ID}></p>`,
+			);
+			await writeFile(
+				outside("Inner.astro"),
+				`---\nconst { ID } = await import("./inner.id");\n---\n<p id={ID}></p>`,
+			);
+			await write({
+				"src/Outer.astro": `---\nimport Inner from "${vitePath(outside("Inner.astro"))}";\n---\n<Inner />`,
+			});
+			const { server } = await astroDev(
+				{
+					vite: {
+						plugins: [
+							{
+								name: "text",
+								configureServer: ({ watcher }) => void vi.spyOn(watcher, "add"),
+								load: async (id) =>
+									id.endsWith(".id") ? ID(await readFile(id, "utf8")) : null,
+							},
+						],
+					},
+				},
+				[
+					{
+						name: "page",
+						hooks: {
+							"astro:config:setup": ({ injectRoute }) => {
+								injectRoute({
+									pattern: "/page",
+									entrypoint: outside("Page.astro"),
+								});
+							},
+						},
+					},
+				],
+			);
+			const asked = new Set(
+				vi.mocked(server.watcher.add).mock.calls.map(String),
+			);
+			expect([...asked].filter((f) => f.endsWith(".id")).sort()).toEqual([
+				vitePath(outside("inner.id")),
+				vitePath(outside("page.id")),
+			]);
+		});
+
 		test("once an edit has been checked and the page loaded, `import.meta.hot` in the server's code calls the edited module's listeners, not those of the version before", async () => {
 			// Set, Astro's dev server gives no page.
 			delete process.env.VITEST;
