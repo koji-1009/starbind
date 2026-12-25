@@ -71,6 +71,8 @@ interface Server {
 	 * it goes on. A build has none before it, and starts with one accepted.
 	 */
 	accepted: boolean;
+	/** What the check that goes on in it has found so far, by file; null where none does. */
+	found: Map<string, Checked> | null;
 }
 
 /** Where the links in a folder's path lead; the path itself where there is no such folder. */
@@ -226,8 +228,8 @@ export default function starbind(): AstroIntegration {
 	}
 
 	/**
-	 * Gives the browser that waits for a component's module what a check has just found of it, but
-	 * where a change made since may reach it: the next check finds that.
+	 * Gives the browser that waits for a component's module what the check that goes on found of it,
+	 * but where a change made since may reach it: the next check finds that.
 	 */
 	function answer(absFile: string, result: Checked): void {
 		const waits = [...awaited].filter(({ file }) => file === absFile);
@@ -303,6 +305,7 @@ export default function starbind(): AstroIntegration {
 		try {
 			// Only the templates there are: a removed one's module is not found.
 			const found = new Map<string, Checked>();
+			server.found = found;
 			const entries = new Set(
 				[...pages.keys()].map((page) => path.resolve(rootDir, page)),
 			);
@@ -406,6 +409,7 @@ export default function starbind(): AstroIntegration {
 			checkedIn = undefined;
 			throw err;
 		} finally {
+			server.found = null;
 			await templates.close();
 		}
 		const messages = [...reported.values()].flat();
@@ -479,6 +483,7 @@ export default function starbind(): AstroIntegration {
 						templates,
 						watch: null,
 						accepted: !dev,
+						found: null,
 					};
 					servers.push(server);
 					// The browser's request for a component's module waits until its template is read after
@@ -494,6 +499,9 @@ export default function starbind(): AstroIntegration {
 							);
 							const wait = { file, read };
 							awaited.add(wait);
+							// The check that goes on may have read it already.
+							const result = server.found?.get(file);
+							if (result !== undefined) answer(file, result);
 							await Promise.race([reads, promise]);
 							awaited.delete(wait);
 						}
