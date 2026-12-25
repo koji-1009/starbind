@@ -73,19 +73,6 @@ interface Server {
 	accepted: boolean;
 }
 
-/** The files of `files` that exist. */
-async function existing(files: Iterable<string>): Promise<string[]> {
-	const found = await Promise.all(
-		[...files].map((file) =>
-			fs.access(file).then(
-				() => [file],
-				() => [],
-			),
-		),
-	);
-	return found.flat();
-}
-
 /** Where the links in a folder's path lead; the path itself where there is no such folder. */
 const realPath = (dir: string) => fs.realpath(dir).catch(() => dir);
 
@@ -177,6 +164,11 @@ export default function starbind(): AstroIntegration {
 	 * checks them before any module loads, and changes no file.
 	 */
 	let checked = new Map<string, Checked>();
+	/**
+	 * The components that render others, yet to be checked with them: what one renders alone, its own
+	 * check has read.
+	 */
+	const nesting = new Set<string>();
 	/** What each check of a template counts, by its module's file: where a link leads. */
 	const counted = new Map<string, Counted[]>();
 	/**
@@ -282,12 +274,6 @@ export default function starbind(): AstroIntegration {
 			return rendered;
 		};
 		const watch = server.watch as NonNullable<Server["watch"]>;
-		/** Watches those of `files` that exist, and gives them: Vite resolves a watched file as an import. */
-		const watchExisting = async (files: Set<string>) => {
-			const present = new Set(await existing(files));
-			for (const file of present) watch(file);
-			return present;
-		};
 		const before = checked;
 		try {
 			// Only the templates there are: a removed one's module is not found.
@@ -295,8 +281,6 @@ export default function starbind(): AstroIntegration {
 			const entries = new Set(
 				[...pages.keys()].map((page) => path.resolve(rootDir, page)),
 			);
-			/** The components that render others: what one renders alone, its own check has read. */
-			const nesting: string[] = [];
 			for (const absFile of files) {
 				const rendered = await renderChanged(absFile, absFile, false, null);
 				if (rendered === undefined) {
@@ -312,16 +296,15 @@ export default function starbind(): AstroIntegration {
 				if (rendered.html !== null)
 					counted.set(rendered.module.file, [result.counted]);
 				if (rendered.html !== null && rendered.nests && !entries.has(absFile))
-					nesting.push(absFile);
-				else reported.delete(`component ${absFile}`);
+					nesting.add(absFile);
+				else {
+					nesting.delete(absFile);
+					reported.delete(`component ${absFile}`);
+				}
 				found.set(absFile, result);
 				report(absFile, result.diagnostics, logger);
 			}
-			const present = await watchExisting(
-				new Set([...found.values()].flatMap((c) => c.files)),
-			);
-			for (const c of found.values())
-				c.files = c.files.filter((file) => present.has(file));
+			for (const c of found.values()) for (const file of c.files) watch(file);
 			checked = found;
 			failure = undefined;
 			renew(before);
@@ -348,13 +331,16 @@ export default function starbind(): AstroIntegration {
 			templatesRead();
 			// What each counts, before any is reported: one leaves out what another in it reports.
 			const components: [string, Combined][] = [];
-			for (const absFile of nesting) {
+			for (const absFile of files.filter((file) => nesting.has(file))) {
+				// The browser waits for the templates of the check after this one, which comes to these
+				// components, and to the pages, too.
+				if (changes.some(reaches)) return;
 				const rendered = await render(viteFile(absFile), "component", null);
 				// Edited since it rendered on its own: the next check reads it.
 				if (rendered.html === null) continue;
 				// With what those it renders import as they run.
 				(last.get(absFile) as Last).files = rendered.files;
-				await watchExisting(rendered.files);
+				for (const file of rendered.files) watch(file);
 				const component = combine(rendered);
 				components.push([absFile, component]);
 				const { file } = component.rendered.module;
@@ -367,18 +353,18 @@ export default function starbind(): AstroIntegration {
 					logger,
 					`component ${absFile}`,
 				);
+			nesting.clear();
 			checkedIn = { server, files };
 			const there = new Set(files.flatMap((f) => [f, `component ${f}`]));
 			for (const [entrypoint, route] of pages) {
 				const page = path.resolve(rootDir, entrypoint);
 				const of = `page ${page}`;
 				there.add(of);
-				// The browser waits for the templates of the check after this one, which comes to the
-				// pages left too.
+				// As above, for the pages left.
 				if (changes.some(reaches)) return;
 				const rendered = await renderChanged(of, page, true, route);
 				if (rendered === undefined) continue;
-				await watchExisting(rendered.files);
+				for (const file of rendered.files) watch(file);
 				const diagnostics =
 					rendered.html === null
 						? []
@@ -513,7 +499,7 @@ export default function starbind(): AstroIntegration {
 			},
 			load: {
 				filter: { id: new RegExp(`^${RESOLVED_VIRTUAL_PREFIX}`) },
-				handler(id) {
+				async handler(id) {
 					const isDiagnostic = id.endsWith(DIAGNOSTIC);
 					const absFile = templateOf(id);
 					const moduleKey = moduleKeyOf(absFile);
@@ -530,11 +516,16 @@ export default function starbind(): AstroIntegration {
 						// An edit to the file, or to a module it reads, then reloads this module. It goes by a
 						// name of its own: by the file's, Vite takes it for one the browser has loaded, and of
 						// those Astro keeps what the server has made as a file is added or removed. The page
-						// does have the browser load a stylesheet, which takes an edit to it in place.
-						for (const file of result?.files ?? [viteFile(absFile)])
-							this.addWatchFile(
-								vite.isCSSRequest(file) ? file : `${file}?starbind`,
-							);
+						// does have the browser load a stylesheet, which takes an edit to it in place. Vite
+						// fails the module on one it does not resolve, such as a file removed.
+						const names = (result?.files ?? [viteFile(absFile)]).map((file) =>
+							vite.isCSSRequest(file) ? file : `${file}?starbind`,
+						);
+						const resolved = await Promise.all(
+							names.map((name) => this.resolve(name, id)),
+						);
+						for (const [i, name] of names.entries())
+							if (resolved[i]) this.addWatchFile(name);
 					}
 					// Code the server runs (a frontmatter, a module it imports) fails on nothing.
 					if (this.environment.config.consumer === "server")
