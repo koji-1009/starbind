@@ -1,6 +1,7 @@
 name: astro-latest
 
 on:
+  pull_request:
   schedule:
     # Saturday 08:00 JST
     - cron: "0 23 * * 5"
