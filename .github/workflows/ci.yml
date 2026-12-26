@@ -35,7 +35,7 @@ jobs:
       - uses: pnpm/setup@731dfb6463bbd11c11fd0ee11fe00ed0e36d48a1 # v3.2.0
         with:
           runtime: node@${{ matrix.node }}
-      - run: pnpm exec playwright install --with-deps chromium
+      - run: pnpm exec playwright install --with-deps --only-shell chromium
       - run: pnpm test:unit
 
   # The oldest Astro that package.json's peerDependencies allows.
@@ -46,5 +46,5 @@ jobs:
       - uses: pnpm/setup@731dfb6463bbd11c11fd0ee11fe00ed0e36d48a1 # v3.2.0
       # It installs packages with build scripts, which pnpm does not run, and fails for unless told.
       - run: pnpm update --recursive "astro@$(jq -r '.peerDependencies.astro | ltrimstr("^")' package.json)" --config.strict-dep-builds=false
-      - run: pnpm exec playwright install --with-deps chromium
+      - run: pnpm exec playwright install --with-deps --only-shell chromium
       - run: pnpm test:unit
