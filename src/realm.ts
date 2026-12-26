@@ -393,7 +393,10 @@ export interface Module {
 	program: Node;
 	edits: Edits;
 	positions: Positions | null;
-	/** The declarations of the source by where they start; null for a source not JavaScript. */
+	/**
+	 * The declarations of the source by where they start or, of an `.astro` source, by where the
+	 * statements they are compiled to start in the code; null for a source not JavaScript.
+	 */
 	declarations: Map<number, Node> | null;
 	/** The tags an `.astro` source writes and their attributes, in the order they start. */
 	template: Record<"JSXOpeningElement" | "JSXAttribute", Node[]> | null;
@@ -497,6 +500,52 @@ function declarationsOf(program: Node): Map<number, Node> {
 	return found;
 }
 
+/** What a statement that gives a name a value in the code is written as in a source. */
+const VALUE_DECLARATIONS = new Set([
+	"VariableDeclaration",
+	"FunctionDeclaration",
+	"ClassDeclaration",
+	"TSEnumDeclaration",
+]);
+
+/**
+ * The declarations of a frontmatter by where the statements they are compiled to start in the
+ * code: by their names, which the compiler keeps. Its map does not tell: it counts the frontmatter's
+ * lines with U+2028 and U+2029 as line ends, and the others without, so after one a statement has
+ * no segment, or another's.
+ */
+function frontmatterDeclarations(
+	dependencies: Dependencies,
+	program: Node,
+	frontmatter: Node,
+): Map<number, Node> {
+	const byName = new Map<string, Node>();
+	for (const node of declarationsOf(frontmatter).values())
+		if (VALUE_DECLARATIONS.has(node.type))
+			for (const name of declaredNames(dependencies, node))
+				byName.set(name, node);
+	// What a frontmatter exports is beside its component's function, the first passed `$$result`.
+	const component = nodesOf(dependencies, [...FUNCTIONS], program).find(
+		(fn) => (fn.params as Node[])[0]?.name === "$$result",
+	) as Node;
+	const found = new Map<number, Node>();
+	for (const statement of [
+		...(program.body as Node[]),
+		...((component.body as Node).body as Node[]),
+	]) {
+		const [name] = declaredNames(dependencies, statement);
+		const declared = byName.get(name as string);
+		if (declared) found.set(statement.start, declared);
+		// An enum declared again is assigned to its name.
+		const assigned = (statement.expression as Node | undefined)?.left as
+			| Node
+			| undefined;
+		const again = byName.get(assigned?.name as string);
+		if (again?.type === "TSEnumDeclaration") found.set(statement.start, again);
+	}
+	return found;
+}
+
 /** What a name is bound to: its value as the build knows it, or `NOT_KNOWN`. */
 type Binder = (value: unknown) => unknown;
 const asIs: Binder = (value) => value;
@@ -561,12 +610,16 @@ function typeScriptDeclaration(
 	].find((source) => TS_DECLARATIONS.has(source?.type as string));
 }
 
-/** The declaration of the source that an offset of a module's code maps to (`sourceOf`). */
+/**
+ * The declaration of the source that an offset of a module's code maps to (`sourceOf`), or in an
+ * `.astro` module, that the statement there is compiled from.
+ */
 function declarationAt(
 	module: Module,
 	at: number,
 	exact = true,
 ): Node | undefined {
+	if (module.template !== null) return module.declarations?.get(at);
 	const offset = module.positions?.sourceOf(at, exact) ?? null;
 	return offset === null ? undefined : module.declarations?.get(offset);
 }
@@ -636,10 +689,12 @@ function instrumentFunctions(
 		// The innermost: a frontmatter's are in its component's function.
 		const statement = around(statements) as Node;
 		// In a function TypeScript makes, a statement no segment starts at is its own too: the inner
-		// namespace of `namespace A.B`. One may be before it on its line, as with Vite 8.4.6.
+		// namespace of `namespace A.B`. One may be before it on its line, as with Vite 8.4.6. A
+		// frontmatter has no namespace.
 		if (
 			typeScriptDeclaration(module, statement, fn) ||
-			(made.has(around(called)) &&
+			(module.template === null &&
+				made.has(around(called)) &&
 				positions?.sourceOf(statement.start) === null)
 		)
 			made.add(fn);
@@ -1280,7 +1335,9 @@ export class Realm {
 					),
 				};
 				// compiler-rs gives a template with none an empty frontmatter.
-				declarations = declarationsOf(
+				declarations = frontmatterDeclarations(
+					this.dependencies,
+					program,
 					(ast.frontmatter as Node).program as Node,
 				);
 			} else if (/\.[mc]?[jt]sx?$/.test(file))
