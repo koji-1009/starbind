@@ -1727,6 +1727,29 @@ export const LATE_JS = "late-js-const";
 				]);
 			});
 
+			test("after one in a string, which the code Vite gives keeps, a module's declarations are read as written too", async () => {
+				const parsed = await parse(
+					`---
+import { late, LATE_OBJECT, LATE } from "./kept";
+---
+<p id={late}></p>
+<p id={LATE_OBJECT.id}></p>
+<p id={LATE}></p>`,
+					{
+						"kept.ts": `export const KEPT = \`\u2028\u2029\`;
+export let late = "late";
+export const LATE_OBJECT = { id: "late-object" };
+export const LATE = "late-const";
+`,
+					},
+				);
+				expect(ids(parsed)).toEqual([
+					["late", "{late}"],
+					["LATEOBJECTId", "{LATEOBJECTId}"],
+					["lateConst", "late-const"],
+				]);
+			});
+
 			test("TypeScript namespaces a module declares: their exports, merged with one declared again, through a dotted name; a `declare`d one is defined elsewhere", async () => {
 				const parsed = await parse(
 					`---

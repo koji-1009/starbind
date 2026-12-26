@@ -265,16 +265,24 @@ function lineStarts(text: string, breaks: RegExp): number[] {
 }
 
 /**
- * What ends a line of a source in a source map, which ECMA-426 leaves to the tool that writes
- * it: CR LF, CR or LF, as compiler-rs ends one; those and U+2028 and U+2029, ECMAScript's line
- * terminators, as oxc does; LF alone, as Vite does in a module of JavaScript it does not compile.
+ * What ends a line of a source, or of the code, in a source map, which ECMA-426 leaves to the
+ * tool that writes it: CR LF, CR or LF, as compiler-rs ends one; those and U+2028 and U+2029,
+ * ECMAScript's line terminators, as oxc and Vite 8.4.6 do; LF alone, as Vite 8.4.4 does in a
+ * module of JavaScript it does not compile.
  */
 const LINE_ENDS = [/\r\n?|\n/g, /\r\n?|\n|\u2028|\u2029/g, /\n/g];
 
+/** Where each line of a text starts, by each way of ending one that gives others. */
+const waysToStart = (text: string): number[][] =>
+	// Of two ways, one ends a line wherever the other does: ending as many, they end the same.
+	LINE_ENDS.map((ends) => lineStarts(text, ends)).filter(
+		(s, i, all) => all.findIndex((t) => t.length === s.length) === i,
+	);
+
 /**
- * Of the positions of a module's code by each way of ending a line of its source, those by which
- * the most identifiers of the code map to their own name in the source: by the way the tool that
- * wrote the map ends one.
+ * Of the positions of a module's code by each way of ending a line of it and of its source, those
+ * by which the most identifiers of the code map to their own name in the source: by the ways the
+ * tools that wrote the map end one.
  */
 function byNames(
 	candidates: Positions[],
@@ -314,20 +322,21 @@ class Positions {
 	readonly source: string;
 
 	/**
-	 * `lines`: the lines the map counts before the code, the runner's `startOffset`; `starts`:
-	 * where each line of the source starts, as the tool that wrote the map ends lines.
+	 * `lines`: the lines the map counts before the code, the runner's `startOffset`; `codeStarts`
+	 * and `sourceStarts`: where each line of the code and of the source starts, as the tool that
+	 * wrote the map ends lines.
 	 */
 	constructor(
-		code: string,
 		map: SourceMap,
 		source: string,
 		lines: number,
-		starts: number[],
+		codeStarts: number[],
+		sourceStarts: number[],
 	) {
 		this.map = map;
 		this.source = source;
-		this.#code = lineStarts(code, /\n/g);
-		this.#source = starts;
+		this.#code = codeStarts;
+		this.#source = sourceStarts;
 		this.#lines = lines;
 	}
 
@@ -626,12 +635,12 @@ function instrumentFunctions(
 		const around = (nodes: Node[]) => nodes.findLast((n) => isIn(call, n));
 		// The innermost: a frontmatter's are in its component's function.
 		const statement = around(statements) as Node;
-		// In a function TypeScript makes, a statement with no segment on its line is its own too:
-		// the inner namespace of `namespace A.B`.
+		// In a function TypeScript makes, a statement no segment starts at is its own too: the inner
+		// namespace of `namespace A.B`. One may be before it on its line, as with Vite 8.4.6.
 		if (
 			typeScriptDeclaration(module, statement, fn) ||
 			(made.has(around(called)) &&
-				positions?.sourceOf(statement.start, false) === null)
+				positions?.sourceOf(statement.start) === null)
 		)
 			made.add(fn);
 		called.push(fn);
@@ -1230,21 +1239,20 @@ export class Realm {
 		let compiled: Module["compiled"] = null;
 		if (typeof source === "string") {
 			const map = new SourceMap(raw as SourceMapPayload);
-			// Of two ways, one ends a line wherever the other does: ending as many, they end the same.
-			const starts = LINE_ENDS.map((ends) => lineStarts(source, ends)).filter(
-				(s, i, all) => all.findIndex((t) => t.length === s.length) === i,
-			);
+			const sourceStarts = waysToStart(source);
 			positions = byNames(
-				starts.map(
-					(s) =>
-						// The realm's evaluator passes on Vite's.
-						new Positions(
-							code,
-							map,
-							source,
-							runner.evaluator.startOffset as number,
-							s,
-						),
+				waysToStart(code).flatMap((codeStarts) =>
+					sourceStarts.map(
+						(starts) =>
+							// The realm's evaluator passes on Vite's.
+							new Positions(
+								map,
+								source,
+								runner.evaluator.startOffset as number,
+								codeStarts,
+								starts,
+							),
+					),
 				),
 				program,
 				this.dependencies,
@@ -1263,10 +1271,10 @@ export class Realm {
 				compiled = {
 					code: written.code,
 					positions: new Positions(
-						written.code,
 						new SourceMap(written.map),
 						source,
 						0,
+						lineStarts(written.code, /\n/g),
 						// compiler-rs writes the map of Astro's compile.
 						lineStarts(source, LINE_ENDS[0] as RegExp),
 					),
