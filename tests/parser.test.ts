@@ -1750,6 +1750,66 @@ export const LATE = "late-const";
 				]);
 			});
 
+			test("after U+2028 or U+2029 in a string of the frontmatter, its declarations are read as written, and an element is where its source writes it", async () => {
+				for (const kept of [
+					"`\u2028`",
+					"`\u2028\u2029`",
+					`"\u2028"`,
+					"`\u2028\u2028\u2028\u2028\u2028\u2028`",
+				]) {
+					const parsed = await parse(`---
+export const EXPORTED = ${kept};
+const KEPT = ${kept};
+let local = "local";
+const LOCAL = "local-const";
+type OBJECT = string;
+const OBJECT = { id: "object" };
+const { a, b: [c] } = { a: "in-a", b: ["in-c"] } as const;
+const AS_CONST = { id: "as-const" } as const;
+class K { static readonly k = "in-class"; static l = "not-readonly"; }
+enum E { A = "in-enum", B = (() => "called")() }
+enum F { A = "in-first" }
+enum F { B = "in-second" }
+let set;
+set = (() => "set")();
+const CALLED = (() => "called")();
+---
+<p id={local}></p>
+<p id={LOCAL}></p>
+<p id={OBJECT.id}></p>
+<p id={a}></p>
+<p id={c}></p>
+<p id={AS_CONST.id}></p>
+<p id={K.k}></p>
+<p id={K.l}></p>
+<p id={E.A}></p>
+<p id={F.A}></p>
+<p id={F.B}></p>
+<p id={set}></p>
+<p id={CALLED}></p>
+<p id="twice"></p>
+<p id="twice"></p>`);
+					expect(ids(parsed)).toEqual([
+						["local", "{local}"],
+						["localConst", "local-const"],
+						["OBJECTId", "{OBJECTId}"],
+						["inA", "in-a"],
+						["inC", "in-c"],
+						["asConst", "as-const"],
+						["inClass", "in-class"],
+						["KL", "{KL}"],
+						// A call of a function it writes makes the enum not known.
+						["EA", "{EA}"],
+						["inFirst", "in-first"],
+						["inSecond", "in-second"],
+						["set", "{set}"],
+						["CALLED", "{CALLED}"],
+						["twice", "twice"],
+					]);
+					expect(parsed.diagnostics.map((d) => d.line)).toEqual([32]);
+				}
+			});
+
 			test("TypeScript namespaces a module declares: their exports, merged with one declared again, through a dotted name; a `declare`d one is defined elsewhere", async () => {
 				const parsed = await parse(
 					`---
