@@ -1,0 +1,40 @@
+name: astro
+
+# The tests at both ends of the Astro versions that package.json's ranges allow.
+on:
+  push:
+    branches: [main]
+  pull_request:
+  schedule:
+    # Saturday 08:00 JST
+    - cron: "0 23 * * 5"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  # The oldest Astro that package.json's peerDependencies allows.
+  oldest-astro:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: pnpm/setup@731dfb6463bbd11c11fd0ee11fe00ed0e36d48a1 # v3.2.0
+      # It installs packages with build scripts, which pnpm does not run, and fails for unless told.
+      - run: pnpm update --recursive "astro@$(jq -r '.peerDependencies.astro | ltrimstr("^")' package.json)" --config.strict-dep-builds=false
+      - run: pnpm exec playwright install --only-shell chromium
+      - run: pnpm test:unit
+
+  # The latest Astro, and the Vite, compiler and runtime it resolves, within package.json ranges.
+  latest-astro:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: pnpm/setup@731dfb6463bbd11c11fd0ee11fe00ed0e36d48a1 # v3.2.0
+        with:
+          install: false
+      - run: rm pnpm-lock.yaml
+      - run: pnpm install
+      - run: pnpm ls -r --depth 1 astro vite
+      - run: pnpm exec playwright install --only-shell chromium
+      - run: pnpm test
