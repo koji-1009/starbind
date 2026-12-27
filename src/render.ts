@@ -302,8 +302,16 @@ interface Runtime {
 	unescapeHTML: Call;
 	renderComponent: Call;
 	renderSlot: Call;
+	spreadAttributes: Call;
 	Fragment: unknown;
 }
+
+/** The directives Astro leaves out of the attributes a spread gives, and warns of. */
+const STATIC_DIRECTIVE = /^set:(html|text)$/;
+const withoutDirectives = (props: object) =>
+	Object.fromEntries(
+		Object.entries(props).filter(([key]) => !STATIC_DIRECTIVE.test(key)),
+	);
 
 /** What renders a component to a string: a renderer of Astro's runtime (`createRenderer`). */
 interface AstroRenderer {
@@ -454,6 +462,9 @@ export class Renderer {
 			site,
 			// Where a page would load what it hydrates from, which no element's id depends on.
 			resolve: async (specifier: string) => specifier,
+			// Astro warns of one on an Astro component; nothing else that renders here reads them, as
+			// there is no renderer of a framework's.
+			clientDirectives: new Map(),
 		});
 		this.#valueComponent = runtime.createComponent(((
 			_: unknown,
@@ -901,7 +912,15 @@ export class Renderer {
 			const { props, self, ...page } = create.apply(result, args) as {
 				props: unknown;
 				self: unknown;
+				slots: { render(name: unknown, args?: unknown): unknown };
 			};
+			const { slots } = page;
+			const render = slots.render.bind(slots);
+			// Astro renders a slot given what is not an array as given none, and warns of it.
+			Object.defineProperty(slots, "render", {
+				value: (name: unknown, args: unknown) =>
+					render(name, Array.isArray(args) ? args : []),
+			});
 			// As in a page, where the rest is of the page's, not the object's own.
 			const astro = Object.assign(Object.create(page), { props, self });
 			const ctx = context.getStore() as Context;
@@ -956,6 +975,8 @@ export class Renderer {
 				this.#known.add(component);
 				return component;
 			},
+			spreadAttributes: (values: object = {}, ...rest: never[]) =>
+				real.spreadAttributes(withoutDirectives(values) as never, ...rest),
 			unescapeHTML: (...args: never[]) => [
 				mark("r"),
 				real.unescapeHTML(...args),
@@ -993,7 +1014,7 @@ export class Renderer {
 					// attribute not known, whose value Astro escapes, is left out, as the parser reads
 					// one set at run time (`start`); a Fragment renders none.
 					const attributes = Object.fromEntries(
-						Object.entries(props as object)
+						Object.entries(withoutDirectives(props as object))
 							.filter(([, value]) => value !== NOT_KNOWN)
 							.map(([key, value]) => [
 								key,
