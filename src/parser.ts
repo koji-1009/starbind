@@ -343,9 +343,7 @@ function read(rendered: Rendered, isPage = false) {
 		const { module } = origin;
 		const { positions } = compiledOf(module);
 		const at = (
-			site === undefined
-				? positions.sourceOf(origin.at, false)
-				: sourceElement(origin)
+			site === undefined ? positions.sourceOf(origin.at) : sourceElement(origin)
 		) as number;
 		const lines =
 			site === undefined

@@ -217,10 +217,7 @@ export function sourceNode(
 	type: keyof NonNullable<Module["template"]>,
 ): Node | null {
 	const { positions } = compiledOf(module);
-	const at = afterSpace(
-		positions.source,
-		positions.sourceOf(codeAt, false) as number,
-	);
+	const at = afterSpace(positions.source, positions.sourceOf(codeAt) as number);
 	const nodes = (module.template as NonNullable<Module["template"]>)[type];
 	return nodes.find((n) => n.start === at) ?? null;
 }
@@ -280,7 +277,7 @@ export function sourceElement({ module, at }: Site): number | null {
 	// For the first element of a slot's function, the segment is the slot's object before it,
 	// which only its own code follows.
 	return (
-		opensAt(source, positions.sourceOf(at, false), open) ??
+		opensAt(source, positions.sourceOf(at), open) ??
 		opensAt(source, copied(), open)
 	);
 }

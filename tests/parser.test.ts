@@ -1846,6 +1846,47 @@ export namespace Made { export const made = (function () { return "made"; })(); 
 				]);
 			});
 
+			test("a namespace has the enums and namespaces it declares, and may be merged with a class or a function", async () => {
+				const parsed = await parse(
+					`---
+import { N, K, make } from "./nested";
+import Default from "./nested";
+---
+<p id={N.E.A}></p>
+<p id={N.E.B}></p>
+<p id={N.M.m}></p>
+<p id={N.P.Q.q}></p>
+<p id={K.k}></p>
+<p id={make.m}></p>
+<p id={Default.d}></p>`,
+					{
+						"nested.ts": `
+export namespace N {
+	export enum E { A = "in-enum" }
+	export enum E { B = "again" }
+	export namespace M { export const m = "in-namespace"; }
+	export namespace P.Q { export const q = "dotted"; }
+}
+export class K { static readonly k = "in-class"; }
+export namespace K { export const other = "other"; }
+export function make() {}
+export namespace make { export const m = "on-function"; }
+export default class Named { static readonly d = "in-default"; }
+`,
+					},
+				);
+				expect(ids(parsed)).toEqual([
+					["inEnum", "in-enum"],
+					["again", "again"],
+					["inNamespace", "in-namespace"],
+					["dotted", "dotted"],
+					// One merged with what is not an object is not known.
+					["KK", "{KK}"],
+					["makeM", "{makeM}"],
+					["inDefault", "in-default"],
+				]);
+			});
+
 			test("in a namespace declared again, the exports of the one before are no names, as Vite's transform writes them: the namespace is not known", async () => {
 				const parsed = await parse(
 					`---

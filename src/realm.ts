@@ -264,43 +264,6 @@ function lineStarts(text: string, breaks: RegExp): number[] {
 	return [0, ...[...text.matchAll(breaks)].map((m) => m.index + m[0].length)];
 }
 
-/**
- * What ends a line of a source, or of the code, in a source map, which ECMA-426 leaves to the
- * tool that writes it: CR LF, CR or LF, as compiler-rs ends one; those and U+2028 and U+2029,
- * ECMAScript's line terminators, as oxc and Vite 8.4.6 do; LF alone, as Vite 8.4.4 does in a
- * module of JavaScript it does not compile.
- */
-const LINE_ENDS = [/\r\n?|\n/g, /\r\n?|\n|\u2028|\u2029/g, /\n/g];
-
-/** Where each line of a text starts, by each way of ending one that gives others. */
-const waysToStart = (text: string): number[][] =>
-	// Of two ways, one ends a line wherever the other does: ending as many, they end the same.
-	LINE_ENDS.map((ends) => lineStarts(text, ends)).filter(
-		(s, i, all) => all.findIndex((t) => t.length === s.length) === i,
-	);
-
-/**
- * Of the positions of a module's code by each way of ending a line of it and of its source, those
- * by which the most identifiers of the code map to their own name in the source: by the ways the
- * tools that wrote the map end one.
- */
-function byNames(
-	candidates: Positions[],
-	program: Node,
-	dependencies: Dependencies,
-): Positions {
-	if (candidates.length === 1) return candidates[0] as Positions;
-	const names = nodesOf(dependencies, "Identifier", program);
-	const scores = candidates.map(
-		(positions) =>
-			names.filter((n) => {
-				const at = positions.sourceOf(n.start);
-				return at !== null && positions.source.startsWith(n.name as string, at);
-			}).length,
-	);
-	return candidates[scores.indexOf(Math.max(...scores))] as Positions;
-}
-
 /** The index of the last line that starts at or before `at`. */
 function lineOf(starts: number[], at: number): number {
 	let low = 0;
@@ -313,42 +276,28 @@ function lineOf(starts: number[], at: number): number {
 	return low;
 }
 
-/** Where offsets of a module's code are in its source, by its source map. */
+/** Where offsets of the code Astro's compile wrote are in its source, by its source map. */
 class Positions {
 	readonly #code: number[];
 	readonly #source: number[];
-	readonly #lines: number;
 	readonly map: SourceMap;
 	readonly source: string;
 
-	/**
-	 * `lines`: the lines the map counts before the code, the runner's `startOffset`; `codeStarts`
-	 * and `sourceStarts`: where each line of the code and of the source starts, as the tool that
-	 * wrote the map ends lines.
-	 */
-	constructor(
-		map: SourceMap,
-		source: string,
-		lines: number,
-		codeStarts: number[],
-		sourceStarts: number[],
-	) {
-		this.map = map;
+	constructor({ code, map }: Compile, source: string) {
+		this.map = new SourceMap(map);
 		this.source = source;
-		this.#code = codeStarts;
-		this.#source = sourceStarts;
-		this.#lines = lines;
+		this.#code = lineStarts(code, /\n/g);
+		// What ends a line of a source, ECMA-426 leaves to the tool that writes the map: compiler-rs.
+		this.#source = lineStarts(source, /\r\n?|\n/g);
 	}
 
 	/**
-	 * The offset in the source that `at` maps to: by a segment that starts at `at`, or with
-	 * `exact` false, by the segment at or before it on its line; else null.
+	 * The offset in the source that `at` maps to, by the segment at or before it on its line; null
+	 * if there is none.
 	 */
-	sourceOf(at: number, exact = true): number | null {
-		const { line, column, entry } = this.#entry(at);
-		return "originalLine" in entry &&
-			entry.generatedLine === line &&
-			(!exact || entry.generatedColumn === column)
+	sourceOf(at: number): number | null {
+		const { line, entry } = this.#entry(at);
+		return "originalLine" in entry && entry.generatedLine === line
 			? this.#sourceOffset(entry)
 			: null;
 	}
@@ -360,19 +309,16 @@ class Positions {
 	segmentBefore(at: number): { code: number; source: number } {
 		const entry = this.#entry(at).entry as SourceMapping;
 		return {
-			code:
-				(this.#code[entry.generatedLine - this.#lines] as number) +
-				entry.generatedColumn,
+			code: (this.#code[entry.generatedLine] as number) + entry.generatedColumn,
 			source: this.#sourceOffset(entry),
 		};
 	}
 
-	/** The map's line and column of an offset of the code, and its segment at or before them. */
+	/** The line of an offset of the code, and the map's segment at or before the offset. */
 	#entry(at: number) {
-		const codeLine = lineOf(this.#code, at);
-		const line = codeLine + this.#lines;
-		const column = at - (this.#code[codeLine] as number);
-		return { line, column, entry: this.map.findEntry(line, column) };
+		const line = lineOf(this.#code, at);
+		const column = at - (this.#code[line] as number);
+		return { line, entry: this.map.findEntry(line, column) };
 	}
 
 	#sourceOffset(entry: SourceMapping): number {
@@ -392,10 +338,9 @@ export interface Module {
 	file: string;
 	program: Node;
 	edits: Edits;
-	positions: Positions | null;
 	/**
-	 * The declarations of the source by where they start or, of an `.astro` source, by where the
-	 * statements they are compiled to start in the code; null for a source not JavaScript.
+	 * The declarations of the source by where the statements they are compiled to start in the
+	 * code; null for a source not JavaScript.
 	 */
 	declarations: Map<number, Node> | null;
 	/** The tags an `.astro` source writes and their attributes, in the order they start. */
@@ -489,62 +434,122 @@ function isAsConst(node: unknown): boolean {
 	);
 }
 
-/** The declarations a program's statements make, and the statements, by where they start. */
-function declarationsOf(program: Node): Map<number, Node> {
+/** The names of the enum or namespace a declaration declares, outermost first: `A.B`, or `A`. */
+function dottedNames({ id }: Node): string[] {
+	const names: string[] = [];
+	let left = id as Node;
+	for (; left.type === "TSQualifiedName"; left = left.left as Node)
+		names.unshift((left.right as Node).name as string);
+	return [left.name as string, ...names];
+}
+
+/** A declaration of a source, `depth` dots into its name: in `namespace A.B`, `B` is 1 deep. */
+interface Declared {
+	node: Node;
+	depth: number;
+}
+
+/** The name Vite gives the value of a default export that has none. */
+const DEFAULT_EXPORT = /^__vi.+_export_default__$/;
+
+/** The names a declaration gives in the code; `default`, which is no name, for a default export. */
+function namesOf(
+	dependencies: Dependencies,
+	{ node, depth }: Declared,
+): string[] {
+	if (TS_DECLARATIONS.has(node.type))
+		return [dottedNames(node)[depth] as string];
+	return node.type === "ExportDefaultDeclaration"
+		? ["default"]
+		: declaredNames(dependencies, node);
+}
+
+/**
+ * The declarations of a source by where the statements they are compiled to start in the code: by
+ * their names, which Vite, oxc and Astro's compiler keep. A source map does not tell: the tools
+ * that write one differ in what ends a line.
+ */
+function declarationsOf(
+	dependencies: Dependencies,
+	program: Node,
+	source: Node,
+): Map<number, Node> {
 	const found = new Map<number, Node>();
-	for (const statement of program.body as Node[]) {
-		found.set(statement.start, statement);
-		const declaration = statement.declaration as Node | null | undefined;
-		if (declaration) found.set(declaration.start, declaration);
-	}
+	const match = (statements: Node[], declared: Declared[]) => {
+		const byName = new Map<string, Declared[]>();
+		for (const d of declared)
+			for (const name of namesOf(dependencies, d))
+				byName.set(name, [...(byName.get(name) ?? []), d]);
+		// `declare module "m"` has no name, nor have most statements.
+		const named = (name: unknown) => byName.get((name ?? "") as string) ?? [];
+		for (const statement of statements) {
+			const [name] = declaredNames(dependencies, statement);
+			const own = named(name?.replace(DEFAULT_EXPORT, "default"));
+			// Merged with a namespace, a class or a function is the statement of its own type.
+			const [first] = [
+				...own.filter(({ node }) => node.type === statement.type),
+				...own,
+			];
+			if (first) found.set(statement.start, first.node);
+			// What an enum declared again, and a namespace, are given (`A || (A = {})`) no source writes.
+			const {
+				left,
+				right,
+				arguments: args,
+			} = (statement.expression ?? {}) as Partial<
+				Record<"left" | "right" | "arguments", unknown>
+			>;
+			const [given] = (args ?? []) as Node[];
+			const assigned = (given?.right as Node | undefined)?.left ?? left;
+			const call = (args ? statement.expression : right) as Node;
+			const again = named((assigned as Node | undefined)?.name).filter(
+				({ node }) => TS_DECLARATIONS.has(node.type),
+			);
+			if (again[0]) {
+				found.set(statement.start, again[0].node);
+				match(
+					((call.callee as Node).body as Node).body as Node[],
+					again.flatMap(({ node, depth }) => inNamespace(node, depth)),
+				);
+			}
+		}
+	};
+	// What a frontmatter exports is beside its component's function, the first passed `$$result`.
+	const component = nodesOf(dependencies, [...FUNCTIONS], program).find(
+		(fn) => (fn.params as Node[])[0]?.name === "$$result",
+	);
+	match(
+		[
+			...(program.body as Node[]),
+			...(((component?.body as Node | undefined)?.body ?? []) as Node[]),
+		],
+		declaredIn(source.body as Node[]),
+	);
 	return found;
 }
+
+/** What the statements of a source declare that is in the code: not its types. */
+const declaredIn = (statements: Node[]): Declared[] =>
+	statements
+		.flatMap((s) => [s, s.declaration as Node | null | undefined])
+		.filter((node) => node && VALUE_DECLARATIONS.has(node.type))
+		.map((node) => ({ node: node as Node, depth: 0 }));
+
+/** What is declared in a namespace, or in the one its dotted name nests in it. */
+const inNamespace = (node: Node, depth: number): Declared[] =>
+	depth + 1 < dottedNames(node).length
+		? [{ node, depth: depth + 1 }]
+		: declaredIn(((node.body as Node).body ?? []) as Node[]);
 
 /** What a statement that gives a name a value in the code is written as in a source. */
 const VALUE_DECLARATIONS = new Set([
 	"VariableDeclaration",
 	"FunctionDeclaration",
 	"ClassDeclaration",
+	"ExportDefaultDeclaration",
 	"TSEnumDeclaration",
+	"TSModuleDeclaration",
 ]);
-
-/**
- * The declarations of a frontmatter by where the statements they are compiled to start in the
- * code: by their names, which the compiler keeps. Its map does not tell: it counts the frontmatter's
- * lines with U+2028 and U+2029 as line ends, and the others without, so after one a statement has
- * no segment, or another's.
- */
-function frontmatterDeclarations(
-	dependencies: Dependencies,
-	program: Node,
-	frontmatter: Node,
-): Map<number, Node> {
-	const byName = new Map<string, Node>();
-	for (const node of declarationsOf(frontmatter).values())
-		if (VALUE_DECLARATIONS.has(node.type))
-			for (const name of declaredNames(dependencies, node))
-				byName.set(name, node);
-	// What a frontmatter exports is beside its component's function, the first passed `$$result`.
-	const component = nodesOf(dependencies, [...FUNCTIONS], program).find(
-		(fn) => (fn.params as Node[])[0]?.name === "$$result",
-	) as Node;
-	const found = new Map<number, Node>();
-	for (const statement of [
-		...(program.body as Node[]),
-		...((component.body as Node).body as Node[]),
-	]) {
-		const [name] = declaredNames(dependencies, statement);
-		const declared = byName.get(name as string);
-		if (declared) found.set(statement.start, declared);
-		// An enum declared again is assigned to its name.
-		const assigned = (statement.expression as Node | undefined)?.left as
-			| Node
-			| undefined;
-		const again = byName.get(assigned?.name as string);
-		if (again?.type === "TSEnumDeclaration") found.set(statement.start, again);
-	}
-	return found;
-}
 
 /** What a name is bound to: its value as the build knows it, or `NOT_KNOWN`. */
 type Binder = (value: unknown) => unknown;
@@ -595,33 +600,13 @@ export function strip(node: Node): Node {
 	return n;
 }
 
-/**
- * The enum or namespace of the source a statement oxc writes for it runs: by the segment on
- * the statement's line, or at the function it calls (`(function(_A) { … })(A || (A = {}))`).
- */
+/** The enum or namespace of the source that a statement of the code is compiled from. */
 function typeScriptDeclaration(
-	module: Module,
+	{ declarations }: Module,
 	statement: Node,
-	fn: Node,
 ): Node | undefined {
-	return [
-		declarationAt(module, statement.start, false),
-		declarationAt(module, fn.start),
-	].find((source) => TS_DECLARATIONS.has(source?.type as string));
-}
-
-/**
- * The declaration of the source that an offset of a module's code maps to (`sourceOf`), or in an
- * `.astro` module, that the statement there is compiled from.
- */
-function declarationAt(
-	module: Module,
-	at: number,
-	exact = true,
-): Node | undefined {
-	if (module.template !== null) return module.declarations?.get(at);
-	const offset = module.positions?.sourceOf(at, exact) ?? null;
-	return offset === null ? undefined : module.declarations?.get(offset);
+	const source = declarations?.get(statement.start);
+	return TS_DECLARATIONS.has(source?.type as string) ? source : undefined;
 }
 
 /** Statements in the order they run: function declarations first. */
@@ -644,7 +629,7 @@ function instrumentFunctions(
 	module: Module,
 	dependencies: Dependencies,
 ): Node[] {
-	const { program, edits, keys, positions } = module;
+	const { program, edits, keys } = module;
 	const find = finderOf(
 		dependencies,
 		[
@@ -679,26 +664,14 @@ function instrumentFunctions(
 			.filter((c) => keys.includes((c.callee as Node).name as string))
 			.flatMap((c) => c.arguments as Node[]),
 	);
-	/** The functions called where they are written, and those of them TypeScript makes. */
-	const called: Node[] = [];
-	const made = new Set<Node | undefined>();
+	/** The functions TypeScript makes, each called where it is written. */
+	const made = new Set<Node>();
 	for (const call of calls) {
 		const fn = call.callee as Node;
 		if (!isFunction(fn)) continue;
-		const around = (nodes: Node[]) => nodes.findLast((n) => isIn(call, n));
 		// The innermost: a frontmatter's are in its component's function.
-		const statement = around(statements) as Node;
-		// In a function TypeScript makes, a statement no segment starts at is its own too: the inner
-		// namespace of `namespace A.B`. One may be before it on its line, as with Vite 8.4.6. A
-		// frontmatter has no namespace.
-		if (
-			typeScriptDeclaration(module, statement, fn) ||
-			(module.template === null &&
-				made.has(around(called)) &&
-				positions?.sourceOf(statement.start) === null)
-		)
-			made.add(fn);
-		called.push(fn);
+		const statement = statements.findLast((s) => isIn(call, s)) as Node;
+		if (typeScriptDeclaration(module, statement)) made.add(fn);
 	}
 	for (const fn of all(...FUNCTIONS)) {
 		if (
@@ -909,14 +882,12 @@ export class Realm {
 				: expression;
 		const source =
 			call?.type === "CallExpression"
-				? typeScriptDeclaration(module, statement, call.callee as Node)
+				? typeScriptDeclaration(module, statement)
 				: undefined;
 		if (source !== undefined) {
 			// A namespace, or an enum declared again, assigns the `let` its first declaration
 			// declares (`A` of `namespace A.B`), as TypeScript writes it.
-			let id = source.id as Node;
-			while (id.type === "TSQualifiedName") id = id.left as Node;
-			const name = id.name as string;
+			const [name] = dottedNames(source) as [string];
 			let assigned: { value: unknown } | null = null;
 			into = Object.create(scope, {
 				[name]: {
@@ -1196,7 +1167,7 @@ export class Realm {
 			);
 			return names.map(() => (imported ? asIs : this.#bound));
 		}
-		const source = declarationAt(module, statement.start);
+		const source = module.declarations.get(statement.start);
 		switch (source?.type) {
 			case "VariableDeclaration":
 				if (source.kind !== "const") return names.map(() => notKnown);
@@ -1288,30 +1259,10 @@ export class Realm {
 			lang: "js",
 			preserveParens: false,
 		}).program as unknown as Node;
-		let positions: Positions | null = null;
 		let declarations: Map<number, Node> | null = null;
 		let template: Module["template"] = null;
 		let compiled: Module["compiled"] = null;
 		if (typeof source === "string") {
-			const map = new SourceMap(raw as SourceMapPayload);
-			const sourceStarts = waysToStart(source);
-			positions = byNames(
-				waysToStart(code).flatMap((codeStarts) =>
-					sourceStarts.map(
-						(starts) =>
-							// The realm's evaluator passes on Vite's.
-							new Positions(
-								map,
-								source,
-								runner.evaluator.startOffset as number,
-								codeStarts,
-								starts,
-							),
-					),
-				),
-				program,
-				this.dependencies,
-			);
 			if (file.endsWith(".astro")) {
 				const { ast } = this.dependencies.parseAstro(source);
 				template = {
@@ -1325,17 +1276,10 @@ export class Realm {
 				const written = this.dependencies.compiled(id);
 				compiled = {
 					code: written.code,
-					positions: new Positions(
-						new SourceMap(written.map),
-						source,
-						0,
-						lineStarts(written.code, /\n/g),
-						// compiler-rs writes the map of Astro's compile.
-						lineStarts(source, LINE_ENDS[0] as RegExp),
-					),
+					positions: new Positions(written, source),
 				};
 				// compiler-rs gives a template with none an empty frontmatter.
-				declarations = frontmatterDeclarations(
+				declarations = declarationsOf(
 					this.dependencies,
 					program,
 					(ast.frontmatter as Node).program as Node,
@@ -1343,6 +1287,8 @@ export class Realm {
 			} else if (/\.[mc]?[jt]sx?$/.test(file))
 				// The parser reads the language from the file's extension.
 				declarations = declarationsOf(
+					this.dependencies,
+					program,
 					this.dependencies.parseSync(file, source, { preserveParens: false })
 						.program as unknown as Node,
 				);
@@ -1352,7 +1298,6 @@ export class Realm {
 			file,
 			program,
 			edits: new Edits(code, this.dependencies),
-			positions,
 			declarations,
 			template,
 			compiled,
