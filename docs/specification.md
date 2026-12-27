@@ -192,7 +192,7 @@ A component tag's value, in its frame, is one of:
 - a string, which renders an element of that name, with its props as its attributes and the children of every slot in it as its content ([Which elements are bound](#which-elements-are-bound)): `const { as: Tag = "div" } = Astro.props;` and `<Tag id={…}>`;
 - `Fragment`, which renders its default slot.
 
-A component's template is the `.astro` file its import names, found with Vite's resolution (relative paths, aliases, packages) and through the modules that re-export it (`export { default as Card } from`, `export *`, `export default` of an import).
+A component's template is the `.astro` file its import names, found with Vite's resolution (relative paths, aliases, packages; with `?container` as without) and through the modules that re-export it (`export { default as Card } from`, `export *`, `export default` of an import).
 
 - A component renders, each time, what its template renders for certain, in a frame of its own.
 - A component that renders itself renders nothing more within itself.

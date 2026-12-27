@@ -1846,6 +1846,17 @@ export namespace Made { export const made = (function () { return "made"; })(); 
 				]);
 			});
 
+			test("an `.astro` file imported with `?raw`, which Astro does not compile, is its text", async () => {
+				const parsed = await parse(
+					`---
+import card from "./Card.astro?raw";
+---
+<p id={card.slice(4, 9)}></p>`,
+					{ "Card.astro": `---\nconst ID = "x";\n---\n<h2 id={ID}></h2>` },
+				);
+				expect(ids(parsed)).toEqual([["const", "const"]]);
+			});
+
 			test("a namespace has the enums and namespaces it declares, and may be merged with a class or a function", async () => {
 				const parsed = await parse(
 					`---
