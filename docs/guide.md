@@ -95,6 +95,8 @@ starbind evaluates every expression whose value the build decides, as JavaScript
 
 Everything else is left to run time: a call of the template's own functions (`make()`), a `let`, an object that may change (one not written `as const`, bound to a name), anything from the request (`Astro.url`), what the template itself awaits (`id={await getId()}`; an `await` in the frontmatter is evaluated where its value is a constant), anything that throws, and, in a build, what waits for a promise that nothing settles.
 
+One exception: a template must not read shared state that rendering writes, such as a property of `globalThis` a `{…}` or a frontmatter assigns. Its references and diagnostics may then be wrong ([Shared state written as a template renders](specification.md#shared-state-written-as-a-template-renders)). Use props, or `Astro.locals`.
+
 Two consequences:
 
 - **Types are per file.** A component's `Refs` hold for every page it is used on, so they cannot know the props a page passes: `{Astro.props.open && <dialog id="dlg" />}` is nullable. The [page check](diagnostics.md#in-a-page) does know them.
