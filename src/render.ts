@@ -691,7 +691,12 @@ export class Renderer {
 		// A result is one request's: each `{…}`, where a component's tag is, renders in its own.
 		const create = result.createAstro as (...args: unknown[]) => object;
 		result.createAstro = (...args: unknown[]) => {
-			const astro = create.apply(result, args);
+			const { props, self, ...page } = create.apply(result, args) as {
+				props: unknown;
+				self: unknown;
+			};
+			// As in a page, where the rest is of the page's, not the object's own.
+			const astro = Object.assign(Object.create(page), { props, self });
 			const ctx = context.getStore() as Context;
 			const known: Record<PropertyKey, unknown> = {
 				// The runtime names its own version.
@@ -1377,11 +1382,14 @@ export const templateEnvironment = ({ environments }: ViteDevServer) =>
 /**
  * Gives Astro's own environment what the templates find only in `ssr`: how it resolves imports,
  * and its `define`, where Node runs `ssr` too; else only the names of the modules built into its
- * runtime, which Node does not have, so that what they hold is not known. Its modules are as in an
- * app without an adapter, not bundled: the bundle Cloudflare's asks for is made once the server
- * listens, and has another copy of Astro's runtime than the templates ran with before.
+ * runtime, which Node does not have, so that what they hold is not known; and the pages the app's
+ * manifest reads (`astro:actions`, `astro:config/server`), of which there are none, as Astro gives
+ * them only to the environments that serve or build pages. Its modules are as in an app without an
+ * adapter, not bundled: the bundle Cloudflare's asks for is made once the server listens, and has
+ * another copy of Astro's runtime than the templates ran with before.
  */
 export function astroEnvironment(): Plugin {
+	const id = "\0starbind-pages";
 	return {
 		name: "vite-plugin-starbind-environment",
 		configResolved({ environments }) {
@@ -1398,6 +1406,15 @@ export function astroEnvironment(): Plugin {
 					...ssr.resolve.builtins,
 				];
 			Object.assign(astro.optimizeDeps, { noDiscovery: true, include: [] });
+		},
+		applyToEnvironment: (environment) => environment.name === "astro",
+		resolveId: {
+			filter: { id: /^virtual:astro:pages$/ },
+			handler: () => id,
+		},
+		load: {
+			filter: { id: new RegExp(`^${id}$`) },
+			handler: () => "export const pageMap = new Map();",
 		},
 	};
 }
