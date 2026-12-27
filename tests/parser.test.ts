@@ -3513,15 +3513,30 @@ Object.freeze(menu);`,
 			}
 		});
 
-		test("</p> ends SVG and MathML, up to an element whose content is HTML", async () => {
-			const parsed =
-				await parse(`<svg><g><Fragment set:html="</p>" /><a id="after-p"></a></g></svg>
-<svg><foreignObject><math><Fragment set:html="</p>" /></math></foreignObject><a id="outside"></a></svg>`);
+		test("</p> and </br> end SVG and MathML, up to an element whose content is HTML", async () => {
+			for (const tag of ["</p>", "</br>"]) {
+				const parsed =
+					await parse(`<svg><g><Fragment set:html="${tag}" /><a id="after"></a></g></svg>
+<svg><foreignObject><math><Fragment set:html="${tag}" /></math></foreignObject><a id="outside"></a></svg>`);
+				expect(
+					parsed.bindings.map((b) => [b.propName, b.domTypes, b.isNullable]),
+					tag,
+				).toEqual([
+					["after", [dom("a")], false],
+					["outside", [dom("a", "svg")], false],
+				]);
+			}
+		});
+
+		test("<image> is <img> in HTML, and SVG's own in SVG", async () => {
+			const parsed = await parse(
+				`<image id="html"></image><svg><image id="svg"></image></svg>`,
+			);
 			expect(
-				parsed.bindings.map((b) => [b.propName, b.domTypes, b.isNullable]),
+				parsed.bindings.map((b) => [b.propName, b.tagNames, b.domTypes]),
 			).toEqual([
-				["afterP", [dom("a")], false],
-				["outside", [dom("a", "svg")], false],
+				["html", ["img"], [dom("img")]],
+				["svg", ["image"], [dom("image", "svg")]],
 			]);
 		});
 

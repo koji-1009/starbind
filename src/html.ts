@@ -187,15 +187,16 @@ function takesHtml(element: OpenElement | undefined, tag: string): boolean {
 }
 
 /**
- * The element a start tag makes. `tag` is in lower case, and `attrs` maps the names of its
- * attributes, in lower case, to their values as written (null when set at run time).
+ * The element a start tag makes. `written`, its name, is in lower case, and `attrs` maps the
+ * names of its attributes, in lower case, to their values as written (null when set at run time).
  */
 export function start(
 	open: OpenElements,
-	tag: string,
+	written: string,
 	attrs: ReadonlyMap<string, string | null>,
 	selfClosing: boolean,
 ): Placed {
+	let tag = written;
 	let rest = open;
 	const current = open.at(-1);
 	if (!takesHtml(current, tag)) {
@@ -215,6 +216,8 @@ export function start(
 		}
 		rest = leave(open);
 	}
+	// The parser reads `<image>` as `<img>`, but in SVG and MathML.
+	if (tag === "image") tag = "img";
 	const ns: Namespace =
 		tag === "svg" ? "svg" : tag === "math" ? "mathml" : "html";
 	const closed = ns === "html" ? VOID_ELEMENTS.has(tag) : selfClosing;
@@ -229,11 +232,11 @@ export function start(
 
 /**
  * The open elements after an end tag, `tag` in lower case. Among SVG and MathML elements it
- * closes the nearest of that name, and `</p>` closes them as an HTML start tag does; in HTML,
- * the nearest HTML element of that name, as in markup whose end tags match its start tags.
+ * closes the nearest of that name, and `</p>` and `</br>` close them as an HTML start tag does; in
+ * HTML, the nearest HTML element of that name, as in markup whose end tags match its start tags.
  */
 export function end(before: OpenElements, tag: string): OpenElements {
-	const open = tag === "p" ? leave(before) : before;
+	const open = tag === "p" || tag === "br" ? leave(before) : before;
 	for (let i = open.length - 1; i >= 0; i--) {
 		const element = open[i] as OpenElement;
 		if (element.ns === "html") break;
