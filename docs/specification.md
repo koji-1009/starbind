@@ -351,6 +351,16 @@ These are not build-time constants:
 
 What throws, as JavaScript would (reading a property of `null`, `2n + 1`, `"a" in "b"`), is not a build-time constant either: it is left to run time, where it fails the render (`id={2n + 1}` is bound as the function `ui.value(value)`). In a build, so is what waits for a promise that nothing settles (`await Promise.race([])`).
 
+### Shared state written as a template renders
+
+This is an exception to every rule here, and to what [Diagnostics](diagnostics.md) says is certain. **Shared state** is what code reaches beyond the values it makes and the names its template declares: a property of `globalThis`, of an object of the standard library (`Math`, `URL`), of an imported component or of `import.meta`. On the server it outlives the render and is shared by every request, so what it holds depends on what rendered before, which the build does not decide.
+
+Where a `{…}` or a frontmatter writes shared state, what a template reads of it is not supported: it may be taken as known, with a value written in another way a test may go, or by another template. An element that depends on it may then be required where it may be absent, or not bound where it may render, and an id may be reported as rendered twice where it is not:
+
+- `{[a ? (globalThis.n = 1, "") : "", globalThis.n === 1 && <p id="x" />]}`: `x` is required, though it is absent when `a` is false.
+
+What does not read shared state that rendering writes is not affected. Pass a value to a component as a prop, and share one within a request through `Astro.locals`.
+
 ### Classes
 
 A class the frontmatter or a module declares (`class Ids {}`, `export class`, `const Ids = class {}`) renders its code, which is not a constant. Its `static readonly` properties, read as an object's (`Ids.toast`), are its values, fixed as the class is defined. In a static initializer, the class's name and `this` have the static properties defined before it, readonly or not, and `#private` ones too, with the values they were defined with (``static readonly toast = `${Ids.prefix}-toast` ``, `this.#prefix`).

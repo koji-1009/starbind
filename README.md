@@ -78,6 +78,7 @@ A component's module is named by its path under `srcDir`, without `.astro`: `src
 - Checking how pages and components combine components beyond ids rendered twice for certain: components chosen by values that are not [build-time constants](https://github.com/koji-1009/starbind/blob/main/docs/guide.md#build-time-constants) or rendered by a framework, and ids that only some renders repeat.
 - Files other than `.astro` under `srcDir`: framework components (`.jsx`, `.vue`, `.svelte`, …), Markdown and MDX. Nor a package's components, where `srcDir` holds `node_modules`.
 - Following `<ClientRouter />` navigations: `bind` has to be called again for each page, and only on pages that render the component ([`bind`](https://github.com/koji-1009/starbind/blob/main/docs/guide.md#bind)).
+- Templates that read shared state that rendering writes, such as a property of `globalThis` a frontmatter assigns: their types and diagnostics may be wrong ([Shared state](https://github.com/koji-1009/starbind/blob/main/docs/specification.md#shared-state-written-as-a-template-renders)).
 - Events, state and rendering: starbind changes neither the template nor the HTML it renders.
 
 ## What ships to the browser

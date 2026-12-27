@@ -1,6 +1,6 @@
 # Diagnostics
 
-starbind reports a diagnostic where a template's types would not match what it renders, or where a template, on its own or with the components it renders, renders the same id twice for certain. For the exact rules, see the [specification](specification.md#ids-rendered-twice).
+starbind reports a diagnostic where a template's types would not match what it renders, or where a template, on its own or with the components it renders, renders the same id twice for certain. For the exact rules, see the [specification](specification.md#ids-rendered-twice). The exception is a template that reads [shared state written as a template renders](specification.md#shared-state-written-as-a-template-renders), such as a property of `globalThis`: an id may be reported there that does not render twice.
 
 Each diagnostic names its file and line:
 
