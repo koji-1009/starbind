@@ -77,8 +77,6 @@ interface Context {
 	page: boolean | "component";
 	/** The files of the components rendering, outermost first. */
 	ancestry: string[];
-	/** What renders it and each value in it: Astro's container keeps a route for each render. */
-	container: Container;
 	route: Route | null;
 }
 const context = new AsyncLocalStorage<Context>();
@@ -193,10 +191,15 @@ interface Runtime {
 	Fragment: unknown;
 }
 
-/** What renders a component to a string: Astro's container. */
-interface Container {
+/** What renders a component to a string: a renderer of Astro's runtime (`createRenderer`). */
+interface AstroRenderer {
 	renderToString(component: unknown, options: object): Promise<string>;
 }
+
+/** Resolves a module as the app's Astro does. */
+const ofAstro = createRequire(import.meta.resolve("astro"));
+/** What `Astro.generator` is with the app's Astro. */
+const GENERATOR = `Astro v${ofAstro("astro/package.json").version}`;
 
 /** The request's result, as the compiler names it in a component's function and in a slot's. */
 const REQUEST = "$$result";
@@ -305,7 +308,7 @@ export class Renderer {
 	readonly #frames: Frame[] = [];
 	// Set by `start`, from the module runner the templates run in.
 	runtime!: Runtime;
-	#container!: () => Promise<Container>;
+	#astro!: AstroRenderer;
 	#valueComponent: unknown;
 
 	constructor(dependencies: Dependencies) {
@@ -325,19 +328,22 @@ export class Renderer {
 	}
 
 	/**
-	 * Loads Astro's runtime and container through the module runner, as Vite runs them: the
-	 * templates the runner runs then import that runtime.
+	 * Loads Astro's runtime through the module runner, as Vite runs it: the templates the runner
+	 * runs then import that runtime.
 	 */
-	async start(runner: ModuleRunner, astroConfig: AstroConfig) {
-		const [runtime, { experimental_AstroContainer }] =
-			await this.realm.natively(() =>
-				Promise.all([
-					runner.import("astro/compiler-runtime"),
-					runner.import("astro/container"),
-				]),
-			);
+	async start(runner: ModuleRunner, { site }: AstroConfig) {
+		const [runtime, { createRenderer }] = await this.realm.natively(() =>
+			Promise.all([
+				runner.import("astro/compiler-runtime"),
+				runner.import("@astrojs/runtime"),
+			]),
+		);
 		this.runtime = runtime;
-		this.#container = () => experimental_AstroContainer.create({ astroConfig });
+		this.#astro = createRenderer({
+			site,
+			// Where a page would load what it hydrates from, which no element's id depends on.
+			resolve: async (specifier: string) => specifier,
+		});
 		this.#valueComponent = runtime.createComponent(((
 			_: unknown,
 			props: { value: unknown },
@@ -347,10 +353,14 @@ export class Renderer {
 	/** Renders a component: its HTML, marked. */
 	async render(component: unknown, page: Context["page"], route: Route | null) {
 		this.nests = false;
-		const container = await this.#container();
-		return context.run({ page, ancestry: [], route, container }, () =>
-			container.renderToString(component, {}),
+		return context.run({ page, ancestry: [], route }, () =>
+			this.#toString(component),
 		);
+	}
+
+	/** Renders a component as part of a page, without the doctype a page starts with. */
+	#toString(component: unknown, props = {}): Promise<string> {
+		return this.#astro.renderToString(component, { props, partial: true });
 	}
 
 	/**
@@ -359,9 +369,8 @@ export class Renderer {
 	 * was made (`Waits`).
 	 */
 	#renderValue(value: unknown, place?: number): Promise<string | null> {
-		const { container } = context.getStore() as Context;
 		return this.realm.waits.for<string | null>(
-			container.renderToString(this.#valueComponent, { props: { value } }),
+			this.#toString(this.#valueComponent, { value }),
 			() => null,
 			place,
 		);
@@ -682,9 +691,16 @@ export class Renderer {
 		// A result is one request's: each `{…}`, where a component's tag is, renders in its own.
 		const create = result.createAstro as (...args: unknown[]) => object;
 		result.createAstro = (...args: unknown[]) => {
-			const astro = create.apply(result, args);
+			const { props, self, ...page } = create.apply(result, args) as {
+				props: unknown;
+				self: unknown;
+			};
+			// As in a page, where the rest is of the page's, not the object's own.
+			const astro = Object.assign(Object.create(page), { props, self });
 			const ctx = context.getStore() as Context;
 			const known: Record<PropertyKey, unknown> = {
+				// The runtime names its own version.
+				generator: GENERATOR,
 				...(ctx.page ? ctx.route : {}),
 				...(ctx.ancestry.length === 1 ? { props: opaque({}) } : {}),
 				...(!ctx.page || (ctx.page === "component" && ctx.ancestry.length === 1)
@@ -692,7 +708,7 @@ export class Renderer {
 					: {}),
 			};
 			const own = (key: PropertyKey) =>
-				["props", "slots", "site", "generator", "self"].includes(key as string);
+				["props", "slots", "site", "self"].includes(key as string);
 			return new Proxy(astro, {
 				get: (target, key) =>
 					key in known
@@ -1366,10 +1382,11 @@ export const templateEnvironment = ({ environments }: ViteDevServer) =>
 /**
  * Gives Astro's own environment what the templates find only in `ssr`: how it resolves imports,
  * and its `define`, where Node runs `ssr` too; else only the names of the modules built into its
- * runtime, which Node does not have, so that what they hold is not known; and the pages Astro's
- * container reads, of which there are none, as it renders one component. Its modules are as in an
- * app without an adapter, not bundled: the bundle Cloudflare's asks for is made once the server
- * listens, and has another copy of Astro's runtime than the templates ran with before.
+ * runtime, which Node does not have, so that what they hold is not known; and the pages the app's
+ * manifest reads (`astro:actions`, `astro:config/server`), of which there are none, as Astro gives
+ * them only to the environments that serve or build pages. Its modules are as in an app without an
+ * adapter, not bundled: the bundle Cloudflare's asks for is made once the server listens, and has
+ * another copy of Astro's runtime than the templates ran with before.
  */
 export function astroEnvironment(): Plugin {
 	const id = "\0starbind-pages";
@@ -1424,14 +1441,13 @@ export function compiledTemplates(compiled: Compiled): Plugin {
 
 /** A module as the app's Astro resolves it: its Vite, its compiler. */
 export function fromAstro(specifier: string) {
-	const astro = createRequire(import.meta.resolve("astro"));
-	return import(pathToFileURL(astro.resolve(specifier)).href);
+	return import(pathToFileURL(ofAstro.resolve(specifier)).href);
 }
 
 /**
  * Runs the templates in an environment of a server (`templateEnvironment`) with the Vite and
- * compiler of the app's Astro, in a container made with its config; `compiled` holds what
- * Astro's compile wrote for them (`compiledTemplates`).
+ * compiler of the app's Astro, and the `site` of its config; `compiled` holds what Astro's
+ * compile wrote for them (`compiledTemplates`).
  */
 export async function openTemplates(
 	environment: RunnableDevEnvironment,

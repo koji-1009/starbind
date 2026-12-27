@@ -3941,6 +3941,33 @@ const url = import.meta.resolve("astro/package.json");
 			}
 		});
 
+		test("a template may import the modules of Astro that read the app's manifest", async () => {
+			for (const [name, module] of [
+				["actions", "astro:actions"],
+				["site", "astro:config/server"],
+				["experimental_AstroContainer", "astro/container"],
+			]) {
+				const parsed = await parse(`---
+import { ${name} } from "${module}";
+---
+<p id="x" title={typeof ${name}}></p>`);
+				expect(
+					parsed.bindings.map((b) => [idOf(b), b.isNullable]),
+					module,
+				).toEqual([["x", false]]);
+			}
+		});
+
+		test("the properties `Astro` has of its own are those it has in a page", async () => {
+			const parsed = await parse(
+				`<p id={Object.keys(Astro).join("-")}></p><p id={\`url-\${Object.hasOwn(Astro, "url")}\`}></p>`,
+			);
+			expect(ids(parsed)).toEqual([
+				["propsSelf", "props-self"],
+				["urlFalse", "url-false"],
+			]);
+		});
+
 		test("an `id` a test not known decides is set at run time, also on an element a string names", async () => {
 			const parsed = await parse(`---
 const Tag = "div";
