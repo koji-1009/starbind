@@ -3790,7 +3790,136 @@ const order = () => 0;
 			]);
 		});
 
-		test("a `Boolean` the template declares is not JavaScript's: what an array filtered by it gives is not known", async () => {
+		test("what a test in a `{…}` changes is read by what follows it, each way the test goes", async () => {
+			const each = Array.from({ length: 3 }, (_, i) => `f.c${i} && "c${i}"`);
+			for (const [source, bound] of [
+				// Which value it has is that of the way the item before went.
+				[
+					`[(globalThis.n = a ? 1 : 2, ""), globalThis.n === 2 && <p id="x"></p>]`,
+					[["x", true]],
+				],
+				[
+					`[(globalThis.n = a ? 1 : 2, ""), globalThis.n === 1 && <p id="x"></p>]`,
+					[["x", true]],
+				],
+				[
+					`[[(globalThis.n = a ? 1 : 2, "")], [globalThis.n === 1 && <p id="x"></p>]]`,
+					[["x", true]],
+				],
+				[
+					`[a && void (globalThis.k = 1), globalThis.k === 1 && <p id="x"></p>].filter(Boolean)`,
+					[["x", true]],
+				],
+				[
+					`[a && Object.assign(globalThis, { o: 1 }), globalThis.o === 1 && <p id="x"></p>]`,
+					[["x", true]],
+				],
+				[
+					`[a && [1].forEach((x) => Object.assign(globalThis, { e: x })), globalThis.e === 1 && <p id="x"></p>]`,
+					[["x", true]],
+				],
+				[
+					`[a && [globalThis].map((g) => g.Object.assign(g, { l: 1 })), globalThis.l === 1 && <p id="x"></p>]`,
+					[["x", true]],
+				],
+				[
+					`[a && [globalThis].concat([]).forEach(b ? f : f), <p id="x"></p>]`,
+					[["x", true]],
+				],
+				[
+					`[a && [[globalThis]].at(0).forEach((g) => Object.assign(g, { r: 1 })), globalThis.r === 1 && <p id="x"></p>]`,
+					[["x", true]],
+				],
+				[
+					`[a && (b ? [1] : [1]).slice().forEach((x) => Object.assign(globalThis, { z: x })), globalThis.z === 1 && <p id="x"></p>]`,
+					[["x", true]],
+				],
+				[
+					`[...(a ? [(globalThis.s = 1, "")] : [(globalThis.s = 2, "")]),globalThis.s === 1 && <p id="x"></p>]`,
+					[["x", true]],
+				],
+				// In a call that is not known.
+				[
+					`(f(a && (globalThis.c = 1)) && false, globalThis.c === 1 && <p id="x"></p>)`,
+					[["x", true]],
+				],
+				// In an array of its own.
+				[
+					`[[a && (globalThis.m = 1)].filter(Boolean).map(f), globalThis.m === 1 && <p id="x"></p>]`,
+					[["x", true]],
+				],
+				// In what is not known, though it is text.
+				[
+					`[a && void [2].forEach((x) => { globalThis.t = x; }), globalThis.t === 2 && <p id="x"></p>].filter(Boolean)`,
+					[["x", true]],
+				],
+				[
+					`[a && void [2].forEach((x) => Object.assign(globalThis, { v: x })), globalThis.v === 2 && <p id="x"></p>].filter(Boolean)`,
+					[["x", true]],
+				],
+				[
+					`[[a && (globalThis.w = 1)].join(), globalThis.w === 1 && <p id="x"></p>]`,
+					[["x", true]],
+				],
+				[
+					`[[a && Object.assign(globalThis, { y: 1 })].join(), globalThis.y === 1 && <p id="x"></p>]`,
+					[["x", true]],
+				],
+				// What changes nothing leaves the items apart.
+				[
+					`[a && [${each}].filter(Boolean).join(" ").trim(), f && Math.max(1, 2), f(a), a ? <p id="x"></p> : <p id="x"></p>]`,
+					[["x", true]],
+				],
+			] as const) {
+				const parsed = await parse(`---
+const { a, f } = Astro.props;
+---
+{${source}}`);
+				expect(
+					parsed.bindings.map((b) => [b.propName, b.isNullable]),
+					source,
+				).toEqual(bound);
+			}
+		});
+
+		test("many tests in an array are read in time in proportion to them where its items call what changes nothing", async () => {
+			for (const call of [
+				`f.name.trim()`,
+				`Object.keys({ k: 1 }).map((k) => <i>{k}</i>)`,
+				`["b"].concat("c").toSorted().join("-").toUpperCase()`,
+				`\`t\`.split("").map(String)`,
+				`"text".slice(1).trim()`,
+				`f(1)`,
+			]) {
+				const items = Array.from(
+					{ length: 40 },
+					(_, i) => `f.c${i} && (${call})`,
+				);
+				const parsed = await parse(`---
+const { f } = Astro.props;
+---
+{[<p id="x"></p>, ${items}]}`);
+				expect(
+					parsed.bindings.map((b) => [b.propName, b.isNullable]),
+					call,
+				).toEqual([["x", false]]);
+			}
+		});
+
+		test("an array filtered by `Boolean` has no item that is `0`, which Astro renders", async () => {
+			const parsed = await parse(`---
+const { a } = Astro.props;
+const ZERO = 0;
+---
+<Fragment set:html="<!-- -" />{[ZERO, a ? 0 : "", ...[0]].filter(Boolean)}<Fragment set:html="->" /><p id="p"></p>
+{[].filter(Boolean)}<b id="b"></b>`);
+			expect(parsed.bindings.map((b) => [b.propName, b.isNullable])).toEqual([
+				["p", false],
+				["b", false],
+			]);
+		});
+
+		test("a `Boolean` the template declares is not JavaScript's:what an array filtered by it gives is not known", async () => {
 			const parsed = await parse(`---
 const { a } = Astro.props;
 const Boolean = (x) => !x;

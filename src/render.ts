@@ -154,6 +154,10 @@ interface Frame {
 	fork: number | undefined;
 	/** Whether a call runs that is not known, whichever way the tests in it go: none is forked on. */
 	calls: boolean;
+	/** Whether an array runs whose items may change what others read: they go each way together. */
+	together: boolean;
+	/** Whether what is not known in such an array leaves it all not known, as what it may change. */
+	strict: boolean;
 	/** Whether text not known is in what it gives. */
 	text: boolean;
 }
@@ -194,6 +198,14 @@ const isAnyUnknown = (functions: () => unknown[]): boolean =>
 		() => functions().some(isOpaque),
 		() => true,
 	);
+
+/** The methods that call what they are passed, of those that change nothing (`Realm.pure`). */
+const CALLS_PASSED =
+	/^(every|filter|find|findIndex|findLast|findLastIndex|flatMap|forEach|map|reduce|reduceRight|replace|replaceAll|some|toSorted)$/;
+
+/** Code that gives no function, or one written there. */
+const NO_NAMED_FUNCTION =
+	/^(Array|ArrowFunction|Function|Object)Expression$|^(Literal|TemplateLiteral)$/;
 
 /** The methods of an array that give an array. */
 const GIVES_ARRAY =
@@ -247,12 +259,29 @@ function passedTo(node: Node): Node[] | null {
 	);
 }
 
-/** Whether code gives a primitive, whatever is not known in it: `join` of an array gives text. */
-function isPrimitive(node: Node): boolean {
+/**
+ * Code whose methods are those of what some code gives, without running it: `[]`, `""`, or a name.
+ * Null for other code. What the code calls is read on its own (`stillIf`): `slice` gives an array
+ * or a string, and a string has no method that changes it.
+ */
+function likeOf(node: Node, text: (name: Node) => string): string | null {
+	if (isName(node)) return text(node);
+	if (node.type === "ArrayExpression") return "[]";
+	if (node.type === "TemplateLiteral" || typeof node.value === "string")
+		return '""';
 	const method = methodOf(node);
-	return (
-		PRIMITIVE.has(node.type) || (method?.name === "join" && isArray(method.on))
-	);
+	if (method === null) return null;
+	if (method.name === "join") return '""';
+	const { on, name } = method;
+	if (on.name === "Object" || name === "split") return "[]";
+	const like = likeOf(on, text);
+	return like === '""' ? like : like && GIVES_ARRAY.test(name) ? "[]" : null;
+}
+
+/** Whether code joins an array, which gives text whatever is not known in it. */
+function isJoin(node: Node): boolean {
+	const method = methodOf(node);
+	return method?.name === "join" && isArray(method.on);
 }
 
 /** Whether code is a name, or a property of one by its name: reading it again changes nothing. */
@@ -522,6 +551,8 @@ export class Renderer {
 				used: new Set(),
 				fork: undefined,
 				calls: false,
+				together: false,
+				strict: false,
 				text: false,
 			};
 			this.#frames.push(frame);
@@ -563,6 +594,24 @@ export class Renderer {
 			}),
 		);
 		return mark("m") + parts.join("") + mark("M");
+	}
+
+	/**
+	 * Whether code that reads some functions, and no more than reads, changes nothing: each is one
+	 * that changes nothing, or is not known, and so is not called. One that throws is not read.
+	 */
+	#isStill(reads: (() => unknown)[]): boolean {
+		return reads.every((read) =>
+			attempt(
+				() => {
+					const fn = read();
+					return (
+						typeof fn !== "function" || isOpaque(fn) || this.realm.pure.has(fn)
+					);
+				},
+				() => true,
+			),
+		);
 	}
 
 	readonly #helpers = {
@@ -621,28 +670,74 @@ export class Renderer {
 		},
 		/**
 		 * Runs a call with tests in it. `functions` gives those it calls whichever way the tests go:
-		 * where one is not known, nor is the call.
+		 * where one is not known, nor is the call, unless a test decides what it changes (`still`).
 		 */
-		call: (functions: () => unknown[], fn: () => unknown) => {
+		call: (
+			functions: () => unknown[],
+			still: (() => unknown)[],
+			fn: () => unknown,
+		) => {
 			const frame = this.#frames.at(-1) as Frame;
 			const { calls } = frame;
-			frame.calls ||= isAnyUnknown(functions);
+			frame.calls ||= this.#isStill(still) && isAnyUnknown(functions);
 			try {
 				return fn();
 			} finally {
 				frame.calls = calls;
 			}
 		},
+		/** An array whose items are each a `{…}`, if they change nothing (`still`). */
+		array: (
+			still: (() => unknown)[] | null,
+			isFiltered: boolean,
+			fn: () => unknown,
+		) => {
+			const frame = this.#frames.at(-1) as Frame;
+			const { together, strict } = frame;
+			if (still === null || !this.#isStill(still)) {
+				frame.together = true;
+				frame.strict ||= isFiltered;
+			}
+			try {
+				return fn();
+			} finally {
+				Object.assign(frame, { together, strict });
+			}
+		},
+		/** A `{…}` in another, or code of the other's where that must go each way with the rest of it. */
+		inner: (
+			k: number,
+			fn: () => unknown,
+			scope: object,
+			passed?: () => unknown[],
+			still: (() => unknown)[] = [],
+		) =>
+			(this.#frames.at(-1) as Frame).together || !this.#isStill(still)
+				? fn()
+				: this.#helpers.hole(k, fn, scope, passed),
 		/** The `Boolean` an array's items are filtered by; not known if it is the template's own. */
 		boolean: (read: () => unknown) =>
 			read() === this.realm.helpers.Boolean ? Boolean : unknown(),
 		/** `isText`: whether the value, where it is not known, is a primitive. */
 		text: (isText: () => boolean, fn: () => unknown) =>
 			attempt(fn, () => {
-				if (!isText()) unknown();
-				(this.#frames.at(-1) as Frame).text = true;
+				const frame = this.#frames.at(-1) as Frame;
+				if (frame.strict || !isText()) unknown();
+				frame.text = true;
 				return TEXT;
 			}),
+		/** The text of an array joined: where not known, each way the tests in it go, if `still`. */
+		joined: (still: (() => unknown)[], fn: () => unknown) => {
+			if (!this.#isStill(still)) return fn();
+			const frame = this.#frames.at(-1) as Frame;
+			const { calls, strict } = frame;
+			Object.assign(frame, { calls: true, strict: false });
+			try {
+				return this.#helpers.text(() => true, fn);
+			} finally {
+				Object.assign(frame, { calls, strict });
+			}
+		},
 		isText: (read: () => unknown) => this.realm.isText(read),
 		/** What a `const` is bound to: its value, or a primitive not known, if each it may have is one. */
 		value: (k: number, fn: () => unknown) => {
@@ -1015,6 +1110,12 @@ export class Renderer {
 				"ChainExpression",
 				"ConditionalExpression",
 				"LogicalExpression",
+				"AssignmentExpression",
+				"UpdateExpression",
+				"UnaryExpression",
+				"NewExpression",
+				"ForInStatement",
+				"ForOfStatement",
 				"Property",
 				"TaggedTemplateExpression",
 			],
@@ -1162,7 +1263,7 @@ export class Renderer {
 			}) - 1;
 		/** The function that tells whether what a `{…}` writes is text; `null` where it may not be. */
 		const textIf = (node: Node): string => {
-			if (isPrimitive(node)) return "()=>true";
+			if (PRIMITIVE.has(node.type) || isJoin(node)) return "()=>true";
 			if (node.type === "Identifier") return `()=>$sb.isText(()=>${node.name})`;
 			return (node.callee as Node | undefined)?.name === "String" &&
 				node.type === "CallExpression"
@@ -1223,11 +1324,12 @@ export class Renderer {
 			)
 				inHole = null;
 			if (reads === "html") {
-				const text = textIf(code);
-				if (text !== "null")
-					edits.wrap(code.start, code.end, `$sb.text(${text},()=>(`, "))");
+				const text = isJoin(code) ? stillIf([code]) : textIf(code);
+				const helper = isJoin(code) ? "joined" : "text";
+				if (text && text !== "null")
+					edits.wrap(code.start, code.end, `$sb.${helper}(${text},()=>(`, "))");
 				// Astro renders the text of a primitive, not markup in what makes it.
-				if (isPrimitive(code)) inHole = reads = null;
+				if (PRIMITIVE.has(code.type)) inHole = reads = null;
 			}
 			arounds.push({ code, inHole, shadowed, reads });
 		};
@@ -1260,12 +1362,13 @@ export class Renderer {
 			const text = reads === "html" ? textIf(test) : "null";
 			guard(test, `$sb.test(${test.end},${text},`);
 			put(test, inHole, shadowed, operator === "??" ? "nullish" : "truth");
-			inHole.tests.set(test.end, {
-				test,
-				// `a && X` renders `a` when `a` is falsy; `a || X`, `a ?? X` and `a ? X : Y`
-				// render what they write first when it is truthy.
-				first: operator !== "&&",
-			});
+			for (let hole: Hole | null = inHole; hole; hole = hole.outer)
+				hole.tests.set(test.end, {
+					test,
+					// `a && X` renders `a` when `a` is falsy; `a || X`, `a ?? X` and `a ? X : Y`
+					// render what they write first when it is truthy.
+					first: operator !== "&&",
+				});
 			for (const n of values) put(n, inHole, shadowed, reads);
 		});
 		const onScope = (namesOf: (node: Node) => string[]) =>
@@ -1276,13 +1379,64 @@ export class Renderer {
 		const onFunction = onScope(namesDeclaredBy);
 		const tests = all("ConditionalExpression", "LogicalExpression");
 		const chains = all("ChainExpression");
+		const calls = all("CallExpression");
+		/** What changes something, or may. */
+		const changes = [
+			...all(
+				"AssignmentExpression",
+				"UpdateExpression",
+				"NewExpression",
+				"ForInStatement",
+				"ForOfStatement",
+			),
+			...all("UnaryExpression").filter((n) => n.operator === "delete"),
+			...all("TaggedTemplateExpression").filter((t) => !run.includes(t)),
+		];
+		const textOf = (node: Node) => edits.code.slice(node.start, node.end);
+		/**
+		 * The code of the functions some code calls, which changes nothing if they do not (`#isStill`);
+		 * null if it may, or calls what is not read without running it.
+		 */
+		const stillIf = (codes: Node[]): string | null => {
+			const inThem = (nodes: Node[]) =>
+				nodes.filter((n) => codes.some((code) => isIn(n, code)));
+			if (inThem(changes).length > 0) return null;
+			// What only the code itself gives a value.
+			const own = new Set(inThem(functions).flatMap(namesDeclaredBy));
+			const isOwn = (node: Node): boolean =>
+				node.type === "MemberExpression"
+					? isOwn(node.object as Node)
+					: own.has(node.name as string);
+			const reads = new Set<string>();
+			for (const call of inThem(calls)) {
+				if (runtimeName(call.callee)) continue;
+				const callee = calledBy(call);
+				if (isFunction(callee)) continue;
+				const method = methodOf(call);
+				const like = method && likeOf(method.on, textOf);
+				if (!isName(callee) && !like) return null;
+				const passed = CALLS_PASSED.test(method?.name ?? "")
+					? (call.arguments as Node[]).filter(
+							(a) => !NO_NAMED_FUNCTION.test(a.type),
+						)
+					: [];
+				if (!passed.every(isName)) return null;
+				const named = [...(isName(callee) ? [callee] : []), ...passed];
+				if (named.some(isOwn)) return null;
+				for (const name of named) reads.add(textOf(name));
+				if (!isName(callee)) reads.add(`${like}.${method?.name}`);
+			}
+			return `[${[...reads].map((read) => `()=>${read}`).join()}]`;
+		};
+		/** What a call calls (`(0, X.f)()` calls `X.f`). */
+		const calledBy = ({ callee }: Node) =>
+			((callee as Node).expressions as Node[] | undefined)?.at(-1) ??
+			(callee as Node);
 		/** The code that gives those of some functions the build may not know; null if none is one. */
 		const functionsOf = (nodes: Node[]) => {
 			if (nodes.some(isFunction)) return "$sb.unknown";
 			const names = nodes.filter(isName);
-			return names.length > 0
-				? `()=>[${names.map((n) => edits.code.slice(n.start, n.end)).join()}]`
-				: null;
+			return names.length > 0 ? `()=>[${names.map(textOf).join()}]` : null;
 		};
 		/**
 		 * Has a call with tests in it run knowing the functions it calls whichever way the tests go:
@@ -1293,14 +1447,15 @@ export class Renderer {
 			if (!inHole || runtimeName(node.callee)) return;
 			const args = node.arguments as Node[];
 			const method = methodOf(node);
-			// Of an array filtered by `Boolean`, Astro renders what it would of the array.
+			// Of an array filtered by `Boolean`, Astro renders what it would of the array, but `0`.
 			if (
 				reads === "html" &&
 				method?.name === "filter" &&
-				method.on.type === "ArrayExpression" &&
+				(method.on.elements as unknown[] | undefined)?.length &&
 				args[0]?.name === "Boolean"
 			) {
 				edits.wrap(args[0].start, args[0].end, "$sb.boolean(()=>", ")");
+				filtered.add(method.on);
 				put(method.on, inHole, shadowed, reads);
 				return;
 			}
@@ -1311,6 +1466,8 @@ export class Renderer {
 				awaits(node)
 			)
 				return;
+			const still = stillIf([node]);
+			if (!still) return;
 			const passed =
 				reads === "html" ? functionsOf(passedTo(node) ?? []) : null;
 			if (passed) {
@@ -1318,15 +1475,13 @@ export class Renderer {
 				edits.wrap(
 					node.start,
 					node.end,
-					`$sb.hole(${k},()=>(`,
-					`),$$scope,${passed})`,
+					`$sb.inner(${k},()=>(`,
+					`),$$scope,${passed},${still})`,
 				);
 				put(node, this.holes[k] as Hole, shadowed);
 				return;
 			}
-			const callee = node.callee as Node;
-			const called =
-				(callee.expressions as Node[] | undefined)?.at(-1) ?? callee;
+			const called = calledBy(node);
 			const hasItem =
 				method?.on.type === "ArrayExpression" &&
 				(method.on.elements as (Node | null)[]).some(
@@ -1338,20 +1493,44 @@ export class Renderer {
 				...(hasItem && CALLS.test(method.name) ? args.slice(0, 1) : []),
 			]);
 			if (functions)
-				edits.wrap(node.start, node.end, `$sb.call(${functions},()=>(`, "))");
+				edits.wrap(
+					node.start,
+					node.end,
+					`$sb.call(${functions},${still},()=>(`,
+					"))",
+				);
 		});
-		/** Has an item of an array Astro renders be a `{…}` of its own, but one it writes. */
-		const putItem = (item: Node, { inHole, shadowed }: Around) => {
+		/** The arrays filtered by `Boolean`. */
+		const filtered = new Set<Node>();
+		/**
+		 * Has an item of an array Astro renders be a `{…}` of its own, but one it writes. What a
+		 * `{…}` gives is a promise: `isFiltered`, it gives nothing for what `Boolean` leaves out.
+		 */
+		const putItem = (
+			item: Node,
+			{ inHole, shadowed }: Around,
+			isFiltered: boolean,
+		) => {
 			if (!inHole || /^(TaggedTemplateExpression|Literal)$/.test(item.type))
 				return put(item, inHole, shadowed, "html");
 			const k = newHole(inHole.at, inHole.attribute, null, inHole);
 			const hole = this.holes[k] as Hole;
 			if (item.type === "SpreadElement") {
 				const { start, end } = item.argument as Node;
-				edits.wrap(start, end, `[$sb.hole(${k},()=>[...(`, ")],$$scope)]");
+				edits.wrap(
+					start,
+					end,
+					`[$sb.inner(${k},()=>[...(`,
+					`)]${isFiltered ? ".filter((x)=>x)" : ""},$$scope)]`,
+				);
 				return put(item.argument as Node, hole, shadowed);
 			}
-			edits.wrap(item.start, item.end, `$sb.hole(${k},()=>(`, "),$$scope)");
+			edits.wrap(
+				item.start,
+				item.end,
+				`$sb.inner(${k},()=>(`,
+				`)${isFiltered ? '||""' : ""},$$scope)`,
+			);
 			put(item, hole, shadowed, "html");
 		};
 		const marking = new dependencies.Visitor({
@@ -1384,9 +1563,20 @@ export class Renderer {
 			}),
 			// Astro renders each item of an array.
 			ArrayExpression: on((node, around) => {
-				if (around.reads === "html")
-					for (const item of node.elements as (Node | null)[])
-						if (item) putItem(item, around);
+				if (around.reads !== "html") return;
+				const items = (node.elements as (Node | null)[]).filter((i) => !!i);
+				// Those whose tests may decide what others read.
+				const still = stillIf(
+					items.slice(0, -1).filter((i) => tests.some((t) => isIn(t, i))),
+				);
+				if (around.inHole && still !== "[]")
+					edits.wrap(
+						node.start,
+						node.end,
+						`$sb.array(${still},${filtered.has(node)},()=>(`,
+						"))",
+					);
+				for (const item of items) putItem(item, around, filtered.has(node));
 			}),
 			SequenceExpression: on((node, { inHole, shadowed, reads }) =>
 				put((node.expressions as Node[]).at(-1), inHole, shadowed, reads),
@@ -1473,7 +1663,6 @@ export class Renderer {
 		};
 
 		// What a component's tag gives, before the `{…}` the tag is in.
-		const calls = all("CallExpression");
 		for (const call of calls) {
 			const props = (call.arguments as Node[])[3];
 			if (
