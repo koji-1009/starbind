@@ -887,6 +887,22 @@ import T from "./T.astro";
 		).toEqual([twice("k", "p", "T.astro:1", "T", 4)]);
 	});
 
+	test("what an item of an array changes is read by the items after it, each way its tests go", async () => {
+		const page = (item: string) => ({
+			"C.astro": `---
+const { items, a } = Astro.props;
+---
+{[a && ${item}, items.length === 2 && <i id="x"></i>]}`,
+			"page.astro": `---
+import C from "./C.astro";
+const { a } = Astro.props;
+---
+<C a={a} items={[1]} /><b id="x"></b>`,
+		});
+		expect(await check(page("items.push(1)"))).toEqual([]);
+		expect(await check(page("[1].map((x) => items.push(x))"))).toEqual([]);
+	});
+
 	test("`Astro.slots.has` tells whether the page passes the slot", async () => {
 		expect(
 			await check({

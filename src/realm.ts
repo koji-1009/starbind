@@ -125,6 +125,9 @@ export function opaque(value: object): object {
 
 /** A value not known, a prop's or a name's: reading it is not known. */
 export const NOT_KNOWN = opaque({});
+/** Whether a value is a function known only as itself: calling it is not known. */
+export const isOpaque = (value: unknown) =>
+	typeof value === "function" && views.has(value);
 /** A primitive not known, a name's: reading it is not known, but for `isText`. */
 export const SOME_TEXT = opaque({});
 
@@ -730,6 +733,10 @@ export interface Dependencies {
 	compiled(id: string): Compile;
 }
 
+/** The methods of an array that do not change it. */
+const CHANGES_NOTHING =
+	/^(at|concat|entries|every|filter|find(Last)?(Index)?|flat(Map)?|forEach|includes|(lastI|i)ndexOf|join|keys|map|reduce(Right)?|slice|some|to(Reversed|Sorted|Spliced)|values|with)$/;
+
 /** The realm the server's modules run in, with what the build does not decide taken out. */
 export class Realm {
 	readonly context = vm.createContext(
@@ -757,6 +764,8 @@ export class Realm {
 			return value;
 		},
 	};
+	/** JavaScript's own functions that change nothing but through a function they are passed. */
+	readonly pure: Set<unknown>;
 	readonly waits = new Waits();
 	/** The modules run, by their ids. */
 	readonly modules = new Map<string, Module>();
@@ -773,6 +782,20 @@ export class Realm {
 		this.#global = global;
 		global.$sb = this.helpers;
 		this.helpers.String = global.String;
+		this.helpers.Boolean = global.Boolean;
+		this.pure = new Set(
+			[
+				{ holder: global, names: /^(String|Number|Boolean|is(NaN|Finite))$/ },
+				{ holder: global.Math, names: /./ },
+				{ holder: global.Object, names: /^(keys|values|entries)$/ },
+				{ holder: global.String.prototype, names: /./ },
+				{ holder: global.Array.prototype, names: CHANGES_NOTHING },
+			].flatMap(({ holder, names }) =>
+				Object.getOwnPropertyNames(holder)
+					.filter((name) => names.test(name))
+					.map((name) => holder[name]),
+			),
+		);
 		// What gives another value for the same arguments: chance, the clock and the machine's time
 		// zone, the locale.
 		// Node has `Temporal` from 26.

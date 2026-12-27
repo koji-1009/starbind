@@ -2505,6 +2505,8 @@ const { show, kind } = Astro.props;
 			`{typeof label}`,
 			`{label++}`,
 			`{[label + 1, String(label)]}`,
+			`{[label, label.name].join()}`,
+			`{[label].map((x) => x.name).filter(Boolean).join(", ")}`,
 			`{label ? label + 1 : String(label)}`,
 			`{label && String(label)}`,
 			// What \`||\` and \`??\` render of it is the text.
@@ -2643,6 +2645,7 @@ ${source}`,
 				`const full = \`\${label}\` || "none";`,
 				`const full = \`\${await label} | Site\`;`,
 				'const full = "Site " + (await f(label));',
+				`const full = [label, "Site"].filter(Boolean).join(" | ");`,
 				// Code that waits runs once, where it is: its name has the value.
 				`const name = await Promise.resolve("a");\nconst full = label ? \`\${label}\` : name;`,
 			])
@@ -2711,7 +2714,7 @@ const words = "a b c".split(" "), full = Astro.props.on ? words.shift() : "", re
 				'const full = label || "Untitled";',
 				`const full = label ? \`\${label}\` : html;`,
 				`const full = label ? \`\${label}\` : /a/;`,
-				`const full = label ? \`\${label}\` : [1].map(() => 1).join();`,
+				`const full = label ? \`\${label}\` : f.join();`,
 				// Read before it is bound, which throws.
 				`const full = label ? \`\${label}\` : full;`,
 				`let full = \`\${label}\`;\nif (f) full = label;`,
@@ -3776,13 +3779,249 @@ const ON = true;
 {((a && b) || (b && a)) && ((a && <p id="either"></p>) || <i id="either"></i>)}
 <b id="after"></b>`);
 			expect(parsed.bindings.map((b) => [b.propName, b.isNullable])).toEqual([
-				["beside", false],
 				["item", true],
-				["always", false],
+				["beside", false],
 				["kept", true],
+				["always", false],
 				["last", true],
 				["either", true],
 				["after", false],
+			]);
+		});
+
+		test("an item of an array a `{…}` writes renders as a `{…}` of its own: one not known leaves those before it known", async () => {
+			const parsed = await parse(`---
+const { a, f } = Astro.props;
+---
+{[<p id="before"></p>, , a ? <i id="each"></i> : <b id="each"></b>, f(<s id="passed"></s>), <u id="after"></u>]}`);
+			expect(
+				parsed.bindings.map((b) => [b.propName, b.tagNames, b.isNullable]),
+			).toEqual([
+				["before", ["p"], false],
+				["each", ["i", "b"], false],
+				["passed", ["s"], true],
+				["after", ["u"], true],
+			]);
+			const others = await parse(`---
+const { a, f } = Astro.props;
+---
+{[...(a ? [<p id="spread"></p>] : []), ...[<i id="known"></i>]]}<b id="b"></b>
+{(f(), [a && <s id="unreached"></s>])}`);
+			expect(others.bindings.map((b) => [b.propName, b.isNullable])).toEqual([
+				["spread", true],
+				["known", false],
+				["b", false],
+				["unreached", true],
+			]);
+		});
+
+		test("many tests in one `{…}` are read in time in proportion to them, each way each goes: in an array, one filtered, joined or mapped, and in a call not known", async () => {
+			const each = (write: (i: number) => string) =>
+				Array.from({ length: 40 }, (_, i) => write(i)).join(", ");
+			const texts = each((i) => `f.c${i} && "c${i}"`);
+			const items = each((i) => `f.c${i} && <p id="p${i}"></p>`);
+			const spreads = each((i) => `...(f.c${i} ? [<p id="p${i}"></p>] : [])`);
+			const all = Array.from({ length: 40 }, (_, i) => [`p${i}`, true]);
+			for (const [source, bound, after] of [
+				[`{[${items}]}`, all, false],
+				[`{[${items}].filter(Boolean)}`, all, false],
+				[`{[${spreads}]}`, all, false],
+				[`{[${texts}].filter(Boolean).join(" ")}`, [], false],
+				[`{f("btn", ${texts})}`, [], true],
+				[`{cx("btn", ${texts})}`, [], true],
+				[`{imported(${texts})}`, [], true],
+				[`{lib.imported([${texts}])}`, [], true],
+				[`{[${texts}].filter(Boolean).map(cx)}`, [], true],
+				[
+					`{[${texts}].filter(Boolean).map((c) => <i id="mapped">{c}</i>)}`,
+					[["mapped", true]],
+					true,
+				],
+				[`{cx(${items})}`, all, true],
+			] as const) {
+				const parsed = await parse(
+					`---
+import { imported } from "./lib";
+import * as lib from "./lib";
+const { f } = Astro.props;
+const cx = (...names) => names.join(" ");
+---
+${source}<b id="after"></b>`,
+					{ "lib.ts": "export const imported = (...names) => names.join();" },
+				);
+				expect(
+					parsed.bindings.map((b) => [b.propName, b.isNullable]),
+					source,
+				).toEqual([...bound, ["after", after]]);
+			}
+		});
+
+		test("a call of the standard library is known each way the tests in it go; one in an optional chain as JavaScript runs it", async () => {
+			const parsed = await parse(`---
+const { a } = Astro.props;
+const NONE = null;
+const order = () => 0;
+---
+{Object.values({ on: a ? <p id="side"></p> : <i id="side"></i> })}
+{Array.of(a ? <p id="of"></p> : <i id="of"></i>)}
+{[a ? <p id="alone"></p> : <i id="alone"></i>].sort((x, y) => 0)}
+{[a ? <p id="named"></p> : <i id="named"></i>].sort(order)}
+{[...(a ? [1] : [])].sort(order)}
+{[a && 0].filter(Boolean).map((x) => <u id="never">{x}</u>)}
+{[, ...(a ? [] : [])].map((x) => <u id="no-item">{x}</u>)}
+{NONE?.pick(a ? 1 : 2).name}
+{[].concat([].map((x) => x), true ? <u id="known"></u> : null)}
+<b id="after"></b>`);
+			expect(parsed.bindings.map((b) => [b.propName, b.isNullable])).toEqual([
+				["side", false],
+				["of", false],
+				// `sort` calls no function for one item, nor `map` for none.
+				["alone", false],
+				["named", false],
+				["known", false],
+				["after", false],
+			]);
+		});
+
+		test("what a test in a `{…}` changes is read by what follows it, each way the test goes", async () => {
+			const each = Array.from({ length: 3 }, (_, i) => `f.c${i} && "c${i}"`);
+			for (const [source, bound] of [
+				// Which value it has is that of the way the item before went.
+				[
+					`[(globalThis.n = a ? 1 : 2, ""), globalThis.n === 2 && <p id="x"></p>]`,
+					[["x", true]],
+				],
+				[
+					`[(globalThis.n = a ? 1 : 2, ""), globalThis.n === 1 && <p id="x"></p>]`,
+					[["x", true]],
+				],
+				[
+					`[[(globalThis.n = a ? 1 : 2, "")], [globalThis.n === 1 && <p id="x"></p>]]`,
+					[["x", true]],
+				],
+				[
+					`[a && void (globalThis.k = 1), globalThis.k === 1 && <p id="x"></p>].filter(Boolean)`,
+					[["x", true]],
+				],
+				[
+					`[a && Object.assign(globalThis, { o: 1 }), globalThis.o === 1 && <p id="x"></p>]`,
+					[["x", true]],
+				],
+				[
+					`[a && [1].forEach((x) => Object.assign(globalThis, { e: x })), globalThis.e === 1 && <p id="x"></p>]`,
+					[["x", true]],
+				],
+				[
+					`[a && [globalThis].map((g) => g.Object.assign(g, { l: 1 })), globalThis.l === 1 && <p id="x"></p>]`,
+					[["x", true]],
+				],
+				[
+					`[a && [globalThis].concat([]).forEach(b ? f : f), <p id="x"></p>]`,
+					[["x", true]],
+				],
+				[
+					`[a && [[globalThis]].at(0).forEach((g) => Object.assign(g, { r: 1 })), globalThis.r === 1 && <p id="x"></p>]`,
+					[["x", true]],
+				],
+				[
+					`[a && (b ? [1] : [1]).slice().forEach((x) => Object.assign(globalThis, { z: x })), globalThis.z === 1 && <p id="x"></p>]`,
+					[["x", true]],
+				],
+				[
+					`[...(a ? [(globalThis.s = 1, "")] : [(globalThis.s = 2, "")]),globalThis.s === 1 && <p id="x"></p>]`,
+					[["x", true]],
+				],
+				// In a call that is not known.
+				[
+					`(f(a && (globalThis.c = 1)) && false, globalThis.c === 1 && <p id="x"></p>)`,
+					[["x", true]],
+				],
+				// In an array of its own.
+				[
+					`[[a && (globalThis.m = 1)].filter(Boolean).map(f), globalThis.m === 1 && <p id="x"></p>]`,
+					[["x", true]],
+				],
+				// In what is not known, though it is text.
+				[
+					`[a && void [2].forEach((x) => { globalThis.t = x; }), globalThis.t === 2 && <p id="x"></p>].filter(Boolean)`,
+					[["x", true]],
+				],
+				[
+					`[a && void [2].forEach((x) => Object.assign(globalThis, { v: x })), globalThis.v === 2 && <p id="x"></p>].filter(Boolean)`,
+					[["x", true]],
+				],
+				[
+					`[[a && (globalThis.w = 1)].join(), globalThis.w === 1 && <p id="x"></p>]`,
+					[["x", true]],
+				],
+				[
+					`[[a && Object.assign(globalThis, { y: 1 })].join(), globalThis.y === 1 && <p id="x"></p>]`,
+					[["x", true]],
+				],
+				// What changes nothing leaves the items apart.
+				[
+					`[a && [${each}].filter(Boolean).join(" ").trim(), f && Math.max(1, 2), f(a), a ? <p id="x"></p> : <p id="x"></p>]`,
+					[["x", true]],
+				],
+			] as const) {
+				const parsed = await parse(`---
+const { a, f } = Astro.props;
+---
+{${source}}`);
+				expect(
+					parsed.bindings.map((b) => [b.propName, b.isNullable]),
+					source,
+				).toEqual(bound);
+			}
+		});
+
+		test("many tests in an array are read in time in proportion to them where its items call what changes nothing", async () => {
+			for (const call of [
+				`f.name.trim()`,
+				`Object.keys({ k: 1 }).map((k) => <i>{k}</i>)`,
+				`["b"].concat("c").toSorted().join("-").toUpperCase()`,
+				`\`t\`.split("").map(String)`,
+				`"text".slice(1).trim()`,
+				`f(1)`,
+			]) {
+				const items = Array.from(
+					{ length: 40 },
+					(_, i) => `f.c${i} && (${call})`,
+				);
+				const parsed = await parse(`---
+const { f } = Astro.props;
+---
+{[<p id="x"></p>, ${items}]}`);
+				expect(
+					parsed.bindings.map((b) => [b.propName, b.isNullable]),
+					call,
+				).toEqual([["x", false]]);
+			}
+		});
+
+		test("an array filtered by `Boolean` has no item that is `0`, which Astro renders", async () => {
+			const parsed = await parse(`---
+const { a } = Astro.props;
+const ZERO = 0;
+---
+<Fragment set:html="<!-- -" />{[ZERO, a ? 0 : "", ...[0]].filter(Boolean)}<Fragment set:html="->" /><p id="p"></p>
+{[].filter(Boolean)}<b id="b"></b>`);
+			expect(parsed.bindings.map((b) => [b.propName, b.isNullable])).toEqual([
+				["p", false],
+				["b", false],
+			]);
+		});
+
+		test("a `Boolean` the template declares is not JavaScript's:what an array filtered by it gives is not known", async () => {
+			const parsed = await parse(`---
+const { a } = Astro.props;
+const Boolean = (x) => !x;
+---
+{[a && <p id="p"></p>, <i id="i"></i>].filter(Boolean)}<b id="after"></b>`);
+			expect(parsed.bindings.map((b) => [b.propName, b.isNullable])).toEqual([
+				["p", true],
+				["i", true],
+				["after", true],
 			]);
 		});
 
