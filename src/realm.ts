@@ -491,24 +491,14 @@ function declarationsOf(
 				...own,
 			];
 			if (first) found.set(statement.start, first.node);
-			// What an enum declared again, and a namespace, are given (`A || (A = {})`) no source writes.
-			const {
-				left,
-				right,
-				arguments: args,
-			} = (statement.expression ?? {}) as Partial<
-				Record<"left" | "right" | "arguments", unknown>
-			>;
-			const [given] = (args ?? []) as Node[];
-			const assigned = (given?.right as Node | undefined)?.left ?? left;
-			const call = (args ? statement.expression : right) as Node;
-			const again = named((assigned as Node | undefined)?.name).filter(
-				({ node }) => TS_DECLARATIONS.has(node.type),
+			const filled = filledAgain(statement);
+			const again = named(filled?.name).filter(({ node }) =>
+				TS_DECLARATIONS.has(node.type),
 			);
-			if (again[0]) {
+			if (filled && again[0]) {
 				found.set(statement.start, again[0].node);
 				match(
-					((call.callee as Node).body as Node).body as Node[],
+					filled.statements,
 					again.flatMap(({ node, depth }) => inNamespace(node, depth)),
 				);
 			}
@@ -526,6 +516,31 @@ function declarationsOf(
 		declaredIn(source.body as Node[]),
 	);
 	return found;
+}
+
+/**
+ * What a statement fills as TypeScript writes an enum declared again (`A = function(A) { … }(A)`)
+ * and a namespace (`(function(_A) { … })(A || (A = {}))`), which no source writes: the name, and
+ * the statements that fill it; null for any other statement.
+ */
+function filledAgain({
+	expression,
+}: Node): { name: unknown; statements: Node[] } | null {
+	const whole = expression as Node | undefined;
+	const assigns = whole?.type === "AssignmentExpression";
+	const call = (assigns ? whole.right : whole) as Node | undefined;
+	const { callee, arguments: args } = (call ?? {}) as {
+		callee?: Node;
+		arguments: Node[];
+	};
+	if (callee?.type !== "FunctionExpression") return null;
+	const assignment = assigns ? whole : (args[0]?.right as Node | undefined);
+	return assignment?.type === "AssignmentExpression"
+		? {
+				name: (assignment.left as Node).name,
+				statements: (callee.body as Node).body as Node[],
+			}
+		: null;
 }
 
 /** What the statements of a source declare that is in the code: not its types. */

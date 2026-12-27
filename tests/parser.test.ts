@@ -1898,6 +1898,43 @@ export default class Named { static readonly d = "in-default"; }
 				]);
 			});
 
+			test("a statement that uses an enum or a namespace is not one that declares it", async () => {
+				const statements = `
+E && Object.freeze(E);
+E || (function () {})();
+String(false && E === undefined);
+(function (_: unknown) {})(false && E === undefined);
+(() => 1)();
+let all: unknown;
+String((all = E || 1));
+`;
+				const parsed = await parse(
+					`---
+import { M, x } from "./uses";
+enum E { A = "a" }
+${statements}
+---
+<p id={E.A}></p>
+<p id={M.A}></p>
+<p id={x}></p>`,
+					{
+						"uses.ts": `
+enum E { A = "in-module" }
+namespace N { export const n = "n"; }
+${statements}
+N || String("q");
+export const M = E;
+export const x = "x";
+`,
+					},
+				);
+				expect(ids(parsed)).toEqual([
+					["a", "a"],
+					["inModule", "in-module"],
+					["x", "x"],
+				]);
+			});
+
 			test("in a namespace declared again, the exports of the one before are no names, as Vite's transform writes them: the namespace is not known", async () => {
 				const parsed = await parse(
 					`---
