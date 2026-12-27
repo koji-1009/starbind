@@ -1814,14 +1814,16 @@ export function astroEnvironment(): Plugin {
 /**
  * Keeps the code and map of each `.astro` module as Astro's compile wrote it: Vite passes on only
  * the map of all its plugins, in which one that prints the module again (`vite:define`) may place
- * no element of a template.
+ * no element of a template. Astro compiles a file imported with a query as well (`?container`), but
+ * not each (`?raw`): it says of each module it compiles what it found (`meta.astro`).
  */
 export function compiledTemplates(compiled: Compiled): Plugin {
 	return {
 		name: "vite-plugin-starbind-compiled",
 		transform: {
-			filter: { id: /\.astro$/ },
+			filter: { id: /\.astro(?:\?|$)/ },
 			handler(code, id) {
+				if (this.getModuleInfo(id)?.meta.astro === undefined) return;
 				compiled(this).set(id, {
 					code,
 					map: this.getCombinedSourcemap() as unknown as Compile["map"],
@@ -1859,7 +1861,7 @@ export async function openTemplates(
 		parseAstro: (source) => compiler.parse(source),
 		moduleRunner,
 		MagicString,
-		compiled: (id) => templates.get(id) as Compile,
+		compiled: (id) => templates.get(id),
 	});
 	const runner: ModuleRunner = new moduleRunner.ModuleRunner(
 		{

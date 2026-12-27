@@ -960,6 +960,23 @@ const Comp = ON > 0 ? A : B;
 		).toEqual([twice("a", "p", "A.astro:1", "Comp", 7)]);
 	});
 
+	test("a component imported with `?container` is the component", async () => {
+		expect(
+			await check({
+				"Card.astro": `---
+const ID = "title";
+---
+<style>h2 { color: red; }</style>
+<h2 id={ID}></h2>`,
+				"page.astro": `---
+import Card from "./Card.astro?container";
+---
+<Card />
+<b id="title"></b>`,
+			}),
+		).toEqual([twice("title", "h2", "Card.astro:5", "Card", 4)]);
+	});
+
 	test("the component Astro makes of an SVG file, whose value is not known, renders HTML not known: what follows it is counted", async () => {
 		// A rejection no one handles fails Vitest, as it ends `astro build`.
 		expect(

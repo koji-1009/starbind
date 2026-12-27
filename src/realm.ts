@@ -729,8 +729,11 @@ export interface Dependencies {
 		code: string,
 		options: { offset: number },
 	) => EditedText;
-	/** What Astro's compile wrote for the `.astro` module of an id, as Vite's plugins passed it on. */
-	compiled(id: string): Compile;
+	/**
+	 * What Astro's compile wrote for the module of an id, as Vite's plugins passed it on; undefined
+	 * for one it did not compile.
+	 */
+	compiled(id: string): Compile | undefined;
 }
 
 /** The methods of an array that do not change it. */
@@ -1301,7 +1304,9 @@ export class Realm {
 		let template: Module["template"] = null;
 		let compiled: Module["compiled"] = null;
 		if (typeof source === "string") {
-			if (file.endsWith(".astro")) {
+			// Not by its file's name: `Card.astro?raw` is a module of JavaScript.
+			const written = this.dependencies.compiled(id);
+			if (written !== undefined) {
 				const { ast } = this.dependencies.parseAstro(source);
 				template = {
 					JSXOpeningElement: nodesOf(
@@ -1311,7 +1316,6 @@ export class Realm {
 					),
 					JSXAttribute: nodesOf(this.dependencies, "JSXAttribute", ast),
 				};
-				const written = this.dependencies.compiled(id);
 				compiled = {
 					code: written.code,
 					positions: new Positions(written, source),
