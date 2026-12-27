@@ -1,4 +1,12 @@
-import { afterAll, beforeAll, describe, expect, test } from "vitest";
+import {
+	afterAll,
+	beforeAll,
+	beforeEach,
+	describe,
+	expect,
+	test,
+	vi,
+} from "vitest";
 import { type Project, project, unhandled } from "./project.ts";
 
 const astro = await project();
@@ -939,6 +947,70 @@ import C from "./C.astro";
 			).toEqual([twice("slot", "p", "C.astro:7", "C", 4)]);
 		});
 		expect(rejected).toEqual([]);
+	});
+});
+
+describe("what Astro warns of as it renders a page is Astro's to print: a check prints none, and reads what renders", () => {
+	const warn = vi.spyOn(console, "warn");
+	beforeEach(() => void warn.mockClear());
+	afterAll(() => warn.mockRestore());
+
+	test("`Astro.slots.render` with arguments not in an array renders the slot without them; with an array, with them", async () => {
+		expect(
+			await check({
+				"C.astro": `---
+const text = await Astro.slots.render("default", "text");
+const object = await Astro.slots.render("default", { a: 1 });
+const none = await Astro.slots.render("default", null);
+---
+<p id={\`\${text}-\${object}-\${none}-\${Object.keys(Astro.slots)}\`}></p>`,
+				"D.astro": `<Fragment set:html={Astro.slots.render("default", ["given"])} />`,
+				"page.astro": `---
+import C from "./C.astro";
+import D from "./D.astro";
+---
+<C>slot</C>
+<b id="slot-slot-slot-default"></b>
+<D>{(id) => <p id={id}></p>}</D>`,
+			}),
+		).toEqual([twice("slot-slot-slot-default", "p", "C.astro:6", "C", 5)]);
+		expect(warn.mock.calls).toEqual([]);
+	});
+
+	test("a `client:*` directive on an Astro component is a prop of it", async () => {
+		expect(
+			await check({
+				"C.astro": `<p id={Object.keys(Astro.props).includes("client:load") ? "x" : "y"}></p>`,
+				"page.astro": `---
+import C from "./C.astro";
+---
+<C client:load />
+<b id="x"></b>`,
+			}),
+		).toEqual([twice("x", "p", "C.astro:1", "C", 4)]);
+		expect(warn.mock.calls).toEqual([]);
+	});
+
+	test("`set:html` and `set:text` in a spread render nothing, on an element, a custom element and a tag whose value is a name; the rest of the spread does", async () => {
+		expect(
+			await check({
+				"C.astro": `---
+const SPREAD = { "set:html": "<i></i>", "set:text": "text", id: "x" } as const;
+const { id, ...DIRECTIVES } = SPREAD;
+const Tag = "section";
+---
+<p {...SPREAD}></p>
+<my-element {...DIRECTIVES}></my-element>
+<Tag {...DIRECTIVES}></Tag>
+<p {...undefined}></p>`,
+				"page.astro": `---
+import C from "./C.astro";
+---
+<C />
+<b id="x"></b>`,
+			}),
+		).toEqual([twice("x", "p", "C.astro:6", "C", 4)]);
+		expect(warn.mock.calls).toEqual([]);
 	});
 });
 
