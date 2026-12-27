@@ -86,7 +86,7 @@ Only the generated modules: each is its `bind`, which imports nothing. Templates
 
 ## Requirements
 
-- Astro 7, from 7.3.6 (`peerDependencies: { "astro": "^7.3.6" }`).
+- Astro 7, from 7.5.0 (`peerDependencies: { "astro": "^7.5.0" }`).
 - Node 24 or later (`engines: { "node": ">=24" }`). ES modules only.
 
 ## License
