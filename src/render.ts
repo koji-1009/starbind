@@ -23,6 +23,7 @@ import {
 	inOrder,
 	isFunction,
 	isIn,
+	isOpaque,
 	type Module,
 	NOT_KNOWN,
 	type Node,
@@ -103,8 +104,13 @@ interface Test {
 	first: boolean;
 }
 
-/** A `{…}` of a template, with what renders where it is not known. */
+/**
+ * A `{…}` of a template, or an item of an array it writes, which Astro renders as one of its own:
+ * with what renders where it is not known.
+ */
 export interface Hole extends Site {
+	/** For an item, or an array that is one of its own: what the array is in. */
+	outer: Hole | null;
 	/** The templates in it, and the names the functions around each declare. */
 	nested: Template[];
 	/**
@@ -146,6 +152,8 @@ interface Frame {
 	assignment: Map<number, boolean>;
 	used: Set<number>;
 	fork: number | undefined;
+	/** Whether a call runs that is not known, whichever way the tests in it go: none is forked on. */
+	calls: boolean;
 	/** Whether text not known is in what it gives. */
 	text: boolean;
 }
@@ -179,6 +187,83 @@ const PRIMITIVE = new Set([
 /** What may give one of those, a call of `String`, or the name of a `const` bound to either. */
 const MAY_BE_TEXT =
 	/^(Binary|Call|Conditional|Logical|Unary|Update)Expression$|^(Identifier|TemplateLiteral)$/;
+
+/** Whether one of some functions is not known; if reading them throws, nor is the code that does. */
+const isAnyUnknown = (functions: () => unknown[]): boolean =>
+	attempt(
+		() => functions().some(isOpaque),
+		() => true,
+	);
+
+/** The methods of an array that give an array. */
+const GIVES_ARRAY =
+	/^(concat|copyWithin|fill|filter|flat|flatMap|map|reverse|slice|sort|splice|toReversed|toSorted|toSpliced|with)$/;
+
+/** The methods of an array that call the function they are passed if the array has an item. */
+const CALLS =
+	/^(every|filter|find|findIndex|findLast|findLastIndex|flatMap|forEach|map|some)$/;
+
+/** The methods of an array that give, of one with no item, one with none. */
+const KEEPS_EMPTY =
+	/^(copyWithin|filter|flat|flatMap|map|reverse|slice|sort|splice|toReversed|toSorted)$/;
+
+/** The method of some code that calls one by its name, and what it calls it on. */
+function methodOf(node: Node): { name: string; on: Node } | null {
+	const callee = node.callee as Node | undefined;
+	return node.type === "CallExpression" &&
+		callee?.type === "MemberExpression" &&
+		!callee.computed
+		? {
+				name: (callee.property as Node).name as string,
+				on: callee.object as Node,
+			}
+		: null;
+}
+
+/** Whether code gives an array: one it writes, or what a method of such an array gives. */
+function isArray(node: Node): boolean {
+	const method = methodOf(node);
+	return method === null
+		? node.type === "ArrayExpression"
+		: GIVES_ARRAY.test(method.name) && isArray(method.on);
+}
+
+/**
+ * What an array the code writes is passed on its way through methods that keep one with no item
+ * so: the functions each item goes through. Where one of them is not known, the code gives an
+ * array with no item, or what is not known. Null for other code.
+ */
+function passedTo(node: Node): Node[] | null {
+	const method = methodOf(node);
+	if (method === null) return node.type === "ArrayExpression" ? [] : null;
+	const before = KEEPS_EMPTY.test(method.name) ? passedTo(method.on) : null;
+	return (
+		before && [
+			...before,
+			...(CALLS.test(method.name)
+				? (node.arguments as Node[]).slice(0, 1)
+				: []),
+		]
+	);
+}
+
+/** Whether code gives a primitive, whatever is not known in it: `join` of an array gives text. */
+function isPrimitive(node: Node): boolean {
+	const method = methodOf(node);
+	return (
+		PRIMITIVE.has(node.type) || (method?.name === "join" && isArray(method.on))
+	);
+}
+
+/** Whether code is a name, or a property of one by its name: reading it again changes nothing. */
+function isName(node: Node): boolean {
+	return (
+		node.type === "Identifier" ||
+		(node.type === "MemberExpression" &&
+			!node.computed &&
+			isName(node.object as Node))
+	);
+}
 
 type Call = (...args: never[]) => unknown;
 
@@ -422,17 +507,21 @@ export class Renderer {
 
 	/**
 	 * The values each way the tests not known of a hole may go gives, or null where not known, with
-	 * whether text not known is in them; and those tests, by where they end.
+	 * whether text not known is in them; and those tests, by where they end. `isEmptyOrUnknown`:
+	 * whether each way gives nothing that renders, or what is not known, which may be nothing: after
+	 * one that is not known, the others say no more.
 	 */
-	#worlds(k: number, fn: () => unknown) {
+	#worlds(k: number, fn: () => unknown, isEmptyOrUnknown = false) {
 		const worlds: ({ value: unknown; text: boolean } | null)[] = [];
 		const forked: number[] = [];
 		const visit = (assignment: Map<number, boolean>) => {
+			if (isEmptyOrUnknown && worlds.includes(null)) return;
 			const frame: Frame = {
 				hole: k,
 				assignment,
 				used: new Set(),
 				fork: undefined,
+				calls: false,
 				text: false,
 			};
 			this.#frames.push(frame);
@@ -477,11 +566,19 @@ export class Renderer {
 	}
 
 	readonly #helpers = {
-		hole: (k: number, fn: (() => unknown) | null, scope: object) => {
+		/** `passed`: for an array that may have no item, the functions each item goes through. */
+		hole: (
+			k: number,
+			fn: (() => unknown) | null,
+			scope: object,
+			passed?: () => unknown[],
+		) => {
 			const hole = this.holes[k] as Hole;
 			const place = this.realm.waits.place();
 			const { worlds, forked } =
-				fn === null ? { worlds: [null], forked: [] } : this.#worlds(k, fn);
+				fn === null
+					? { worlds: [null], forked: [] }
+					: this.#worlds(k, fn, passed && isAnyUnknown(passed));
 			const rendered = worlds.map(
 				(w) => w && this.#renderValue(w.value, place),
 			);
@@ -510,7 +607,8 @@ export class Renderer {
 		test: (t: number, isText: (() => boolean) | null, fn: () => unknown) => {
 			const frame = this.#frames.at(-1) as Frame;
 			return attempt(fn, () => {
-				if (frame.used.has(t) || frame.fork !== undefined) unknown();
+				if (frame.calls || frame.used.has(t) || frame.fork !== undefined)
+					unknown();
 				const forced = frame.assignment.get(t);
 				if (forced === undefined) {
 					frame.fork = t;
@@ -521,6 +619,23 @@ export class Renderer {
 				return isText?.() ? TEXT : opaque({});
 			});
 		},
+		/**
+		 * Runs a call with tests in it. `functions` gives those it calls whichever way the tests go:
+		 * where one is not known, nor is the call.
+		 */
+		call: (functions: () => unknown[], fn: () => unknown) => {
+			const frame = this.#frames.at(-1) as Frame;
+			const { calls } = frame;
+			frame.calls ||= isAnyUnknown(functions);
+			try {
+				return fn();
+			} finally {
+				frame.calls = calls;
+			}
+		},
+		/** The `Boolean` an array's items are filtered by; not known if it is the template's own. */
+		boolean: (read: () => unknown) =>
+			read() === this.realm.helpers.Boolean ? Boolean : unknown(),
 		/** `isText`: whether the value, where it is not known, is a primitive. */
 		text: (isText: () => boolean, fn: () => unknown) =>
 			attempt(fn, () => {
@@ -897,6 +1012,9 @@ export class Renderer {
 				"AwaitExpression",
 				"YieldExpression",
 				"CallExpression",
+				"ChainExpression",
+				"ConditionalExpression",
+				"LogicalExpression",
 				"Property",
 				"TaggedTemplateExpression",
 			],
@@ -1027,18 +1145,24 @@ export class Renderer {
 			if (id) pieces(value, id);
 			if (isPlain) given.add(value);
 		};
-		const newHole = (at: number, attribute: string | null, expression?: Node) =>
+		const newHole = (
+			at: number,
+			attribute: string | null,
+			expression: Node | null = null,
+			outer: Hole | null = null,
+		) =>
 			this.holes.push({
 				module,
 				at,
+				outer,
 				nested: [],
 				tests: new Map(),
 				attribute,
-				expression: expression ?? null,
+				expression,
 			}) - 1;
 		/** The function that tells whether what a `{…}` writes is text; `null` where it may not be. */
 		const textIf = (node: Node): string => {
-			if (PRIMITIVE.has(node.type)) return "()=>true";
+			if (isPrimitive(node)) return "()=>true";
 			if (node.type === "Identifier") return `()=>$sb.isText(()=>${node.name})`;
 			return (node.callee as Node | undefined)?.name === "String" &&
 				node.type === "CallExpression"
@@ -1103,7 +1227,7 @@ export class Renderer {
 				if (text !== "null")
 					edits.wrap(code.start, code.end, `$sb.text(${text},()=>(`, "))");
 				// Astro renders the text of a primitive, not markup in what makes it.
-				if (PRIMITIVE.has(code.type)) inHole = reads = null;
+				if (isPrimitive(code)) inHole = reads = null;
 			}
 			arounds.push({ code, inHole, shadowed, reads });
 		};
@@ -1150,10 +1274,92 @@ export class Renderer {
 					put(node, inHole, [...shadowed, ...namesOf(node)], innerOf(reads));
 			});
 		const onFunction = onScope(namesDeclaredBy);
+		const tests = all("ConditionalExpression", "LogicalExpression");
+		const chains = all("ChainExpression");
+		/** The code that gives those of some functions the build may not know; null if none is one. */
+		const functionsOf = (nodes: Node[]) => {
+			if (nodes.some(isFunction)) return "$sb.unknown";
+			const names = nodes.filter(isName);
+			return names.length > 0
+				? `()=>[${names.map((n) => edits.code.slice(n.start, n.end)).join()}]`
+				: null;
+		};
+		/**
+		 * Has a call with tests in it run knowing the functions it calls whichever way the tests go:
+		 * what it calls, and what a method of an array with an item passes each. Where one is not
+		 * known, nor is the call. An array Astro renders that may have no item is a `{…}` of its own.
+		 */
+		const onCall = on((node, { inHole, shadowed, reads }) => {
+			if (!inHole || runtimeName(node.callee)) return;
+			const args = node.arguments as Node[];
+			const method = methodOf(node);
+			// Of an array filtered by `Boolean`, Astro renders what it would of the array.
+			if (
+				reads === "html" &&
+				method?.name === "filter" &&
+				method.on.type === "ArrayExpression" &&
+				args[0]?.name === "Boolean"
+			) {
+				edits.wrap(args[0].start, args[0].end, "$sb.boolean(()=>", ")");
+				put(method.on, inHole, shadowed, reads);
+				return;
+			}
+			if (
+				!tests.some((t) => isIn(t, node)) ||
+				// What is after it in the chain may not run.
+				chains.some((c) => isIn(node, c)) ||
+				awaits(node)
+			)
+				return;
+			const passed =
+				reads === "html" ? functionsOf(passedTo(node) ?? []) : null;
+			if (passed) {
+				const k = newHole(inHole.at, inHole.attribute, null, inHole);
+				edits.wrap(
+					node.start,
+					node.end,
+					`$sb.hole(${k},()=>(`,
+					`),$$scope,${passed})`,
+				);
+				put(node, this.holes[k] as Hole, shadowed);
+				return;
+			}
+			const callee = node.callee as Node;
+			const called =
+				(callee.expressions as Node[] | undefined)?.at(-1) ?? callee;
+			const hasItem =
+				method?.on.type === "ArrayExpression" &&
+				(method.on.elements as (Node | null)[]).some(
+					(item) => item && item.type !== "SpreadElement",
+				);
+			const functions = functionsOf([
+				// One written where it is called runs as it is written.
+				...(isFunction(called) ? [] : [called]),
+				...(hasItem && CALLS.test(method.name) ? args.slice(0, 1) : []),
+			]);
+			if (functions)
+				edits.wrap(node.start, node.end, `$sb.call(${functions},()=>(`, "))");
+		});
+		/** Has an item of an array Astro renders be a `{…}` of its own, but one it writes. */
+		const putItem = (item: Node, { inHole, shadowed }: Around) => {
+			if (!inHole || /^(TaggedTemplateExpression|Literal)$/.test(item.type))
+				return put(item, inHole, shadowed, "html");
+			const k = newHole(inHole.at, inHole.attribute, null, inHole);
+			const hole = this.holes[k] as Hole;
+			if (item.type === "SpreadElement") {
+				const { start, end } = item.argument as Node;
+				edits.wrap(start, end, `[$sb.hole(${k},()=>[...(`, ")],$$scope)]");
+				return put(item.argument as Node, hole, shadowed);
+			}
+			edits.wrap(item.start, item.end, `$sb.hole(${k},()=>(`, "),$$scope)");
+			put(item, hole, shadowed, "html");
+		};
 		const marking = new dependencies.Visitor({
+			CallExpression: onCall,
 			TaggedTemplateExpression: on((node, { inHole, shadowed }) => {
 				if (!run.includes(node)) return;
-				inHole?.nested.push({ node, shadowed });
+				for (let hole = inHole; hole; hole = hole.outer)
+					hole.nested.push({ node, shadowed });
 				// The templates and tests in it are those of its own `{…}`.
 				put(node, null, shadowed);
 				const quasi = node.quasi as Node;
@@ -1177,10 +1383,10 @@ export class Renderer {
 					put(value as Node, null, shadowed);
 			}),
 			// Astro renders each item of an array.
-			ArrayExpression: on((node, { inHole, shadowed, reads }) => {
-				if (reads === "html")
+			ArrayExpression: on((node, around) => {
+				if (around.reads === "html")
 					for (const item of node.elements as (Node | null)[])
-						put(item, inHole, shadowed, reads);
+						if (item) putItem(item, around);
 			}),
 			SequenceExpression: on((node, { inHole, shadowed, reads }) =>
 				put((node.expressions as Node[]).at(-1), inHole, shadowed, reads),

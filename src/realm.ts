@@ -125,6 +125,9 @@ export function opaque(value: object): object {
 
 /** A value not known, a prop's or a name's: reading it is not known. */
 export const NOT_KNOWN = opaque({});
+/** Whether a value is a function known only as itself: calling it is not known. */
+export const isOpaque = (value: unknown) =>
+	typeof value === "function" && views.has(value);
 /** A primitive not known, a name's: reading it is not known, but for `isText`. */
 export const SOME_TEXT = opaque({});
 
@@ -785,6 +788,7 @@ export class Realm {
 		this.#global = global;
 		global.$sb = this.helpers;
 		this.helpers.String = global.String;
+		this.helpers.Boolean = global.Boolean;
 		// What gives another value for the same arguments: chance, the clock and the machine's time
 		// zone, the locale.
 		// Node has `Temporal` from 26.
