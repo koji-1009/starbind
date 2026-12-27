@@ -1846,6 +1846,84 @@ export namespace Made { export const made = (function () { return "made"; })(); 
 				]);
 			});
 
+			test("a namespace has the enums and namespaces it declares, and may be merged with a class or a function", async () => {
+				const parsed = await parse(
+					`---
+import { N, K, make } from "./nested";
+import Default from "./nested";
+---
+<p id={N.E.A}></p>
+<p id={N.E.B}></p>
+<p id={N.M.m}></p>
+<p id={N.P.Q.q}></p>
+<p id={K.k}></p>
+<p id={make.m}></p>
+<p id={Default.d}></p>`,
+					{
+						"nested.ts": `
+export namespace N {
+	export enum E { A = "in-enum" }
+	export enum E { B = "again" }
+	export namespace M { export const m = "in-namespace"; }
+	export namespace P.Q { export const q = "dotted"; }
+}
+export class K { static readonly k = "in-class"; }
+export namespace K { export const other = "other"; }
+export function make() {}
+export namespace make { export const m = "on-function"; }
+export default class Named { static readonly d = "in-default"; }
+`,
+					},
+				);
+				expect(ids(parsed)).toEqual([
+					["inEnum", "in-enum"],
+					["again", "again"],
+					["inNamespace", "in-namespace"],
+					["dotted", "dotted"],
+					// One merged with what is not an object is not known.
+					["KK", "{KK}"],
+					["makeM", "{makeM}"],
+					["inDefault", "in-default"],
+				]);
+			});
+
+			test("a statement that uses an enum or a namespace is not one that declares it", async () => {
+				const statements = `
+E && Object.freeze(E);
+E || (function () {})();
+String(false && E === undefined);
+(function (_: unknown) {})(false && E === undefined);
+(() => 1)();
+let all: unknown;
+String((all = E || 1));
+`;
+				const parsed = await parse(
+					`---
+import { M, x } from "./uses";
+enum E { A = "a" }
+${statements}
+---
+<p id={E.A}></p>
+<p id={M.A}></p>
+<p id={x}></p>`,
+					{
+						"uses.ts": `
+enum E { A = "in-module" }
+namespace N { export const n = "n"; }
+${statements}
+N || String("q");
+export const M = E;
+export const x = "x";
+`,
+					},
+				);
+				expect(ids(parsed)).toEqual([
+					["a", "a"],
+					["inModule", "in-module"],
+					["x", "x"],
+				]);
+			});
+
 			test("in a namespace declared again, the exports of the one before are no names, as Vite's transform writes them: the namespace is not known", async () => {
 				const parsed = await parse(
 					`---
