@@ -10,11 +10,13 @@ src/components/OrderForm.astro:3: …
 
 ## When they are reported
 
-- **`astro build`, `astro check` and `astro sync`** write the [types](guide.md#generated-types), then fail with every diagnostic, each on its own line.
+- **`astro build`** fails with every diagnostic, each on its own line.
+- **`astro sync`** logs them, writes the [types](guide.md#generated-types) and succeeds.
+- **`astro check`** runs `astro sync` first, so it logs them too, then checks the types. It fails on type errors only: run `astro build` to fail on a diagnostic.
 - **`astro dev`** starts without waiting for them. They are logged once found, and a script that imports the module of a component with one fails to load, so the error shows in the browser, with the template's code at its line.
 - **Code the server runs** (a frontmatter, or a module it imports) may import a `starbind:` module too. starbind runs that code to read the templates, so the import does not wait for that: it gets the references as last read, and never fails on a diagnostic. In `astro dev`, a page whose server code uses them has none until the templates are read for the first time, and after an edit has those from before it until the page is loaded again.
 
-A check may also fail on an error that is no diagnostic, such as a Vite plugin that changes the markup Astro's compile wrote. A build then fails with that error. `astro dev` logs it and goes on: the types and modules stay as last read, a script that imports the module of a component not read yet fails to load on the same error, and the next edit to a component, or to a file one reads, checks again.
+A check may also fail on an error that is no diagnostic, such as a Vite plugin that changes the markup Astro's compile wrote. `astro build`, `astro sync` and `astro check` then fail with that error. `astro dev` logs it and goes on: the types and modules stay as last read, a script that imports the module of a component not read yet fails to load on the same error, and the next edit to a component, or to a file one reads, checks again.
 
 ## In a template
 

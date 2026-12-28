@@ -271,7 +271,7 @@ Each is reported in the lines of the page, or of the component, for example:
 - `<Toast id={Ids.toast} />` beside `<p id="toast" />`;
 - `<Cond open />` beside `<dialog id="dlg" />`, where `Cond` renders `{Astro.props.open && <dialog id="dlg" />}`.
 
-`astro build`, `astro check` and `astro sync` fail with all of them, after those of the templates. `astro dev` logs them, and checks a component or a page again when it, or a file it imports, itself or through another, is edited, when a template is added or removed, and a page when its route changes.
+`astro build` fails with all of them, after those of the templates. `astro sync`, which `astro check` runs first, logs them. `astro dev` logs them, and checks a component or a page again when it, or a file it imports, itself or through another, is edited, when a template is added or removed, and a page when its route changes.
 
 ## Build-time constants
 

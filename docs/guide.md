@@ -169,7 +169,7 @@ starbind injects `.astro/integrations/starbind/types.d.ts`, which references tha
 }
 ```
 
-Astro writes those two files after it has started Vite. A command that a [diagnostic](diagnostics.md) fails stops before that, so in a new clone, `starbind:` modules are not found until a command succeeds or `astro dev` starts.
+Astro writes those two files after it has started Vite. An `astro build` that a [diagnostic](diagnostics.md) fails stops before that, so in a new clone, `starbind:` modules are not found until a build succeeds, or `astro sync`, `astro check` or `astro dev` runs, which no diagnostic stops.
 
 ## A type you did not expect
 
