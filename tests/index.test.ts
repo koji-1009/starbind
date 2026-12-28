@@ -1171,6 +1171,16 @@ export function bind(root) {
 			});
 		});
 
+		test("where an adapter's runtime names no module built into it, the templates have Node's", async () => {
+			await write({
+				"src/Separator.astro": `---\nimport { sep } from "node:path";\n---\n{sep === "" || <p id="separator"></p>}`,
+			});
+			await astroDev({
+				vite: { environments: { ssr: { dev: ownRuntime.dev ?? {} } } },
+			});
+			expect(await types()).toContain('readonly "separator"');
+		});
+
 		test("the templates resolve what they import as the pages do: by the `ssr` options of Vite's config, and the `resolve` and `define` of its `ssr` environment", async () => {
 			const conditional = (name: string) => ({
 				[`node_modules/${name}/package.json`]: `{ "name": "${name}", "type": "module", "exports": { "own": "./own.js", "default": "./index.js" } }`,
