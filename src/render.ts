@@ -3,12 +3,12 @@
 // from and with what is not known (docs/guide.md, "Required vs. nullable").
 
 import { AsyncLocalStorage } from "node:async_hooks";
-import { builtinModules, createRequire } from "node:module";
+import { createRequire } from "node:module";
 import { pathToFileURL } from "node:url";
 import type { AstroConfig } from "astro";
 import type {
-	EnvironmentOptions,
 	Plugin,
+	ResolvedConfig,
 	RunnableDevEnvironment,
 	ViteDevServer,
 } from "vite";
@@ -1803,45 +1803,22 @@ export const templateEnvironment = ({ environments }: ViteDevServer) =>
  */
 export function astroEnvironment(): Plugin {
 	const id = "\0starbind-pages";
-	let ssr: EnvironmentOptions;
 	return {
 		name: "vite-plugin-starbind-environment",
-		// Vite configures the environments in their order: `ssr` is then known as Astro's own is.
-		config: {
-			order: "post",
-			handler(config) {
-				const { astro, ...others } = config.environments as Record<
-					string,
-					EnvironmentOptions
-				>;
-				config.environments = {
-					ssr: {},
-					...others,
-					astro: astro as EnvironmentOptions,
-				};
-			},
-		},
-		configEnvironment: {
-			// After other plugins', which may configure `ssr`.
-			order: "post",
-			handler(name, options) {
-				if (name === "ssr") ssr = options;
-				if (name !== "astro") return;
-				// Vite adds a list it is returned to the one there is.
-				options.optimizeDeps = {
-					...options.optimizeDeps,
-					noDiscovery: true,
-					include: [],
-				};
-				const { resolve, define, dev } = ssr as Required<EnvironmentOptions>;
-				// An adapter whose runtime is not Node makes the environment itself.
-				if (dev.createEnvironment === undefined) return { resolve, define };
-				// A list takes the place of Vite's own, Node's.
-				const builtins = [...builtinModules, /^node:/];
-				return {
-					resolve: { builtins: builtins.concat(resolve.builtins ?? []) },
-				};
-			},
+		configResolved({ environments }) {
+			const { ssr, astro } = environments as Record<
+				"ssr" | "astro",
+				ResolvedConfig["environments"][string]
+			>;
+			// An adapter whose runtime is not Node makes the environment itself.
+			if (ssr.dev.createEnvironment === astro.dev.createEnvironment)
+				Object.assign(astro, { resolve: ssr.resolve, define: ssr.define });
+			else
+				astro.resolve.builtins = [
+					...astro.resolve.builtins,
+					...ssr.resolve.builtins,
+				];
+			Object.assign(astro.optimizeDeps, { noDiscovery: true, include: [] });
 		},
 		applyToEnvironment: (environment) => environment.name === "astro",
 		resolveId: {
