@@ -23,6 +23,7 @@ import {
 	type AstroIntegration,
 	build,
 	dev,
+	sync,
 } from "astro";
 import { getViteConfig } from "astro/config";
 import {
@@ -580,6 +581,31 @@ export default getViteConfig(
 		);
 		for (const name of ["Broken", "Twice", "components/Card", "pages/index"])
 			expect(await types()).toContain(`declare module "starbind:${name}"`);
+	});
+
+	test("in `astro sync`, which `astro check` runs first, each diagnostic is logged once, and Astro goes on to write what references the declarations", async () => {
+		await write({
+			"src/Broken.astro": BROKEN("x"),
+			"src/pages/index.astro": `---\nimport Card from "../components/Card.astro";\n---\n<Card /><Card />`,
+		});
+		const errors: string[] = [];
+		await sync(configOf(errors, {}, []));
+		expect(errors).toEqual([
+			COLLIDE("x"),
+			'src/pages/index.astro:4: id "title" renders twice on this page: <h2> at src/components/Card.astro:1 through <Card> on line 4, and <h2> at src/components/Card.astro:1 through <Card> on line 4.',
+		]);
+		for (const name of ["Broken", "components/Card", "pages/index"])
+			expect(await types()).toContain(`declare module "starbind:${name}"`);
+		expect(
+			await readFile(path.join(root, ".astro/types.d.ts"), "utf8"),
+		).toContain('<reference path="integrations/starbind/types.d.ts" />');
+	});
+
+	test("`astro sync` fails on an error that is no diagnostic", async () => {
+		vi.spyOn(fs, "glob").mockImplementationOnce(() => {
+			throw new Error("glob failed");
+		});
+		await expect(sync(configOf([], {}, []))).rejects.toThrow("glob failed");
 	});
 
 	test("in dev a diagnostic is logged, so the server starts; loading the module fails, with the template's line for the error overlay", async () => {

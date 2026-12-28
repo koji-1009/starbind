@@ -107,6 +107,27 @@ describe("an Astro project using starbind", { timeout: 120_000 }, () => {
 		expect(await run("check")).toBe("");
 	});
 
+	test("astro check logs a template's diagnostic, and checks the types all the same", async () => {
+		const repeated = path.join(app, "src/components/Repeated.astro");
+		const mistyped = path.join(app, "src/components/mistyped.ts");
+		try {
+			await writeFile(repeated, `<p id="twice"></p>\n<b id="twice"></b>\n`);
+			await writeFile(mistyped, `export const wrong: number = "text";\n`);
+			// As in a new clone.
+			await rm(path.join(app, ".astro"), { recursive: true, force: true });
+			const output = await run("check");
+			expect(output).toContain('src/components/Repeated.astro:2: `id="twice"`');
+			expect(output).toContain("ts(2322)");
+			// The references to `starbind:` modules are found.
+			expect(output).not.toContain("ts(2307)");
+			await rm(mistyped);
+			expect(await run("check")).toBe("");
+		} finally {
+			await rm(repeated, { force: true });
+			await rm(mistyped, { force: true });
+		}
+	});
+
 	test("the page astro build makes binds in a browser", async () => {
 		expect(await run("build")).toBe("");
 		await serve("preview", async (url) => {

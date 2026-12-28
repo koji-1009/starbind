@@ -111,6 +111,11 @@ export default function starbind(): AstroIntegration {
 	/** `astro dev`: an error in the types fails no start; loading the module shows it. */
 	let dev: boolean;
 	/**
+	 * `astro build`, which diagnostics fail. `astro sync` makes the types, also those `astro check`
+	 * then checks, and Astro writes what references them after the check: it logs them, as dev does.
+	 */
+	let build: boolean;
+	/**
 	 * The pages' templates, by their paths from the root, from astro:routes:resolved: the
 	 * project's and those integrations add, each with what its route decides of `Astro` (of a
 	 * page two routes render, nothing).
@@ -192,7 +197,7 @@ export default function starbind(): AstroIntegration {
 	const formatDiagnostic = (absFile: string, diag: BindingDiagnostic) =>
 		`${relFromRoot(absFile)}:${diag.line}: ${diag.message}`;
 
-	/** Keeps diagnostics for the check's end, which fails a build on them; in dev it logs them. */
+	/** Keeps diagnostics for the check's end, which fails a build on them; elsewhere it logs them. */
 	function report(
 		absFile: string,
 		diagnostics: BindingDiagnostic[],
@@ -204,7 +209,7 @@ export default function starbind(): AstroIntegration {
 		const before = reported.get(of);
 		// Kept now, not as the check ends: a check another server cuts short has logged them too.
 		reported.set(of, messages);
-		if (!dev || isDeepStrictEqual(before, messages)) return;
+		if (build || isDeepStrictEqual(before, messages)) return;
 		for (const message of messages) logger.error(message);
 	}
 
@@ -425,7 +430,7 @@ export default function starbind(): AstroIntegration {
 			await templates.close();
 		}
 		const messages = [...reported.values()].flat();
-		if (!dev && messages.length > 0)
+		if (build && messages.length > 0)
 			throw new Error(messages.map((m) => `[starbind] ${m}`).join("\n"));
 	}
 
@@ -668,6 +673,7 @@ export default function starbind(): AstroIntegration {
 				...setup
 			}) => {
 				dev = command === "dev";
+				build = command === "build";
 				createCodegenDir = setup.createCodegenDir;
 				vite = await fromAstro("vite");
 				// Kept as the config is set up again: the server there is may go on.
