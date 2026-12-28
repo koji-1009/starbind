@@ -79,6 +79,7 @@ A component's module is named by its path under `srcDir`, without `.astro`: `src
 - Files other than `.astro` under `srcDir`: framework components (`.jsx`, `.vue`, `.svelte`, …), Markdown and MDX. Nor a package's components, where `srcDir` holds `node_modules`.
 - Following `<ClientRouter />` navigations: `bind` has to be called again for each page, and only on pages that render the component ([`bind`](https://github.com/koji-1009/starbind/blob/main/docs/guide.md#bind)).
 - Templates that read shared state that rendering writes, such as a property of `globalThis` a frontmatter assigns: their types and diagnostics may be wrong ([Shared state](https://github.com/koji-1009/starbind/blob/main/docs/specification.md#shared-state-written-as-a-template-renders)).
+- A `<script>` in `is:raw` or `set:html` whose text has `<!--` and then `<script`: what follows its first `</script>` may be read as elements ([`is:raw`](https://github.com/koji-1009/starbind/blob/main/docs/specification.md#israw)).
 - Events, state and rendering: starbind changes neither the template nor the HTML it renders.
 
 ## What ships to the browser

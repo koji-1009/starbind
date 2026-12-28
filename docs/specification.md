@@ -42,6 +42,8 @@ Not bound:
 
 Markup inside an element with `is:raw`, which Astro renders as written, is read as the browser reads it: its elements with an `id` are bound as well, `<script>` and `<style>` included.
 
+Not supported, here and in what `set:html` renders: a `<script>` whose text has `<!--` and then `<script`. The browser takes the next `</script>` for text of the script, and starbind takes it for its end, so an element written after it in the script may be bound, though the browser makes none. Write `\x3C!--` or `\x3Cscript` in the script's strings.
+
 ### Ids from expressions
 
 An `id={…}` that is a build-time constant renders its text, as Astro renders it (`String(value)`): `id={1}` → `1`, `id={true}` → `true`, ``id={`step-${N * 2}`}`` → `step-4`. Astro escapes it, so the browser reads it as evaluated. One that is not, in whole or in part, is set at run time ([Ids set at run time](#ids-set-at-run-time)).
