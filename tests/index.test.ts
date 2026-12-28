@@ -1748,6 +1748,69 @@ export function bind(root) {
 			});
 		});
 
+		describe("where Vite takes the modules a script imports, ahead of the browser, as the first check goes on", () => {
+			/**
+			 * What Vite logs as it takes the component's module a script imports, the first check held
+			 * at `src/components/Card.astro`, and the browser's request for the module.
+			 */
+			const takenAhead = async (key: string) => {
+				await write({ "src/entry.ts": `import "starbind:${key}";` });
+				let release = () => {};
+				const logged: string[] = [];
+				const { request, server } = await astroDevStarted({
+					vite: {
+						plugins: [
+							{
+								name: "holds",
+								configureServer(s) {
+									({ release } = heldModule(s, "src/components/Card.astro"));
+									const { logger } = s.environments.client;
+									vi.spyOn(logger, "error").mockImplementation((message) => {
+										logged.push(message);
+									});
+								},
+							},
+						],
+					},
+				});
+				const url = `/@id/__x00__starbind:${key}`;
+				expect(await request("/src/entry.ts")).toContain(`import "${url}"`);
+				await settled();
+				const { moduleGraph } = server.environments.client;
+				expect(moduleGraph.getModuleById(`\0starbind:${key}`)).toBeDefined();
+				expect(logged).toEqual([]);
+				return { release, request: () => request(url) };
+			};
+
+			test("no error is logged, and the browser is given what the check finds", async () => {
+				const { release, request } = await takenAhead("components/Card");
+				const requested = request();
+				await settled();
+				release();
+				expect(await requested).toContain('"title": _e0');
+			});
+
+			test("a missing component's module fails to load once the check has read the templates", async () => {
+				const { release, request } = await takenAhead("Nowhere");
+				release();
+				expect(await request()).toContain(
+					`Cannot find Astro component for \\"starbind:Nowhere\\".`,
+				);
+			});
+
+			test("where the check fails, the module fails to load on its error", async () => {
+				const { held, release } = hold();
+				vi.spyOn(fs, "glob").mockImplementationOnce(async function* () {
+					await held;
+					yield* [];
+					throw new Error("glob failed");
+				} as never);
+				const { request } = await takenAhead("components/Card");
+				release();
+				expect(await request()).toContain("[starbind] glob failed");
+			});
+		});
+
 		describe("a component whose module the browser asks for as a check goes on", () => {
 			const url = "/@id/__x00__starbind:components/Card";
 			const names = ["A", "B", "Card"].map((name) => `src/components/${name}`);

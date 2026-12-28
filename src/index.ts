@@ -99,11 +99,14 @@ export default function starbind(): AstroIntegration {
 	let rootDir: string;
 	/** The app's Astro's. Set by astro:config:setup, which Astro runs first. */
 	let vite: typeof import("vite");
+	/** Makes the folder of the generated types, where missing, and gives it: Astro's, as `vite` is. */
+	let createCodegenDir: () => URL;
+	const typesPath = () =>
+		fileURLToPath(new URL(BINDINGS_FILE, createCodegenDir()));
 	/**
 	 * Set by astro:config:done, which Astro runs before it starts Vite, with the config every
 	 * integration's setup has updated.
 	 */
-	let typesPath: string;
 	let astroConfig: AstroConfig;
 	/** `astro dev`: an error in the types fails no start; loading the module shows it. */
 	let dev: boolean;
@@ -166,6 +169,10 @@ export default function starbind(): AstroIntegration {
 	 * checks them before any module loads, and changes no file.
 	 */
 	let checked = new Map<string, Checked>();
+	/** Whether a check has read the templates: until one has, one it has not found may be there. */
+	let isRead = false;
+	/** The ids of the modules loaded before that without what their components bind. */
+	const early = new Set<string>();
 	/**
 	 * The components that render others, yet to be checked with them: what one renders alone, its own
 	 * check has read.
@@ -203,7 +210,8 @@ export default function starbind(): AstroIntegration {
 
 	/**
 	 * Has Vite load a component's module again where a check found the component other than
-	 * `before`: loading it waits for no check, so it may have been given what the one before found.
+	 * `before`, or loaded the module before any had read it: loading it waits for no check, so it may
+	 * have been given what the one before found.
 	 */
 	function renew(before: typeof checked): void {
 		for (const { environments } of servers)
@@ -211,9 +219,13 @@ export default function starbind(): AstroIntegration {
 				for (const [id, module] of moduleGraph.idToModuleMap) {
 					if (!id.startsWith(RESOLVED_VIRTUAL_PREFIX)) continue;
 					const absFile = templateOf(id);
-					if (!isDeepStrictEqual(checked.get(absFile), before.get(absFile)))
+					if (
+						early.has(id) ||
+						!isDeepStrictEqual(checked.get(absFile), before.get(absFile))
+					)
 						moduleGraph.invalidateModule(module);
 				}
+		early.clear();
 	}
 
 	/** The files, each as it is come to: those the browser waits for before the others. */
@@ -339,6 +351,7 @@ export default function starbind(): AstroIntegration {
 			const before = checked;
 			checked = found;
 			failure = undefined;
+			isRead = true;
 			renew(before);
 			const blocks = files.flatMap((absFile) => [
 				generateTypeDeclarationBlock(
@@ -350,12 +363,11 @@ export default function starbind(): AstroIntegration {
 			]);
 			const declarations = [...HEADER, ...blocks].join("\n");
 			// Left as it is when they do not change: an editor reads it again each time it is written.
-			const written = await fs.readFile(typesPath, "utf8").catch(() => null);
 			try {
-				if (declarations !== written) {
-					await fs.mkdir(path.dirname(typesPath), { recursive: true });
-					await fs.writeFile(typesPath, declarations, "utf8");
-				}
+				const file = typesPath();
+				const written = await fs.readFile(file, "utf8").catch(() => null);
+				if (declarations !== written)
+					await fs.writeFile(file, declarations, "utf8");
 			} catch (err) {
 				// node:fs throws only Errors.
 				logger.error((err as Error).message);
@@ -463,6 +475,8 @@ export default function starbind(): AstroIntegration {
 			// An error of starbind's own names it, for a build; here the logger does, and `load`.
 			failure = (err as Error).message.replace(/^\[starbind\] /, "");
 			logger.error(failure);
+			// Those loaded before it failed now fail on it.
+			renew(checked);
 		}
 	}
 
@@ -579,6 +593,12 @@ export default function starbind(): AstroIntegration {
 					// Code the server runs (a frontmatter, a module it imports) fails on nothing.
 					if (this.environment.config.consumer === "server")
 						return generateRuntimeModule(moduleKey, result?.bindings ?? []);
+					// Vite takes the modules a script imports ahead of the browser, whose own request waits
+					// for the check and is given what it finds, or its error (`renew`).
+					if (result === undefined && failure === undefined && !isRead) {
+						early.add(id);
+						return generateRuntimeModule(moduleKey, []);
+					}
 					if (result === undefined)
 						this.error(
 							`[starbind] ${failure ?? `Cannot find Astro component for "${VIRTUAL_PREFIX}${moduleKey}".`}`,
@@ -641,8 +661,14 @@ export default function starbind(): AstroIntegration {
 	return {
 		name: "starbind",
 		hooks: {
-			"astro:config:setup": async ({ command, updateConfig, logger }) => {
+			"astro:config:setup": async ({
+				command,
+				updateConfig,
+				logger,
+				...setup
+			}) => {
 				dev = command === "dev";
+				createCodegenDir = setup.createCodegenDir;
 				vite = await fromAstro("vite");
 				// Kept as the config is set up again: the server there is may go on.
 				compiled ??= vite.perEnvironmentState(() => new Map());
@@ -662,17 +688,9 @@ export default function starbind(): AstroIntegration {
 			// Until Vite starts it declares nothing, so the reference always finds a file.
 			"astro:config:done": async ({ config, injectTypes }) => {
 				astroConfig = config;
-				typesPath = path.join(
-					path.dirname(
-						fileURLToPath(
-							injectTypes({ filename: "types.d.ts", content: REFERENCE }),
-						),
-					),
-					BINDINGS_FILE,
-				);
-				await fs.mkdir(path.dirname(typesPath), { recursive: true });
+				injectTypes({ filename: "types.d.ts", content: REFERENCE });
 				await fs
-					.writeFile(typesPath, HEADER.join("\n"), { flag: "wx" })
+					.writeFile(typesPath(), HEADER.join("\n"), { flag: "wx" })
 					.catch(() => {});
 			},
 			// Before Vite starts, and again in dev when pages are added or removed: Astro waits for it to
