@@ -13,6 +13,7 @@ import type {
 	ViteDevServer,
 } from "vite";
 import type { ModuleRunner } from "vite/module-runner";
+import { type JsonExpression, jsonOf } from "./json.ts";
 import {
 	attempt,
 	type Compile,
@@ -120,6 +121,8 @@ export interface Hole extends Site {
 	attribute: string | null;
 	/** For an `id`: the expression the template writes, which a diagnostic quotes. */
 	expression: Node | null;
+	/** For a `set:html`: the JSON it writes; null where it writes other than JSON. */
+	json: JsonExpression | null;
 }
 
 /** A component a page renders: its file, its tag's name, and the `{…}` that renders it. */
@@ -650,10 +653,13 @@ export class Renderer {
 			);
 			return (async () => {
 				const html = await Promise.all(rendered);
-				// A value not known may be HTML, which may leave markup unfinished.
-				const maybe = html.includes(null)
-					? mark("x") + (await this.#maybe(hole, scope, hole.nested))
-					: "";
+				// A value not known may be HTML, which may leave markup unfinished. JSON with no `<` is as
+				// text: a `-->` in it may end a comment left unfinished before it.
+				const maybe = !html.includes(null)
+					? ""
+					: hole.json?.json === "safe"
+						? TEXT
+						: mark("x") + (await this.#maybe(hole, scope, hole.nested));
 				// A test not known is not rendered, but a call in it may render its markup.
 				const tested = forked.flatMap((t) => {
 					const { test } = hole.tests.get(t) as Test;
@@ -1296,6 +1302,7 @@ export class Renderer {
 				tests: new Map(),
 				attribute,
 				expression,
+				json: null,
 			}) - 1;
 		/** The function that tells whether what a `{…}` writes is text; `null` where it may not be. */
 		const textIf = (node: Node): string => {
@@ -1663,6 +1670,17 @@ export class Renderer {
 				}
 		};
 
+		/** The JSON the `set:html={…}` a `{…}` is compiled from writes. */
+		const setJson = (e: Node, shadowed: string[]): JsonExpression | null => {
+			const source = sourceNode(module, twin(e).start, "JSXAttribute");
+			// A string, or no value, has no expression.
+			const value = source?.value as Node | null | undefined;
+			const expression = value?.expression as Node | undefined;
+			return expression &&
+				(source?.name as Node | undefined)?.name === "set:html"
+				? jsonOf(expression, module.constants, shadowed)
+				: null;
+		};
 		const visitHole = (e: Node, shadowed: string[]) => {
 			const name = runtimeName((e as { callee?: unknown }).callee);
 			const [value, attribute] = (e.arguments ?? []) as Node[];
@@ -1690,6 +1708,8 @@ export class Renderer {
 				return put(e, null, shadowed);
 			}
 			const k = hole("");
+			(this.holes[k] as Hole).json =
+				name === "unescapeHTML" ? setJson(e, shadowed) : null;
 			// A value a hole awaits is the request's: the hole is not known.
 			const isAwaited = awaits(e);
 			if (isAwaited)

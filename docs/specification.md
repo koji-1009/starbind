@@ -84,7 +84,7 @@ Ids, as the browser reads them, become camelCase identifiers:
 Unknown HTML is:
 
 - what a `{…}` renders whose value is not a build-time constant (`{content}`, `{f()}`, `{items.map(…)}`, `{label || …}` where it renders `label`), and any `{…}` that awaits a value outside the markup it writes (`{await f()}`, `{(await user) && …}`, but not `{user && <img src={await user.avatar()} />}`);
-- what `set:html` renders of such a value;
+- what `set:html` renders of such a value, but [JSON](#json) with no `<` left in it;
 - what `define:vars` writes of such a value into a `<script>` (`<script define:vars={{ theme }}>`);
 - a `<slot>`;
 - a component, whose template the types do not read.
@@ -97,6 +97,17 @@ Not unknown HTML:
 - A falsy value `&&` renders (`{a && …}`), which is no HTML.
 - An element with an attribute whose value is not known (`<my-el data-kind={kind}>`, `<img src={await user.avatar()} />`), which Astro escapes.
 - A ternary, whose sides are known.
+
+### JSON
+
+`set:html={JSON.stringify(value).replaceAll("<", "\\u003c")}` renders text whatever `value` is, like the text above: what follows it is as if the text were written, and after markup [left unfinished](#markup-left-unfinished), which it may finish, it is unknown HTML. It is so where the expression is `JSON.stringify(…)` with one or more `.replace(…)` or `.replaceAll(…)` after it, and they leave no `<`:
+
+- One of them replaces each `<`: `.replaceAll("<", …)`, or `.replace` or `.replaceAll` of a regular expression with the flag `g`, without `y` or `v`, whose pattern is `<`, `\x3c`, `\u003c`, or one class that matches it (`/[<>&]/g`).
+- Neither what it writes nor what one after it writes has a `<`. `` $` ``, `$&` and `$'` write a part of the JSON, which may have one.
+- The arguments of each are a string or a regular expression, then a string, written as literals.
+- `( )`, `as`, `satisfies`, `!` and `<T>` change nothing. A name is followed to what it is written as where it is a `const` the frontmatter declares at its top as a name alone, and no function around the expression declares it. `JSON` is JavaScript's own, not a name the frontmatter or such a function declares.
+
+Any other `set:html` whose value is not known renders unknown HTML: `JSON.stringify(value)` alone, one that replaces only the first `<` (`.replace("<", …)`) or only `</`, and what a function the source declares returns. The value of the expression is not known all the same: in `{JSON.stringify(value).length > 2 ? a : b}`, either may render.
 
 ### Markup left unfinished
 

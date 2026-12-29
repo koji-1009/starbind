@@ -26,7 +26,7 @@ An element is **nullable** (`T | null`) when it may be absent: inside `{a && …
 **Unknown HTML** is HTML the build cannot know in advance:
 
 - what a `{…}` renders when its value is not a [build-time constant](#build-time-constants), such as `{content}` or `{photos.map(…)}`;
-- what `set:html` renders when its value is not a build-time constant;
+- what `set:html` renders when its value is not a build-time constant, except [JSON without `<`](#json-in-a-script);
 - what `define:vars` writes into a `<script>` when a value in it is not a build-time constant;
 - a `<slot>`;
 - a component.
@@ -36,6 +36,17 @@ Unknown HTML may leave a comment, a `<textarea>` or an `<svg>` open. So every el
 Put the elements your script needs before unknown HTML. In the [README's example](../README.md), `<output id="selected-count">` comes before the `<ul>` with the `.map`, so it stays required.
 
 Text is not unknown HTML, because Astro escapes it. The build cannot tell that a prop, `{title}`, is text, but it can of what the `{…}` itself writes as text: `{String(title)}`, a template literal, a sum such as `{count + 1}`, or the `join` of an array, `{[first, last].filter(Boolean).join(" ")}`; and of the name of a `const` that can only hold text, such as ``const full = `${title} | Site`;``. So a layout with `<title>{String(title)}</title>` or `<title>{full}</title>` keeps the elements after it required.
+
+#### JSON in a script
+
+JSON that a template writes for its script may hold any text, `</script>` included, which would end the `<script>` it is in. Replace every `<` in it, and the elements after it stay required:
+
+```astro
+<script type="application/json" id="prices" set:html={JSON.stringify(prices).replaceAll("<", "\\u003c")} />
+<output id="total"></output> <!-- ui.total: HTMLOutputElement -->
+```
+
+`JSON.parse` reads `\u003c` as `<`. starbind reads the `JSON.stringify(…)` and the `.replaceAll("<", …)` or `.replace(/</g, …)` as they are written, in the `set:html` or in a `const` of the frontmatter. What a function of your own returns is still unknown HTML ([the exact rules](specification.md#json)).
 
 ### Conditions decided at build time
 

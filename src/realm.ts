@@ -348,6 +348,11 @@ export interface Module {
 	declarations: Map<number, Node> | null;
 	/** The tags an `.astro` source writes and their attributes, in the order they start. */
 	template: Record<"JSXOpeningElement" | "JSXAttribute", Node[]> | null;
+	/**
+	 * The names an `.astro` source's frontmatter declares at its top: what a `const` that is a name
+	 * alone is written as; null for any other.
+	 */
+	constants: Map<string, Node | null>;
 	/** For an `.astro` source: the code Astro's compile wrote, and where it is in the source. */
 	compiled: { code: string; positions: Positions } | null;
 	/** The names the module runner gives the module. */
@@ -552,6 +557,30 @@ const declaredIn = (statements: Node[]): Declared[] =>
 		.flatMap((s) => [s, s.declaration as Node | null | undefined])
 		.filter((node) => node && VALUE_DECLARATIONS.has(node.type))
 		.map((node) => ({ node: node as Node, depth: 0 }));
+
+/** The names the statements of a frontmatter declare, as `Module` has them. */
+function constantsOf(
+	dependencies: Dependencies,
+	statements: Node[],
+): Module["constants"] {
+	const imported = statements
+		.filter((s) => s.type === "ImportDeclaration")
+		.flatMap((s) => s.specifiers as Node[])
+		.map((s) => (s.local as Node).name as string);
+	const declared = declaredIn(statements).map(({ node }) => node);
+	const names = declared.flatMap((node) => declaredNames(dependencies, node));
+	return new Map<string, Node | null>([
+		...[...imported, ...names].map((name) => [name, null] as const),
+		...declared
+			.filter((node) => node.kind === "const")
+			.flatMap((node) => node.declarations as Node[])
+			.filter(({ id }) => (id as Node).type === "Identifier")
+			.map(
+				({ id, init }) =>
+					[(id as Node).name as string, init as Node | null] as const,
+			),
+	]);
+}
 
 /** What is declared in a namespace, or in the one its dotted name nests in it. */
 const inNamespace = (node: Node, depth: number): Declared[] =>
@@ -1319,6 +1348,7 @@ export class Realm {
 		}).program as unknown as Node;
 		let declarations: Map<number, Node> | null = null;
 		let template: Module["template"] = null;
+		let constants: Module["constants"] = new Map();
 		let compiled: Module["compiled"] = null;
 		if (typeof source === "string") {
 			// Not by its file's name: `Card.astro?raw` is a module of JavaScript.
@@ -1338,11 +1368,9 @@ export class Realm {
 					positions: new Positions(written, source),
 				};
 				// compiler-rs gives a template with none an empty frontmatter.
-				declarations = declarationsOf(
-					this.dependencies,
-					program,
-					(ast.frontmatter as Node).program as Node,
-				);
+				const frontmatter = (ast.frontmatter as Node).program as Node;
+				declarations = declarationsOf(this.dependencies, program, frontmatter);
+				constants = constantsOf(this.dependencies, frontmatter.body as Node[]);
 			} else if (/\.[mc]?[jt]sx?$/.test(file))
 				// The parser reads the language from the file's extension.
 				declarations = declarationsOf(
@@ -1359,6 +1387,7 @@ export class Realm {
 			edits: new Edits(code, this.dependencies),
 			declarations,
 			template,
+			constants,
 			compiled,
 			keys,
 		};
