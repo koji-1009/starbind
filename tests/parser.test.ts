@@ -1228,6 +1228,30 @@ export default <const>{ id: "angle-default" };
 			}
 		});
 
+		test("a Vite plugin that puts an import before those Astro's compile wrote, as Starlight's does, changes nothing", async () => {
+			const importing = await project({
+				vite: {
+					plugins: [
+						{
+							name: "import-first",
+							enforce: "pre",
+							transform: (code, id) =>
+								id.endsWith(".astro")
+									? { code: `import "node:path";\n${code}`, map: null }
+									: null,
+						},
+					],
+				},
+			});
+			try {
+				expect(ids(await importing.parse(`<p id="a"></p>`))).toEqual([
+					["a", "a"],
+				]);
+			} finally {
+				await importing.close();
+			}
+		});
+
 		test("a Vite plugin that changes, after Astro's compile, the markup a template writes stops the check: what runs is no longer what the source writes", async () => {
 			const rewriting = await project({
 				vite: {
