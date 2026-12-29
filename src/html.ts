@@ -50,11 +50,20 @@ const SCOPE_ENDS: Readonly<Record<Namespace, ReadonlySet<string>>> = {
 };
 
 /** Elements with content in which the parser makes no `<frameset>`: the page has a body then. */
-const BODY_ONLY: ReadonlySet<string> = new Set(
-	"applet body button dd dt li listing marquee object pre select table".split(
-		" ",
-	),
-);
+const BODY_ONLY: ReadonlySet<string> = new Set([
+	"applet",
+	"body",
+	"button",
+	"dd",
+	"dt",
+	"li",
+	"listing",
+	"marquee",
+	"object",
+	"pre",
+	"select",
+	"table",
+]);
 
 /**
  * Where among the open elements the one is in which the parser makes no element of a start tag,
