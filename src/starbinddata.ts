@@ -27,7 +27,7 @@ const format = ({ name, line, message }: Problem) =>
 	`${name}:${line}: ${message}`;
 
 /** What it reports: each is on unless it is `false`. */
-export interface StarbindcheckOptions extends Partial<PlaceChecks> {
+export interface StarbinddataOptions extends Partial<PlaceChecks> {
 	/**
 	 * What it finds by the types of the data, all of it or each. Where any is on, the project needs
 	 * TypeScript 7.1 or later and its content mapper.
@@ -37,7 +37,7 @@ export interface StarbindcheckOptions extends Partial<PlaceChecks> {
 
 /** What is reported of the types, by the option; null for nothing. */
 function typeChecksOf(
-	types: StarbindcheckOptions["types"] = true,
+	types: StarbinddataOptions["types"] = true,
 ): TypeChecks | null {
 	if (types === false) return null;
 	const {
@@ -58,13 +58,13 @@ const UNCHECKED: Types = { check: () => [], close() {} };
 const SOURCE = /\.(?:[cm]?[jt]sx?|json)$/;
 
 /** What stops Astro as it has its config. */
-const lacking = (message: string) => new Error(`[starbindcheck] ${message}`);
+const lacking = (message: string) => new Error(`[starbinddata] ${message}`);
 
-export function starbindcheck({
+export function starbinddata({
 	dataAttributes = true,
 	defineVars = true,
 	types: typesOption,
-}: StarbindcheckOptions = {}): AstroIntegration {
+}: StarbinddataOptions = {}): AstroIntegration {
 	const checks = typeChecksOf(typesOption);
 	/** `astro preview`, which renders nothing, checks nothing. */
 	let isPreview: boolean;
@@ -137,7 +137,7 @@ export function starbindcheck({
 		for (const problem of found)
 			fs.writeSync(
 				process.stderr.fd,
-				`[${problem.isError ? "ERROR" : "WARN"}] [starbindcheck] ${format(problem)}\n`,
+				`[${problem.isError ? "ERROR" : "WARN"}] [starbinddata] ${format(problem)}\n`,
 			);
 		if (found.some(({ isError }) => isError)) process.exitCode = 1;
 	}
@@ -152,7 +152,7 @@ export function starbindcheck({
 			(SOURCE.test(file) || extensions.some((e) => file.endsWith(e))),
 	};
 	return {
-		name: "starbindcheck",
+		name: "starbinddata",
 		hooks: {
 			"astro:config:setup": ({
 				command,
@@ -182,7 +182,7 @@ export function starbindcheck({
 				csp = Boolean(config.security.csp);
 				if (!config.integrations.some(({ name }) => name === "starbind"))
 					throw lacking(
-						"add starbind() to integrations: it reads the templates starbindcheck checks.",
+						"add starbind() to integrations: it reads the templates starbinddata checks.",
 					);
 				if (checks === null) {
 					types = UNCHECKED;
@@ -215,7 +215,7 @@ export function starbindcheck({
 				const errors = found.filter(({ isError }) => isError);
 				if (errors.length > 0)
 					throw new Error(
-						errors.map((e) => `[starbindcheck] ${format(e)}`).join("\n"),
+						errors.map((e) => `[starbinddata] ${format(e)}`).join("\n"),
 					);
 			},
 		},

@@ -1,4 +1,4 @@
-// starbindcheck in Astro projects: `astro build`, `astro sync` and `astro dev` run with it beside
+// starbinddata in Astro projects: `astro build`, `astro sync` and `astro dev` run with it beside
 // starbind in a temporary folder, and what starbind hands it, and what it reports, is read.
 
 import childProcess, { type ChildProcess, execFile } from "node:child_process";
@@ -19,7 +19,7 @@ import { getViteConfig } from "astro/config";
 import { createServer, type Plugin, type ViteDevServer } from "vite";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import type { Receiver, Written } from "../src/check.ts";
-import starbind, { starbindcheck } from "../src/index.ts";
+import starbind, { starbinddata } from "../src/index.ts";
 import {
 	checksEnded,
 	cliEnv,
@@ -56,7 +56,7 @@ let exits: NodeJS.ExitListener[];
 beforeEach(async () => {
 	restoreEnv = withoutTestEnv();
 	exits = process.listeners("exit");
-	root = await realpath(await mkdtemp(path.join(tmpdir(), "starbindcheck-")));
+	root = await realpath(await mkdtemp(path.join(tmpdir(), "starbinddata-")));
 	// A build of a project outside the working directory writes its server's code in that one's
 	// `.astro/`, as those of `index.test.ts` do, which run at the same time.
 	vi.spyOn(process, "cwd").mockReturnValue(root);
@@ -90,13 +90,13 @@ const write = (files: Record<string, string>) => writeFiles(root, files, told);
 /** Removes a file, by its path from the root, and tells the server of it once. */
 const remove = (name: string) => removeFile(path.join(root, name), told);
 
-/** Gives `take` what starbind hands starbindcheck, and starbindcheck what `take` returns. */
+/** Gives `take` what starbind hands starbinddata, and starbinddata what `take` returns. */
 function handing(take: (written: Written[]) => Written[]): AstroIntegration {
 	const plugin: Plugin = {
 		name: "handing",
 		configResolved({ plugins }) {
 			const { api } = plugins.find(
-				({ name }) => name === "vite-plugin-starbindcheck",
+				({ name }) => name === "vite-plugin-starbinddata",
 			) as Plugin<Receiver>;
 			if (api === undefined || vi.isMockFunction(api.checked)) return;
 			const { checked } = api;
@@ -115,7 +115,7 @@ function handing(take: (written: Written[]) => Written[]): AstroIntegration {
 	};
 }
 
-/** Keeps in `handed` what starbind hands starbindcheck. */
+/** Keeps in `handed` what starbind hands starbinddata. */
 const kept = (handed: Written[][]) =>
 	handing((written) => {
 		handed.push(written);
@@ -158,10 +158,10 @@ const ALL = ["src/components/Form.astro", "src/pages/index.astro"];
 
 describe("what starbind hands over", () => {
 	test.each([
-		["before", () => [starbind(), starbindcheck()]],
-		["after", () => [starbindcheck(), starbind()]],
+		["before", () => [starbind(), starbinddata()]],
+		["after", () => [starbinddata(), starbind()]],
 	])(
-		"is what each template writes, once in a build, with starbind %s starbindcheck",
+		"is what each template writes, once in a build, with starbind %s starbinddata",
 		async (_, integrations) => {
 			const handed: Written[][] = [];
 			await build(configOf([...integrations(), kept(handed)]));
@@ -190,13 +190,13 @@ describe("what starbind hands over", () => {
 
 	test("comes in `astro sync` too", async () => {
 		const handed: Written[][] = [];
-		await sync(configOf([starbind(), starbindcheck(), kept(handed)]));
+		await sync(configOf([starbind(), starbinddata(), kept(handed)]));
 		expect(handed.map(namesOf)).toEqual([ALL]);
 	});
 
 	test("comes in `astro dev` after each change, also of a file no template reads", async () => {
 		const handed: Written[][] = [];
-		const server = await astroDev([starbind(), starbindcheck(), kept(handed)]);
+		const server = await astroDev([starbind(), starbinddata(), kept(handed)]);
 		const next = async (change: () => Promise<void>) => {
 			const before = handed.length;
 			await change();
@@ -228,7 +228,7 @@ describe("what starbind hands over", () => {
 
 	test("does not come after a change of a file neither reads, but for that of a change before it", async () => {
 		const handed: Written[][] = [];
-		const server = await astroDev([starbind(), starbindcheck(), kept(handed)]);
+		const server = await astroDev([starbind(), starbinddata(), kept(handed)]);
 		const before = handed.length;
 		await write({ "src/a.css": "p {}", "src/a.md": "a", "src/a.vue": "" });
 		await settled();
@@ -255,7 +255,7 @@ describe("what starbind hands over", () => {
 			}),
 		});
 		const handed: Written[][] = [];
-		await astroDev([starbind(), starbindcheck(), kept(handed)]);
+		await astroDev([starbind(), starbinddata(), kept(handed)]);
 		const before = handed.length;
 		await write({ "src/a.vue": "" });
 		await eventually(() => {
@@ -265,7 +265,7 @@ describe("what starbind hands over", () => {
 
 	test("is only of the last of the changes that wait", async () => {
 		const handed: Written[][] = [];
-		const server = await astroDev([starbind(), starbindcheck(), kept(handed)]);
+		const server = await astroDev([starbind(), starbinddata(), kept(handed)]);
 		const form = (id: string) => ({
 			"src/components/Form.astro": `<script type="application/json" id="${id}" set:html={JSON.stringify(1)} />`,
 		});
@@ -309,7 +309,7 @@ describe("what starbind hands over", () => {
 		};
 		const server = await astroDev([
 			starbind(),
-			starbindcheck(),
+			starbinddata(),
 			kept(handed),
 			breaks,
 		]);
@@ -331,7 +331,7 @@ describe("what starbind hands over", () => {
 
 	test("has the new places after an edit that moves lines, which reloads no module of a component", async () => {
 		const handed: Written[][] = [];
-		const server = await astroDev([starbind(), starbindcheck(), kept(handed)]);
+		const server = await astroDev([starbind(), starbinddata(), kept(handed)]);
 		const id = "\0starbind:components/Form";
 		const { client } = server.environments;
 		await client.transformRequest("starbind:components/Form");
@@ -365,11 +365,11 @@ describe("what the project lacks stops Astro as it has its config", () => {
 		"install typescript 7.1 or later and @astrojs/ts-content-mapper in the project.";
 	const REGISTER =
 		'add { "package": "@astrojs/ts-content-mapper", "extensions": [".astro"] } to "contentMappers" in tsconfig.json.';
-	const both = () => configOf([starbind(), starbindcheck()]);
+	const both = () => configOf([starbind(), starbinddata()]);
 
 	test("starbind()", async () => {
-		await expect(build(configOf([starbindcheck()]))).rejects.toThrow(
-			"[starbindcheck] add starbind() to integrations: it reads the templates starbindcheck checks.",
+		await expect(build(configOf([starbinddata()]))).rejects.toThrow(
+			"[starbinddata] add starbind() to integrations: it reads the templates starbinddata checks.",
 		);
 	});
 
@@ -378,10 +378,10 @@ describe("what the project lacks stops Astro as it has its config", () => {
 		async (name) => {
 			await rm(path.join(root, "node_modules", name));
 			await expect(build(both())).rejects.toThrow(
-				`[starbindcheck] ${DEPENDENCIES}`,
+				`[starbinddata] ${DEPENDENCIES}`,
 			);
 			await expect(sync(both())).rejects.toThrow(
-				`[starbindcheck] ${DEPENDENCIES}`,
+				`[starbinddata] ${DEPENDENCIES}`,
 			);
 		},
 	);
@@ -410,7 +410,7 @@ describe("what the project lacks stops Astro as it has its config", () => {
 					? mapper
 					: JSON.stringify({ contentMappers: [mapper] }),
 		});
-		await expect(build(both())).rejects.toThrow(`[starbindcheck] ${REGISTER}`);
+		await expect(build(both())).rejects.toThrow(`[starbinddata] ${REGISTER}`);
 	});
 
 	test("tsconfig.json itself", async () => {
@@ -431,14 +431,14 @@ describe("what the project lacks stops Astro as it has its config", () => {
 		await remove("tsconfig.json");
 		await rm(path.join(root, "node_modules/typescript"));
 		running.push(
-			await preview({ ...configOf([starbindcheck()]), server: { port: 0 } }),
+			await preview({ ...configOf([starbinddata()]), server: { port: 0 } }),
 		);
 	});
 });
 
-/** starbindcheck, what it logs kept in `log`. */
-const logged = (log: string[], ...options: Parameters<typeof starbindcheck>) =>
-	withLogger(starbindcheck(...options), {
+/** starbinddata, what it logs kept in `log`. */
+const logged = (log: string[], ...options: Parameters<typeof starbinddata>) =>
+	withLogger(starbinddata(...options), {
 		warn: (message) => log.push(`warn ${message}`),
 		error: (message) => log.push(`error ${message}`),
 	});
@@ -492,7 +492,7 @@ describe("what it reports", () => {
 		const config = configOf([starbind(), logged(log)]);
 		await expect(build({ ...config, security: { csp: true } })).rejects.toThrow(
 			new Error(
-				`[starbindcheck] src/components/A.astro:1: ${BLOCKED}\n[starbindcheck] src/components/B.astro:2: ${BLOCKED}`,
+				`[starbinddata] src/components/A.astro:1: ${BLOCKED}\n[starbinddata] src/components/B.astro:2: ${BLOCKED}`,
 			),
 		);
 		expect(log).toEqual([`warn src/components/A.astro:2: ${POINTS}`]);
@@ -612,7 +612,7 @@ describe("what it reports", () => {
 	test("`astro sync` reports as its process ends, and not where that is on a failure", async () => {
 		await write({ "src/components/A.astro": `${VARS}\n${DATA}` });
 		await sync({
-			...configOf([starbind(), starbindcheck()]),
+			...configOf([starbind(), starbinddata()]),
 			security: { csp: true },
 		});
 		const written = stderrOf();
@@ -623,8 +623,8 @@ describe("what it reports", () => {
 			expect(process.exitCode).toBe(exitCode);
 			for (const listener of addedExits()) listener(0);
 			expect(written).toEqual([
-				`[ERROR] [starbindcheck] src/components/A.astro:1: ${BLOCKED}\n`,
-				`[WARN] [starbindcheck] src/components/A.astro:2: ${POINTS}\n`,
+				`[ERROR] [starbinddata] src/components/A.astro:1: ${BLOCKED}\n`,
+				`[WARN] [starbinddata] src/components/A.astro:2: ${POINTS}\n`,
 			]);
 			expect(process.exitCode).toBe(1);
 		} finally {
@@ -634,7 +634,7 @@ describe("what it reports", () => {
 
 	test("`astro sync` leaves the exit code as it is where it only warns", async () => {
 		await write({ "src/components/A.astro": DATA });
-		await sync(configOf([starbind(), starbindcheck()]));
+		await sync(configOf([starbind(), starbinddata()]));
 		const written = stderrOf();
 		const { exitCode } = process;
 		for (const listener of addedExits()) listener(0);
@@ -658,7 +658,7 @@ describe("what it reports", () => {
 
 		test("a build checks no types, and needs no TypeScript", async () => {
 			await expect(
-				build(configOf([starbind(), starbindcheck()])),
+				build(configOf([starbind(), starbinddata()])),
 			).rejects.toThrow(
 				"src/components/A.astro:1: the data may end the <script>",
 			);
@@ -675,16 +675,16 @@ describe("what it reports", () => {
 			await eventually(() => {
 				expect(log).toEqual([`warn ${A}`]);
 			});
-			await sync(configOf([starbind(), starbindcheck({ types: false })]));
+			await sync(configOf([starbind(), starbinddata({ types: false })]));
 			const written = stderrOf();
 			for (const listener of addedExits()) listener(0);
-			expect(written).toEqual([`[WARN] [starbindcheck] ${A}\n`]);
+			expect(written).toEqual([`[WARN] [starbinddata] ${A}\n`]);
 		});
 
 		test("starbind() is needed all the same", async () => {
 			await expect(
-				build(configOf([starbindcheck({ types: false })])),
-			).rejects.toThrow("[starbindcheck] add starbind() to integrations");
+				build(configOf([starbinddata({ types: false })])),
+			).rejects.toThrow("[starbinddata] add starbind() to integrations");
 		});
 	});
 
@@ -694,12 +694,12 @@ describe("what it reports", () => {
 			await expect(
 				alone(
 					"sync",
-					["starbind()", "starbindcheck()"],
+					["starbind()", "starbinddata()"],
 					"security: { csp: true }",
 				),
 			).resolves.toEqual({
 				code: 1,
-				stderr: `[ERROR] [starbindcheck] src/components/A.astro:1: ${BLOCKED}\n[WARN] [starbindcheck] src/components/A.astro:2: ${POINTS}\n`,
+				stderr: `[ERROR] [starbinddata] src/components/A.astro:1: ${BLOCKED}\n[WARN] [starbinddata] src/components/A.astro:2: ${POINTS}\n`,
 			});
 			expect(
 				await readFile(path.join(root, ".astro/types.d.ts"), "utf8"),
@@ -709,10 +709,10 @@ describe("what it reports", () => {
 		test("exits with 0 on warnings", async () => {
 			await write({ "src/components/A.astro": DATA });
 			await expect(
-				alone("sync", ["starbind()", "starbindcheck()"]),
+				alone("sync", ["starbind()", "starbinddata()"]),
 			).resolves.toEqual({
 				code: 0,
-				stderr: `[WARN] [starbindcheck] src/components/A.astro:1: ${POINTS}\n`,
+				stderr: `[WARN] [starbinddata] src/components/A.astro:1: ${POINTS}\n`,
 			});
 		});
 
@@ -723,11 +723,11 @@ describe("what it reports", () => {
 			});
 			const { code, stderr } = await alone("sync", [
 				"starbind()",
-				"starbindcheck()",
+				"starbinddata()",
 			]);
 			expect(code).toBe(1);
 			expect(stderr).toContain("fails");
-			expect(stderr).not.toContain("[starbindcheck]");
+			expect(stderr).not.toContain("[starbinddata]");
 		});
 	});
 });
@@ -784,7 +784,7 @@ console.log(untyped, other, date);
 	});
 
 	/** The lines a build reports, as warnings and as errors. */
-	async function reported(...options: Parameters<typeof starbindcheck>) {
+	async function reported(...options: Parameters<typeof starbinddata>) {
 		const log: string[] = [];
 		const failure = await build(
 			configOf([starbind(), logged(log, ...options)]),
@@ -880,13 +880,13 @@ console.log(prices);
 	test("are those of the collections in a build, also where Astro has written none before", async () => {
 		await write({ ...TSCONFIG, ...prices("{ price: string }[]") });
 		const started = processes();
-		await expect(
-			build(configOf([starbind(), starbindcheck()])),
-		).rejects.toThrow(new Error(`[starbindcheck] ${OTHER}`));
+		await expect(build(configOf([starbind(), starbinddata()]))).rejects.toThrow(
+			new Error(`[starbinddata] ${OTHER}`),
+		);
 		expect(started.length).toBeGreaterThan(0);
 		expect(run(started)).toBe(0);
 		await write(prices("{ price: number }[]"));
-		await build(configOf([starbind(), starbindcheck()]));
+		await build(configOf([starbind(), starbinddata()]));
 		expect(run(started)).toBe(0);
 	});
 
@@ -896,8 +896,8 @@ console.log(prices);
 		await symlink(root, link, "junction");
 		try {
 			await expect(
-				build({ ...configOf([starbind(), starbindcheck()]), root: link }),
-			).rejects.toThrow(new Error(`[starbindcheck] ${OTHER}`));
+				build({ ...configOf([starbind(), starbinddata()]), root: link }),
+			).rejects.toThrow(new Error(`[starbinddata] ${OTHER}`));
 		} finally {
 			await rm(link);
 		}
@@ -914,7 +914,7 @@ console.log(prices);
 				},
 			})),
 		);
-		const config = () => configOf([starbind(), starbindcheck(), throwing]);
+		const config = () => configOf([starbind(), starbinddata(), throwing]);
 		const started = processes();
 		await expect(build(config())).rejects.toThrow("the check throws");
 		expect(started.length).toBeGreaterThan(0);
@@ -931,10 +931,10 @@ console.log(prices);
 	test("are so in `astro sync`", async () => {
 		await write({ ...TSCONFIG, ...prices("{ price: string }[]") });
 		await expect(
-			alone("sync", ["starbind()", "starbindcheck()"]),
+			alone("sync", ["starbind()", "starbinddata()"]),
 		).resolves.toEqual({
 			code: 1,
-			stderr: `[ERROR] [starbindcheck] ${OTHER}\n`,
+			stderr: `[ERROR] [starbinddata] ${OTHER}\n`,
 		});
 	});
 
@@ -1006,7 +1006,7 @@ async function alone(
 ) {
 	const index = new URL("../src/index.ts", import.meta.url).href;
 	await write({
-		"astro.config.mjs": `import starbind, { starbindcheck } from ${JSON.stringify(index)};
+		"astro.config.mjs": `import starbind, { starbinddata } from ${JSON.stringify(index)};
 export default { integrations: [${integrations}], ${config} };`,
 	});
 	return new Promise<{ code: number; stderr: string }>((resolve) => {
@@ -1020,7 +1020,7 @@ export default { integrations: [${integrations}], ${config} };`,
 	});
 }
 
-test("starbind() alone, or with starbindcheck({ types: false }), loads no TypeScript", async () => {
+test("starbind() alone, or with starbinddata({ types: false }), loads no TypeScript", async () => {
 	await write({
 		"without.mjs": `import { registerHooks } from "node:module";
 registerHooks({
@@ -1035,12 +1035,12 @@ registerHooks({
 	const args = ["--import", without];
 	for (const integrations of [
 		["starbind()"],
-		["starbind()", "starbindcheck({ types: false })"],
+		["starbind()", "starbinddata({ types: false })"],
 	])
 		expect((await alone("build", integrations, "", args)).code).toBe(0);
 	const { code, stderr } = await alone(
 		"build",
-		["starbind()", "starbindcheck()"],
+		["starbind()", "starbinddata()"],
 		"",
 		args,
 	);

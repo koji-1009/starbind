@@ -1,4 +1,4 @@
-// What starbindcheck reports of the types of the data templates write and scripts read: templates
+// What starbinddata reports of the types of the data templates write and scripts read: templates
 // and scripts in a project's folder, read by the TypeScript of this package.
 
 import { mkdir, writeFile } from "node:fs/promises";

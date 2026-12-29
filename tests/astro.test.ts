@@ -12,7 +12,7 @@ import { describe, expect, test } from "vitest";
 import { cliEnv } from "./app.ts";
 
 const app = fileURLToPath(new URL("fixtures/astro-app/", import.meta.url));
-/** Another, with starbindcheck and the TypeScript it needs, which `astro check` does not run on. */
+/** Another, with starbinddata and the TypeScript it needs, which `astro check` does not run on. */
 const checked = fileURLToPath(new URL("fixtures/check-app/", import.meta.url));
 /** Astro's CLI, run by Node: `.bin/astro` is a shell script, which Windows does not run. */
 const ASTRO = "node_modules/astro/bin/astro.mjs";
@@ -246,7 +246,7 @@ describe("an Astro project using starbind", { timeout: 120_000 }, () => {
 	});
 });
 
-describe("an Astro project using starbindcheck", { timeout: 120_000 }, () => {
+describe("an Astro project using starbinddata", { timeout: 120_000 }, () => {
 	const TSC = "node_modules/typescript/bin/tsc";
 	const mistyped = path.join(checked, "src/scripts/mistyped.ts");
 	const MISTYPED = `import type { Refs } from "starbind:components/PriceTable";

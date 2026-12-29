@@ -1,4 +1,4 @@
-// What starbindcheck asks TypeScript: the app's own, by its API, which reads `.astro` files through
+// What starbinddata asks TypeScript: the app's own, by its API, which reads `.astro` files through
 // the content mapper the app's tsconfig.json names. The data a template writes is matched here with
 // the `JSON.parse` that reads it, through the `Refs` starbind declares, and their types compared.
 

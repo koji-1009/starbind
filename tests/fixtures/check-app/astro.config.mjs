@@ -1,6 +1,6 @@
 import { defineConfig } from "astro/config";
-import starbind, { starbindcheck } from "starbind";
+import starbind, { starbinddata } from "starbind";
 
 export default defineConfig({
-	integrations: [starbind(), starbindcheck()],
+	integrations: [starbind(), starbinddata()],
 });

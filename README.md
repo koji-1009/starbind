@@ -99,7 +99,7 @@ const { prices } = Astro.props;
 
 The `.replaceAll` keeps a `</script>` in the data from ending the element ([JSON in a script](https://github.com/koji-1009/starbind/blob/main/docs/guide.md#json-in-a-script)).
 
-TypeScript does not compare the two ends: `JSON.parse` returns `any`. A second integration, `starbindcheck()`, does. It reports data that is read as another type than the template writes, or as `any`, values that JSON loses (a `Map`) or turns into others (a `Date`), JSON that may end its `<script>`, and data in `data-…` attributes and `define:vars`. It reports only what is certain.
+TypeScript does not compare the two ends: `JSON.parse` returns `any`. A second integration, `starbinddata()`, does. It reports data that is read as another type than the template writes, or as `any`, values that JSON loses (a `Map`) or turns into others (a `Date`), JSON that may end its `<script>`, and data in `data-…` attributes and `define:vars`. It reports only what is certain.
 
 It reads the types with your project's TypeScript, 7.1 or later, and Astro's content mapper for it:
 
@@ -120,25 +120,25 @@ pnpm add -D typescript@^7.1 @astrojs/ts-content-mapper
 ```js
 // astro.config.mjs
 import { defineConfig } from "astro/config";
-import starbind, { starbindcheck } from "starbind";
+import starbind, { starbinddata } from "starbind";
 
 export default defineConfig({
-	integrations: [starbind(), starbindcheck()],
+	integrations: [starbind(), starbinddata()],
 });
 ```
 
-`astro build` and `astro sync` then fail where it finds an error, and `astro dev` logs it ([what it reports](https://github.com/koji-1009/starbind/blob/main/docs/diagnostics.md#from-starbindcheck)). `astro check` does not run on TypeScript 7: check the types of the project, its `.astro` files included, with `tsc`, as a script of `package.json`:
+`astro build` and `astro sync` then fail where it finds an error, and `astro dev` logs it ([what it reports](https://github.com/koji-1009/starbind/blob/main/docs/diagnostics.md#from-starbinddata)). `astro check` does not run on TypeScript 7: check the types of the project, its `.astro` files included, with `tsc`, as a script of `package.json`:
 
 ```sh
 astro sync && tsc --noEmit --runExternalCode
 ```
 
-Each kind of report can be turned off, such as `starbindcheck({ dataAttributes: false })` ([the options](https://github.com/koji-1009/starbind/blob/main/docs/diagnostics.md#options)). With `types: false`, as for a project on an older TypeScript, it needs neither of the two packages nor the change to `tsconfig.json`, and reports only data in `data-…` attributes and `define:vars`.
+Each kind of report can be turned off, such as `starbinddata({ dataAttributes: false })` ([the options](https://github.com/koji-1009/starbind/blob/main/docs/diagnostics.md#options)). With `types: false`, as for a project on an older TypeScript, it needs neither of the two packages nor the change to `tsconfig.json`, and reports only data in `data-…` attributes and `define:vars`.
 
 ## Documentation
 
 - [Guide](https://github.com/koji-1009/starbind/blob/main/docs/guide.md): what each reference is, when it is `| null` or a function, `bind`, and where the types are written.
-- [Diagnostics](https://github.com/koji-1009/starbind/blob/main/docs/diagnostics.md): what fails `astro build`, and `astro check`, `astro sync` and `astro dev` log, such as an id that a page, or a component, renders twice with the components it renders; and what `starbindcheck()` reports.
+- [Diagnostics](https://github.com/koji-1009/starbind/blob/main/docs/diagnostics.md): what fails `astro build`, and `astro check`, `astro sync` and `astro dev` log, such as an id that a page, or a component, renders twice with the components it renders; and what `starbinddata()` reports.
 - [Specification](https://github.com/koji-1009/starbind/blob/main/docs/specification.md): the exact rules for how a template is read and typed.
 
 ## Not supported
@@ -160,7 +160,7 @@ Only the generated modules: each is its `bind`, which imports nothing. Templates
 
 - Astro 7, from 7.5.0 (`peerDependencies: { "astro": "^7.5.0" }`).
 - Node 24 or later (`engines: { "node": ">=24" }`). ES modules only.
-- For `starbindcheck()` only, unless it has `types: false`: TypeScript 7.1 or later and `@astrojs/ts-content-mapper`, optional peer dependencies.
+- For `starbinddata()` only, unless it has `types: false`: TypeScript 7.1 or later and `@astrojs/ts-content-mapper`, optional peer dependencies.
 
 ## License
 
