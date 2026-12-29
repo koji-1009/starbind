@@ -583,6 +583,9 @@ function read<T>() {
 			["[string, Date][]", "Iterable<readonly [string, string]> | null"],
 			["string", '"a" | "b"'],
 			["string", `\`a\${string}\``],
+			[`\`a\${string}\``, '"ab"'],
+			["Uppercase<string>", '"A"'],
+			[`\`a\${string}\``, `\`\${string}b\``],
 			["{ level: string }", "{ level: Level }"],
 			["number", "1 | 2"],
 			["{ on: boolean }", "{ on: true }"],
@@ -634,6 +637,8 @@ function read<T>() {
 			["{ a: number; }", "Iterable<number>"],
 			["string", "1 | 2"],
 			['"c"', '"a" | "b"'],
+			[`\`a\${string}\``, '"b"'],
+			["{ length: number; }", "string"],
 			["{ on: false; }", "{ on: true; }"],
 			["boolean | null", "true"],
 		];

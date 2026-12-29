@@ -301,7 +301,7 @@ Types are compared as JSON has their values, and only a value that no such type 
 
 - What `toJSON` returns stands for the type that has it: a `Date` is a `string`, and so is a `bigint` where the project declares `interface BigInt { toJSON(): string }`.
 - `readonly` changes nothing.
-- A `string` may be of any type of strings (`"bar" | "line"`), a `number` of any of numbers, and a `boolean` may be `true`: TypeScript gives `{ kind: "bar" }` the type `{ kind: string }`.
+- A `string` may be of any type of strings (`"bar" | "line"`), a `number` of any of numbers, and a `boolean` may be `true`: TypeScript gives `{ kind: "bar" }` the type `{ kind: string }`. So may a string of a pattern (`` `a${string}` ``, `Uppercase<string>`) be one that matches it (`"ab"`), or of any other pattern.
 - A property that may be `undefined`, a function or a symbol may be absent: it fits `note?: string`, and not `note: string`. An item of a list that may be one is `null`.
 - A tuple is also a list of the types of its items, and a list is an `Iterable` of them, which `new Set(…)` and `new Map(…)` take.
 - Any property may be of a `Record<string, T>`, and is a `T`.

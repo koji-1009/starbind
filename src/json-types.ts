@@ -30,7 +30,14 @@ export interface JsonTypes {
 /** How deep a type is followed: one may go on without end (`interface A<T> { a: A<T[]> }`). */
 const DEEPEST = 10;
 
-const COLLECTION = /^(?:Readonly)?((?:Weak)?(?:Map|Set))$/;
+/**
+ * The types of the library that JSON writes as {}. Not `Error`, which may have properties of its
+ * own.
+ */
+const EMPTIED = /^(?:Readonly)?((?:Weak)?(?:Map|Set)|RegExp)$/;
+
+/** A part of a type: its type, its path, and what the data that is read as it has there. */
+type Within = [type: Type, path: string, data: Type[] | null];
 
 export function jsonTypes(
 	{
@@ -50,6 +57,8 @@ export function jsonTypes(
 		TypeFlags.Null |
 		TypeFlags.Undefined |
 		TypeFlags.Void;
+	/** `a${string}`, `Uppercase<string>`. */
+	const PATTERN = TypeFlags.TemplateLiteral | TypeFlags.StringMapping;
 	const has = (type: Type, flags: number) => (type.flags & flags) !== 0;
 	const isStruct = (type: Type) =>
 		type.isObjectType() || type.isIntersectionType();
@@ -96,13 +105,10 @@ export function jsonTypes(
 	const writtenOf = (type: Type): Type => {
 		const toJSON =
 			isStruct(type) || has(type, TypeFlags.BigIntLike)
-				? checker.getPropertyOfType(type, "toJSON")
+				? checker.getTypeOfPropertyOfType(type, "toJSON")
 				: undefined;
 		if (toJSON === undefined) return type;
-		const [signature] = checker.getSignaturesOfType(
-			checker.getTypeOfSymbol(toJSON),
-			SignatureKind.Call,
-		);
+		const [signature] = checker.getSignaturesOfType(toJSON, SignatureKind.Call);
 		return signature === undefined
 			? type
 			: checker.getReturnTypeOfSignature(signature);
@@ -130,14 +136,10 @@ export function jsonTypes(
 		checker.getIndexInfosOfType(type).map((i) => i.valueType);
 
 	/**
-	 * The parts of a type, each with its path and, where the type is one that `data` is read as,
-	 * what `data` has there: a property that may be absent, and is, is no part.
+	 * The parts of a type, where it is one that `data` is read as with what `data` has there: a
+	 * property that may be absent, and is, is no part.
 	 */
-	function partsOf(
-		type: Type,
-		path: string,
-		data: Type[] | null,
-	): [Type, string, Type[] | null][] {
+	function partsOf(type: Type, path: string, data: Type[] | null): Within[] {
 		const dataAt = (parts: (type: Type) => readonly Type[]) =>
 			data === null ? null : jsonOf(data.filter(isStruct).flatMap(parts));
 		const items = data === null ? itemsOf(type) : readItemsOf(type);
@@ -147,35 +149,21 @@ export function jsonTypes(
 		}
 		if (!isStruct(type) || libraryName(type) !== "") return [];
 		const values = dataAt((d) => [
-			...checker.getPropertiesOfType(d).map((p) => checker.getTypeOfSymbol(p)),
+			...checker.getTypeOfSymbol(checker.getPropertiesOfType(d)),
 			...valuesOf(d),
 		]);
 		return [
-			...checker
-				.getPropertiesOfType(type)
-				.map((p) => {
-					const own = dataAt((d) => {
-						const property = checker.getPropertyOfType(d, p.name);
-						return property === undefined
-							? valuesOf(d)
-							: [checker.getTypeOfSymbol(property)];
-					});
-					return { p, own };
-				})
-				.filter(
-					({ p, own }) =>
-						own?.length !== 0 || (p.flags & SymbolFlags.Optional) === 0,
-				)
-				.map(({ p, own }): [Type, string, Type[] | null] => [
-					checker.getTypeOfSymbol(p),
-					path === "" ? p.name : `${path}.${p.name}`,
-					own,
-				]),
-			...valuesOf(type).map((value): [Type, string, Type[] | null] => [
-				value,
-				`${path}[]`,
-				values,
-			]),
+			...checker.getPropertiesOfType(type).flatMap((p): Within[] => {
+				const own = dataAt((d) => {
+					const property = checker.getTypeOfPropertyOfType(d, p.name);
+					return property === undefined ? valuesOf(d) : [property];
+				});
+				if (own?.length === 0 && (p.flags & SymbolFlags.Optional) !== 0)
+					return [];
+				const at = path === "" ? p.name : `${path}.${p.name}`;
+				return [[checker.getTypeOfSymbol(p), at, own]];
+			}),
+			...valuesOf(type).map((value): Within => [value, `${path}[]`, values]),
 		];
 	}
 
@@ -207,7 +195,7 @@ export function jsonTypes(
 				const json = isWritten ? writtenOf(member) : member;
 				const name = json === member ? test(member) : undefined;
 				if (name !== undefined) return { path, name };
-				const parts: [Type, string, Type[] | null][] =
+				const parts: Within[] =
 					json === member ? partsOf(member, path, data) : [[json, path, data]];
 				for (const [part, at, own] of parts) {
 					const found = within(part, at, own, depth + 1);
@@ -219,11 +207,7 @@ export function jsonTypes(
 		return within(type, "", data === null ? null : jsonOf(data), 0);
 	}
 
-	/** One of the library that JSON writes as {}. Not an `Error`, which may have properties of its own. */
-	const emptied = (type: Type) => {
-		const name = libraryName(type);
-		return name === "RegExp" ? name : COLLECTION.exec(name)?.[1];
-	};
+	const emptied = (type: Type) => EMPTIED.exec(libraryName(type))?.[1];
 	const bigint = (type: Type) =>
 		has(type, TypeFlags.BigIntLike) ? "bigint" : undefined;
 
@@ -260,13 +244,18 @@ export function jsonTypes(
 		if (known !== undefined) return known;
 		compared.set(pair, true);
 		const members = membersOf(from);
-		// `boolean` is `true` and `false`: a value of it may be of a type that has one of them.
 		const flags = members.filter((m) => has(m, TypeFlags.BooleanLiteral));
-		const result = members.every((member) => {
+		// `true` and `false` are one type, `boolean`, as `string` is.
+		const whole =
+			flags.length < 2
+				? members
+				: [
+						...members.filter((m) => !flags.includes(m)),
+						checker.getBooleanType(),
+					];
+		const result = whole.every((member) => {
 			if (isLeftOut(member))
 				return !isItem || checker.isTypeAssignableTo(checker.getNullType(), to);
-			if (flags.includes(member))
-				return flags.some((flag) => fitsOne(flag, to, depth));
 			const json = writtenOf(member);
 			return json === member
 				? fitsOne(member, to, depth)
@@ -306,11 +295,10 @@ export function jsonTypes(
 		if (from.isLiteralType() && to.isLiteralType())
 			return from.value === to.value;
 		// A `string` may be a `"bar"`: TypeScript gives `{ kind: "bar" }` the type `{ kind: string }`.
-		if (
-			(has(from, TypeFlags.String) && has(to, TypeFlags.StringLike)) ||
-			(has(from, TypeFlags.Number) && has(to, TypeFlags.NumberLike))
-		)
+		if (has(from, PRIMITIVE) && checker.isTypeAssignableTo(to, from))
 			return true;
+		// One string may match both `a${string}` and `${string}b`.
+		if (has(from, PATTERN) && has(to, PATTERN)) return true;
 		if (!isDecided(from) || !isDecided(to)) return true;
 		if (!isStruct(from) || !isStruct(to)) return false;
 		const items = itemsOf(from);
@@ -341,14 +329,13 @@ export function jsonTypes(
 			checker.getPropertiesOfType(to).every((p) => {
 				const isOptional = (p.flags & SymbolFlags.Optional) !== 0;
 				const expected = checker.getTypeOfSymbol(p);
-				const own = checker.getPropertyOfType(from, p.name);
-				if (own === undefined)
+				const given = checker.getTypeOfPropertyOfType(from, p.name);
+				if (given === undefined)
 					return (
 						isOptional ||
 						(index !== undefined &&
 							fits(index.valueType, expected, false, depth + 1))
 					);
-				const given = checker.getTypeOfSymbol(own);
 				return (
 					(isOptional ||
 						!membersOf(given).some(isLeftOut) ||
@@ -364,9 +351,7 @@ export function jsonTypes(
 							.filter((i) => !isNumber(keyType) || isNumber(i.keyType))
 							.map((i) => i.valueType),
 						...(has(keyType, TypeFlags.String)
-							? checker
-									.getPropertiesOfType(from)
-									.map((p) => checker.getTypeOfSymbol(p))
+							? checker.getTypeOfSymbol(checker.getPropertiesOfType(from))
 							: []),
 					].every((value) => fits(value, valueType, false, depth + 1)),
 				)
