@@ -13,7 +13,7 @@ import type {
 	ViteDevServer,
 } from "vite";
 import type { ModuleRunner } from "vite/module-runner";
-import { type JsonExpression, jsonOf } from "./json.ts";
+import { endsScript, type JsonExpression, jsonOf } from "./json.ts";
 import {
 	attempt,
 	type Compile,
@@ -122,8 +122,23 @@ export interface Hole extends Site {
 	/** For an `id`: the expression the template writes, which a diagnostic quotes. */
 	expression: Node | null;
 	/** For a `set:html`: the JSON it writes; null where it writes other than JSON. */
-	json: JsonExpression | null;
+	json: JsonAttribute | null;
 }
+
+/** JSON that a `set:html` or a `data-…` of an HTML element writes. */
+export interface JsonAttribute extends JsonExpression {
+	module: Module;
+	/** The attribute and the expression in it, as the source writes them. */
+	attribute: Node;
+	expression: Node;
+	/**
+	 * For a `set:html`: whether what it renders may end a `<script>`, of a value that is known by
+	 * its text; undefined where it does not render.
+	 */
+	breaks: boolean | undefined;
+}
+const SET_HTML = /^set:html$/;
+const DATA = /^data-/i;
 
 /** A component a page renders: its file, its tag's name, and the `{…}` that renders it. */
 export interface Instance {
@@ -416,6 +431,8 @@ export class Renderer {
 	/** The elements the templates write. */
 	readonly sites: Site[] = [];
 	readonly holes: Hole[] = [];
+	/** The JSON the templates' attributes write. */
+	readonly json: JsonAttribute[] = [];
 	readonly ids: RenderedId[] = [];
 	/** The source expressions the values of ids are named for, which may be parameters. */
 	readonly pieces: Node[] = [];
@@ -653,11 +670,16 @@ export class Renderer {
 			);
 			return (async () => {
 				const html = await Promise.all(rendered);
+				const { json } = hole;
+				if (json)
+					json.breaks ||= html.some((h) =>
+						h === null ? json.json === "unsafe" : endsScript(h),
+					);
 				// A value not known may be HTML, which may leave markup unfinished. JSON with no `<` is as
 				// text: a `-->` in it may end a comment left unfinished before it.
 				const maybe = !html.includes(null)
 					? ""
-					: hole.json?.json === "safe"
+					: json?.json === "safe"
 						? TEXT
 						: mark("x") + (await this.#maybe(hole, scope, hole.nested));
 				// A test not known is not rendered, but a call in it may render its markup.
@@ -1314,17 +1336,23 @@ export class Renderer {
 				: "null";
 		};
 
+		/** The values custom elements' tags give, with the attribute of each. */
+		const elementProps = new Map<Node, Node>();
 		/**
 		 * The props of a component's tag: props and spreads not known marked, ids made of their
 		 * values.
 		 */
 		const componentProps = (call: Node, props: Node) => {
 			const element = sourceNode(module, twin(call).start, "JSXOpeningElement");
-			const sources = ((element?.attributes ?? []) as Node[]).filter(
-				(a) =>
-					a.type === "JSXAttribute" &&
-					((a.name as Node).name as string).toLowerCase() === "id",
+			const attributes = ((element?.attributes ?? []) as Node[]).filter(
+				(a) => a.type === "JSXAttribute",
 			);
+			const sources = attributes.filter(
+				(a) => ((a.name as Node).name as string).toLowerCase() === "id",
+			);
+			// The compiler writes a custom element's tag as its name.
+			const isElement =
+				typeof (call.arguments as Node[])[2]?.value === "string";
 			let i = 0;
 			for (const p of props.properties as Node[]) {
 				if (p.type === "SpreadElement") {
@@ -1332,8 +1360,10 @@ export class Renderer {
 					continue;
 				}
 				// The compiler writes each key a tag gives as a string.
-				const isId =
-					!p.computed && String((p.key as Node).value).toLowerCase() === "id";
+				const name = (p.key as Node).value;
+				const isId = !p.computed && String(name).toLowerCase() === "id";
+				const own = attributes.find((a) => (a.name as Node).name === name);
+				if (isElement && own) elementProps.set(p.value as Node, own);
 				const source = isId
 					? (sources[i++]?.value as Node | null | undefined)
 					: null;
@@ -1601,8 +1631,9 @@ export class Renderer {
 			}),
 			// What a component's tag gives is not in the `{…}` the tag is in.
 			Property: on(({ computed, value }, { shadowed }) => {
-				if (!computed && given.has(value as Node))
-					put(value as Node, null, shadowed);
+				if (computed || !given.has(value as Node)) return;
+				put(value as Node, null, shadowed);
+				jsonIn(elementProps.get(value as Node), DATA, shadowed);
 			}),
 			// Astro renders each item of an array.
 			ArrayExpression: on((node, around) => {
@@ -1670,22 +1701,36 @@ export class Renderer {
 				}
 		};
 
-		/** The JSON the `set:html={…}` a `{…}` is compiled from writes. */
-		const setJson = (e: Node, shadowed: string[]): JsonExpression | null => {
-			const source = sourceNode(module, twin(e).start, "JSXAttribute");
+		/** The JSON an attribute named so writes, if its value is JSON. */
+		const jsonIn = (
+			attribute: Node | null | undefined,
+			named: RegExp,
+			shadowed: string[],
+		): JsonAttribute | null => {
 			// A string, or no value, has no expression.
-			const value = source?.value as Node | null | undefined;
+			const value = attribute?.value as Node | null | undefined;
 			const expression = value?.expression as Node | undefined;
-			return expression &&
-				(source?.name as Node | undefined)?.name === "set:html"
-				? jsonOf(expression, module.constants, shadowed)
-				: null;
+			if (!attribute || !expression) return null;
+			if (!named.test((attribute.name as Node).name as string)) return null;
+			const json = jsonOf(expression, module.constants, shadowed);
+			if (json === null) return null;
+			const written = {
+				...json,
+				module,
+				attribute,
+				expression,
+				breaks: undefined,
+			};
+			this.json.push(written);
+			return written;
 		};
 		const visitHole = (e: Node, shadowed: string[]) => {
 			const name = runtimeName((e as { callee?: unknown }).callee);
 			const [value, attribute] = (e.arguments ?? []) as Node[];
 			const hole = (attributeName: string | null, expression?: Node) =>
 				newHole(twin(e).start, attributeName, expression);
+			/** The attribute the `{…}` is compiled from. */
+			const source = () => sourceNode(module, twin(e).start, "JSXAttribute");
 			const named =
 				name === "addAttribute" && typeof attribute?.value === "string"
 					? attribute.value
@@ -1693,8 +1738,8 @@ export class Renderer {
 			if (named?.toLowerCase() === "id") {
 				const v = value as Node;
 				// The source writes the id's expression in `{…}`.
-				const source = sourceNode(module, twin(e).start, "JSXAttribute");
-				const expression = ((source as Node).value as Node).expression as Node;
+				const expression = ((source() as Node).value as Node)
+					.expression as Node;
 				const k = hole("id", expression);
 				const whole = piece(expression);
 				edits.replace(e.start, v.start, `$sb.id(${k},${whole},()=>(`);
@@ -1705,11 +1750,12 @@ export class Renderer {
 			if (named !== undefined || name === "spreadAttributes") {
 				const k = hole(named ?? null);
 				guard(e, `$sb.attr(${k},`);
+				if (named !== undefined) jsonIn(source(), DATA, shadowed);
 				return put(e, null, shadowed);
 			}
 			const k = hole("");
-			(this.holes[k] as Hole).json =
-				name === "unescapeHTML" ? setJson(e, shadowed) : null;
+			if (name === "unescapeHTML")
+				(this.holes[k] as Hole).json = jsonIn(source(), SET_HTML, shadowed);
 			// A value a hole awaits is the request's: the hole is not known.
 			const isAwaited = awaits(e);
 			if (isAwaited)

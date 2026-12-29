@@ -17,13 +17,29 @@ export interface JsonExpression {
 }
 
 /**
- * What ends a `<script>`, or keeps its end tag from ending it: after `<!--` and `<script`, the
- * browser takes the next `</script>` for text.
+ * What the browser reads in the text of a `<script>`: the start of a comment, whose `--` may be
+ * its end's too (`<!-->`), its end, and the tags of a script.
  */
-export const ENDS_SCRIPT =
-	/<\/script[\t\n\f\r />]|<!--.*<script[\t\n\f\r />]/is;
+const MARKS = /<!(?=--)|-->|<\/?script(?=[\t\n\f\r />])/gi;
 
-/** The JSON of a string with each of those in it. */
+/**
+ * Whether a text ends the `<script>` it is written in, or keeps its end tag from ending it: after
+ * `<!--` and `<script`, the browser takes the next `</script>` for text, up to a `-->`.
+ */
+export function endsScript(text: string): boolean {
+	let within: "script" | "comment" | "script in it" = "script";
+	for (const [mark] of text.matchAll(MARKS))
+		if (mark === "-->") within = "script";
+		else if (mark === "<!") {
+			if (within === "script") within = "comment";
+		} else if (mark.startsWith("</")) {
+			if (within !== "script in it") return true;
+			within = "comment";
+		} else if (within === "comment") within = "script in it";
+	return within === "script in it";
+}
+
+/** The JSON of a string with each of what does so in it. */
 const SAMPLE = JSON.stringify(
 	"</script></SCRIPT ></script><!--<script><!--<script>",
 );
@@ -128,5 +144,5 @@ function judge(replaces: (Replace | null)[]): Json {
 		isSafe = replace.removes || (isSafe && !replace.writes);
 	}
 	if (isSafe) return "safe";
-	return ENDS_SCRIPT.test(sample) ? "unsafe" : "unknown";
+	return endsScript(sample) ? "unsafe" : "unknown";
 }

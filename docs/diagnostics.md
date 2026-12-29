@@ -62,6 +62,89 @@ Unlike a component's own types, the page check knows what each tag passes:
 - **Markup passed as a prop** counts where the component renders that prop.
 - **Templates outside `srcDir`**, or in a `node_modules` in it, which have no check of their own, have their own repeated ids counted here.
 
+## From starbindcheck
+
+`starbindcheck()` is a second integration, beside `starbind()`: it checks the data the templates write for scripts. It reports only what is certain.
+
+### Options
+
+Everything it reports is on, and each kind is turned off by an option that is `false`:
+
+| Option              | What it turns off                                                                                       |
+| ------------------- | ------------------------------------------------------------------------------------------------------- |
+| `dataAttributes`    | JSON in `data-…` attributes ([Data outside an element of its own](#data-outside-an-element-of-its-own)) |
+| `defineVars`        | `<script define:vars={…}>` (the same)                                                                   |
+| `types.scriptEnd`   | [JSON that ends its script](#json-that-ends-its-script)                                                 |
+| `types.unsupported` | [Data JSON does not carry](#data-json-does-not-carry)                                                   |
+| `types.any`         | Data read as `any` ([Data read as another type](#data-read-as-another-type))                            |
+| `types.mismatch`    | Data read as a type it is not of (the same)                                                             |
+
+```js
+starbindcheck({ dataAttributes: false, types: { any: false } });
+```
+
+`types: false` turns off all four of the types. No type is read then, and TypeScript is not needed.
+
+Data with a value JSON does not carry is not compared with the type it is read as, also with `unsupported: false`.
+
+### What it needs
+
+For the types, it needs TypeScript 7.1 or later and `@astrojs/ts-content-mapper` in the project, and the content mapper in the `tsconfig.json` at Astro's root, or in one that file extends:
+
+```json
+"contentMappers": [{ "package": "@astrojs/ts-content-mapper", "extensions": [".astro"] }]
+```
+
+Astro stops as it reads its config, except in `astro preview`, where one is missing:
+
+- `add starbind() to integrations: it reads the templates starbindcheck checks.`
+- `install typescript 7.1 or later and @astrojs/ts-content-mapper in the project.`
+- `add { "package": "@astrojs/ts-content-mapper", "extensions": [".astro"] } to "contentMappers" in tsconfig.json.`
+
+### When it reports
+
+Each report names its file and line, as a diagnostic of starbind does. An error fails a command; a warning is only logged.
+
+- **`astro build`** fails with every error before it builds the pages. Where starbind has a diagnostic, the build stops there, and starbindcheck reports nothing.
+- **`astro sync`** writes the types, then logs the reports, and exits with 1 where one is an error. starbind's own diagnostics do not change the exit code.
+- **`astro dev`** logs them once the server has started, and after each change those that were not there before it.
+- **`astro preview`** and Vitest check nothing.
+
+The types are those of the project of the `tsconfig.json` at Astro's root, as `tsc` reads them: a file it does not include is not checked. Where TypeScript itself fails, a command fails with its error, and `astro dev` logs it and goes on.
+
+### JSON that ends its script
+
+- `the data may end the <script> it is written in: add .replaceAll("<", "\\u003c") to the JSON.` An error, for a `<script set:html={JSON.stringify(data)} />` of any `type`, where some value of `data`'s type has a string with `</script>` in it, or `<!-- <script>`, after which the browser takes the script's own end tag for text. Written as `JSON.stringify(data).replaceAll("<", "\\u003c")`, the data is read the same, and [the elements after it stay required](guide.md#json-in-a-script).
+
+A string is any that may hold a `<`: `string`, `any`, `unknown`, a literal type or a property's name with a `<`, and a key of `Record<string, T>`. Numbers, booleans, a `Date`, and literal types without a `<` have none. Where the text is a [build-time constant](guide.md#build-time-constants), it is reported only if that text does end the script.
+
+### Data JSON does not carry
+
+- `"tags" is a Map, which JSON writes as {}.` An error, for a value written in a `<script>` whose type has a `Map`, `Set`, `WeakMap` or `WeakSet`. Write its entries: `[...tags]`.
+- `"id" is a bigint, which JSON.stringify throws on.` The same, for a `bigint`. Write `String(id)`.
+- `"[].since" is a Date in the script's type, which JSON.parse never gives back: write what JSON has for it on the server.` An error, where the type a script gives the data has a `Date`, `RegExp`, `URL`, `Map`, `Set`, `WeakMap`, `WeakSet`, `bigint`, `symbol` or function. JSON of a `Date` is a string: give it the type `string`, and make the `Date` of it in the script. A property that may be absent (`since?: Date`) is reported only where the template writes it.
+
+The name is the path of the value in the data: `[]` is an item of a list, or a value of a `Record`. Of data that is one itself, the message says `the data`.
+
+### Data read as another type
+
+A script reads the data of its own component through starbind's reference to the `<script>`:
+
+```ts
+const prices: Price[] = JSON.parse(bind(document).prices.text);
+```
+
+- `the data is read as any, which no change is checked against: give it the type of what the template writes.` An error, where nothing gives the result a type.
+- `the template writes { n: number; }, not { s: string; }.` An error, where the JSON of what the template writes is of no such type. Two types of one name are written with the file each is from.
+
+[The specification](specification.md#data-in-scripts) says which reads are matched with which data, and how the types are compared. Elements found by `getElementById` or `querySelector` are not checked, nor is `JSON.parse` with a second argument, nor what is written with a second argument to `JSON.stringify`.
+
+### Data outside an element of its own
+
+- `data-points holds JSON, which HTML has an element for: write it to <script type="application/json">.` A warning, for a `data-…` attribute of an HTML element, custom elements among them, whose value is [JSON](specification.md#json): `<div data-points={JSON.stringify(points)}>`. A string or a number in one (`data-id={id}`) is not reported, nor is a component's prop.
+- `define:vars makes the script inline, one for each copy, with no imports and no types: write the data to <script type="application/json">.` A warning, for `<script define:vars={…}>`. A `<style define:vars={…}>` is not reported.
+- `define:vars makes an inline script the page's Content Security Policy blocks: write the data to <script type="application/json">.` The same, as an error, where Astro's `security.csp` is on: the script does not run.
+
 ## Reported by Astro
 
 Astro, not starbind, reports a template it cannot build (one its compiler cannot parse, whose module Vite cannot transform, or with an invalid regular expression, such as `/(/`), and a component whose import finds no file. The template binds nothing until it is mended. In `astro dev`, a component whose import finds no file binds nothing until the file is created and the component is edited again. Where the file was there and has been removed, as by a change of branch, adding it again is enough, unless the component was edited in between.

@@ -1,0 +1,22 @@
+---
+interface Props {
+	prices: { name: string; price: number; since: Date; note?: string }[];
+}
+
+const { prices } = Astro.props;
+---
+
+<script
+	type="application/json"
+	id="prices"
+	set:html={JSON.stringify(prices).replaceAll("<", "\\u003c")}
+/>
+<output id="total"></output>
+<ul id="names"></ul>
+
+<script>
+	import { bind } from "starbind:components/PriceTable";
+	import { show } from "../scripts/show";
+
+	show(bind(document));
+</script>

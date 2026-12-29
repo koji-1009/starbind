@@ -13,6 +13,7 @@ import type {
 	AstroIntegrationLogger,
 } from "astro";
 import type { Plugin, RunnableDevEnvironment, ViteDevServer } from "vite";
+import { RECEIVER, type Receiver, type Written, writtenOf } from "./check.ts";
 import {
 	generateRuntimeModule,
 	generateTypeDeclarationBlock,
@@ -36,8 +37,13 @@ import {
 	templateEnvironment,
 } from "./render.ts";
 
-/** What a check finds of a template, and the files it reads, as Vite names them. */
-type Checked = ParsedAstroBindings & { files: string[] };
+export { starbindcheck } from "./starbindcheck.ts";
+
+/**
+ * What a check finds of a template, and the files it reads, as Vite names them. Not where its
+ * elements are: its module is loaded again where this changes (`renew`).
+ */
+type Checked = Omit<ParsedAstroBindings, "elements"> & { files: string[] };
 
 /** What a template or page was last checked with: it is not again until that changes. */
 interface Last {
@@ -192,6 +198,23 @@ export default function starbind(): AstroIntegration {
 	 * template.
 	 */
 	let failure: string | undefined;
+	/** What each template Astro can build writes for scripts, by file, as it last rendered. */
+	const written = new Map<string, Written>();
+	/** What takes that: starbindcheck, where the app has it. */
+	let receiver: Receiver | undefined;
+
+	/**
+	 * Hands over what the templates write, once a check has ended, or a change needed none: another
+	 * file, which only starbindcheck reads, may have changed. Not where a check failed, nor before
+	 * the check of a change that waits.
+	 */
+	function handOver(server: Server | undefined): void {
+		if (server === undefined || server !== running()) return;
+		if (failure !== undefined || changes.length > 0) return;
+		receiver?.checked(
+			[...checked.keys()].flatMap((file) => written.get(file) ?? []),
+		);
+	}
 
 	/** `src/components/Card.astro:3: …` */
 	const formatDiagnostic = (absFile: string, diag: BindingDiagnostic) =>
@@ -335,13 +358,25 @@ export default function starbind(): AstroIntegration {
 					continue;
 				}
 				const result: Checked = {
-					...(rendered.html === null
-						? { bindings: [], diagnostics: [], counted: new Map() }
-						: parseAstroBindings(rendered)),
+					bindings: [],
+					diagnostics: [],
+					counted: new Map(),
 					files: [...rendered.files],
 				};
-				if (rendered.html !== null)
+				written.delete(absFile);
+				if (rendered.html !== null) {
+					const { elements, ...parsed } = parseAstroBindings(rendered);
+					Object.assign(result, parsed);
 					counted.set(rendered.module.file, [result.counted]);
+					written.set(
+						absFile,
+						writtenOf(rendered, elements, {
+							module: `${VIRTUAL_PREFIX}${moduleKeyOf(absFile)}`,
+							file: viteFile(absFile),
+							name: relFromRoot(absFile),
+						}),
+					);
+				}
 				if (rendered.html !== null && rendered.nests && !entries.has(absFile))
 					nesting.add(absFile);
 				else {
@@ -460,6 +495,7 @@ export default function starbind(): AstroIntegration {
 			if (needed()) await checkInDev(server, logger, resolve);
 			changes = changes.filter((c) => c !== change);
 			resolve();
+			handOver(server);
 		});
 	}
 
@@ -545,8 +581,9 @@ export default function starbind(): AstroIntegration {
 				// Where an adapter starts the server as it is given it, the check begins once the plugins
 				// after it have been given the server too.
 				if (!server.accepted) return;
-				if (dev) queueCheck(server, logger);
-				else await check(server, logger);
+				if (dev) return queueCheck(server, logger);
+				await check(server, logger);
+				handOver(server);
 			},
 			// Vite calls it as a server closes, also one a plugin refuses as it starts: the types are
 			// then of a server that is no more, and the one before it, which goes on, is checked again.
@@ -649,7 +686,8 @@ export default function starbind(): AstroIntegration {
 			},
 			// Vite names its root by where a link leads, and so its files. Astro's root may be
 			// another, as where Vitest sets its own.
-			async configResolved({ root }) {
+			async configResolved({ root, plugins }) {
+				receiver = plugins.find(({ name }) => name === RECEIVER)?.api;
 				const given = fileURLToPath(astroConfig.root);
 				rootDir = path.resolve(
 					root,

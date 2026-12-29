@@ -15,6 +15,10 @@ starbind is an Astro integration that reads the template instead. For each `.ast
 ```astro
 ---
 // src/components/OrderForm.astro
+interface Props {
+	showPromo?: boolean;
+	photos: { label: string }[];
+}
 const { showPromo = false, photos } = Astro.props;
 ---
 <form>
@@ -66,10 +70,75 @@ Then run `astro sync` once, and again after a checkout, so that your editor sees
 
 A component's module is named by its path under `srcDir`, without `.astro`: `src/components/OrderForm.astro` is `starbind:components/OrderForm`. The integration has no options.
 
+## Data for a script
+
+The data a script needs from the server goes through the template too: write it as JSON in an element, and read it by the element's reference, as the type it has.
+
+```astro
+---
+// src/components/PriceTable.astro
+import type { Price } from "../prices"; // { name: string; price: number }
+
+interface Props {
+	prices: Price[];
+}
+const { prices } = Astro.props;
+---
+<script type="application/json" id="prices" set:html={JSON.stringify(prices).replaceAll("<", "\\u003c")} />
+<output id="total"></output>
+
+<script>
+	import { bind } from "starbind:components/PriceTable";
+	import type { Price } from "../prices";
+
+	const ui = bind(document);
+	const prices: Price[] = JSON.parse(ui.prices.text);
+	ui.total.value = String(prices.reduce((sum, { price }) => sum + price, 0));
+</script>
+```
+
+The `.replaceAll` keeps a `</script>` in the data from ending the element ([JSON in a script](https://github.com/koji-1009/starbind/blob/main/docs/guide.md#json-in-a-script)).
+
+TypeScript does not compare the two ends: `JSON.parse` returns `any`. A second integration, `starbindcheck()`, does. It reports data that is read as another type than the template writes, or as `any`, values that JSON loses (a `Map`) or turns into others (a `Date`), JSON that may end its `<script>`, and data in `data-…` attributes and `define:vars`. It reports only what is certain.
+
+It reads the types with your project's TypeScript, 7.1 or later, and Astro's content mapper for it:
+
+```sh
+pnpm add -D typescript@^7.1 @astrojs/ts-content-mapper
+```
+
+```json
+// tsconfig.json
+{
+	"extends": "astro/tsconfigs/strict",
+	"contentMappers": [
+		{ "package": "@astrojs/ts-content-mapper", "extensions": [".astro"] }
+	]
+}
+```
+
+```js
+// astro.config.mjs
+import { defineConfig } from "astro/config";
+import starbind, { starbindcheck } from "starbind";
+
+export default defineConfig({
+	integrations: [starbind(), starbindcheck()],
+});
+```
+
+`astro build` and `astro sync` then fail where it finds an error, and `astro dev` logs it ([what it reports](https://github.com/koji-1009/starbind/blob/main/docs/diagnostics.md#from-starbindcheck)). `astro check` does not run on TypeScript 7: check the types of the project, its `.astro` files included, with `tsc`, as a script of `package.json`:
+
+```sh
+astro sync && tsc --noEmit --runExternalCode
+```
+
+Each kind of report can be turned off, such as `starbindcheck({ dataAttributes: false })` ([the options](https://github.com/koji-1009/starbind/blob/main/docs/diagnostics.md#options)). With `types: false`, as for a project on an older TypeScript, it needs neither of the two packages nor the change to `tsconfig.json`, and reports only data in `data-…` attributes and `define:vars`.
+
 ## Documentation
 
 - [Guide](https://github.com/koji-1009/starbind/blob/main/docs/guide.md): what each reference is, when it is `| null` or a function, `bind`, and where the types are written.
-- [Diagnostics](https://github.com/koji-1009/starbind/blob/main/docs/diagnostics.md): what fails `astro build`, and `astro check`, `astro sync` and `astro dev` log, such as an id that a page, or a component, renders twice with the components it renders.
+- [Diagnostics](https://github.com/koji-1009/starbind/blob/main/docs/diagnostics.md): what fails `astro build`, and `astro check`, `astro sync` and `astro dev` log, such as an id that a page, or a component, renders twice with the components it renders; and what `starbindcheck()` reports.
 - [Specification](https://github.com/koji-1009/starbind/blob/main/docs/specification.md): the exact rules for how a template is read and typed.
 
 ## Not supported
@@ -80,6 +149,7 @@ A component's module is named by its path under `srcDir`, without `.astro`: `src
 - Following `<ClientRouter />` navigations: `bind` has to be called again for each page, and only on pages that render the component ([`bind`](https://github.com/koji-1009/starbind/blob/main/docs/guide.md#bind)).
 - Templates that read shared state that rendering writes, such as a property of `globalThis` a frontmatter assigns: their types and diagnostics may be wrong ([Shared state](https://github.com/koji-1009/starbind/blob/main/docs/specification.md#shared-state-written-as-a-template-renders)).
 - A `<script>` in `is:raw` or `set:html` whose text has `<!--` and then `<script`: what follows its first `</script>` may be read as elements ([`is:raw`](https://github.com/koji-1009/starbind/blob/main/docs/specification.md#israw)).
+- Checking data that a script reads from an element found by `getElementById` or `querySelector`, or that components pass to each other; and making the types of data.
 - Events, state and rendering: starbind changes neither the template nor the HTML it renders.
 
 ## What ships to the browser
@@ -90,6 +160,7 @@ Only the generated modules: each is its `bind`, which imports nothing. Templates
 
 - Astro 7, from 7.5.0 (`peerDependencies: { "astro": "^7.5.0" }`).
 - Node 24 or later (`engines: { "node": ">=24" }`). ES modules only.
+- For `starbindcheck()` only, unless it has `types: false`: TypeScript 7.1 or later and `@astrojs/ts-content-mapper`, optional peer dependencies.
 
 ## License
 

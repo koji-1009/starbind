@@ -284,6 +284,30 @@ Each is reported in the lines of the page, or of the component, for example:
 
 `astro build` fails with all of them, after those of the templates. `astro sync`, which `astro check` runs first, logs them. `astro dev` logs them, and checks a component or a page again when it, or a file it imports, itself or through another, is edited, when a template is added or removed, and a page when its route changes.
 
+## Data in scripts
+
+What `starbindcheck()` compares ([Diagnostics](diagnostics.md#from-starbindcheck)): what a template writes in the `set:html` of a `<script>`, as [JSON](#json) or without the `.replace`s, with the type a script gives it. What a function the source declares returns is no JSON here either: nothing is known of what it writes, and only the type it is read as is checked.
+
+A script **reads** the data of an element where it calls `JSON.parse` with the element's `textContent` or `text`, and the element is a property of a component's `Refs` whose type has `HTMLScriptElement`:
+
+- `ui.prices`, `ui["prices"]`, `bind(document).prices`, and what an [id set at run time](#ids-set-at-run-time) finds: `ui.row(id)`.
+- A name it is destructured into (`const { prices } = ui;`, `({ prices }: Refs) => …`), and a `const` that is the element or its text.
+- In any file of the project, by the type `Refs` ([Using the types elsewhere](guide.md#using-the-types-elsewhere)).
+- With `!`, `?.`, `( )`, `as` or `?? "null"` for an element that may not be there.
+
+The **type it is given** is that of the variable, parameter, return or assignment it is written to, or that of an `as T` or `satisfies T` on it (`as unknown as T` is `T`). A destructuring gives none. Where several elements have the name, the data of each is compared.
+
+Types are compared as JSON has their values, and only a value that no such type has is reported:
+
+- What `toJSON` returns stands for the type that has it: a `Date` is a `string`.
+- `readonly` changes nothing.
+- A property that may be `undefined`, a function or a symbol may be absent: it fits `note?: string`, and not `note: string`. An item of a list that may be one is `null`.
+- A tuple is also a list of the types of its items.
+- Any property may be of a `Record<string, T>`, and is a `T`.
+- `string & { … }` is a `string`, and an enum's member its value.
+- A type that `JSON.parse` never gives back (a `Date`, a function) is reported wherever the type read has it, but for a property that may be absent (`run?: () => void`) and that the type written does not have, or has only as what JSON leaves out.
+- A type parameter, a conditional type, `any`, `unknown` and `object`, and a type of TypeScript's own library that is none of these, fit any type, as does what is nested more than ten deep.
+
 ## Build-time constants
 
 starbind evaluates every expression the build decides, and leaves to run time only what it does not. A build-time constant is an expression whose value these alone decide, as JavaScript would compute it:

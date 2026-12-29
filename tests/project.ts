@@ -19,6 +19,8 @@ import {
 	dev,
 } from "astro";
 import * as vite from "vite";
+import { type Written, writtenOf } from "../src/check.ts";
+import { generateTypeDeclarationBlock } from "../src/codegen.ts";
 import {
 	type Combined,
 	type Counted,
@@ -53,6 +55,15 @@ export interface Project {
 		source: string,
 		files?: Record<string, string>,
 	): Promise<ParsedAstroBindings>;
+	/** What a template, rendered on its own, writes for scripts; `files` as for `parse`. */
+	written(source: string, files?: Record<string, string>): Promise<Written>;
+	/**
+	 * What each template of `files`, rendered on its own, writes for scripts, named by its path in
+	 * their folder, and the declarations of their modules, as the integration writes them.
+	 */
+	handed(
+		files: Record<string, string>,
+	): Promise<{ folder: string; written: Written[]; declarations: string }>;
 	/**
 	 * The diagnostics of the page `page.astro` among `files`, `line: message`: each template
 	 * checked on its own, then the page rendered with the components it renders.
@@ -243,17 +254,47 @@ export async function project(
 	): Promise<ParsedAstroBindings> => {
 		const rendered = await templates.render(file, false, null);
 		return rendered.html === null
-			? { bindings: [], diagnostics: [], counted: new Map() }
+			? {
+					bindings: [],
+					diagnostics: [],
+					counted: new Map(),
+					elements: new Map(),
+				}
 			: parseAstroBindings(rendered);
+	};
+	const handed: Project["handed"] = async (files) => {
+		const folder = await write(files);
+		return withTemplates(async (templates) => {
+			const written: Written[] = [];
+			const blocks: string[] = [];
+			for (const name of Object.keys(files).filter((f) =>
+				f.endsWith(".astro"),
+			)) {
+				const file = path.posix.join(folder, name);
+				const rendered = await templates.render(file, false, null);
+				if (rendered.html === null) throw new Error(`${file} does not build`);
+				const { elements, bindings } = parseAstroBindings(rendered);
+				const key = name.slice(0, -".astro".length);
+				const module = `starbind:${key}`;
+				written.push(writtenOf(rendered, elements, { module, file, name }));
+				blocks.push(generateTypeDeclarationBlock(key, name, bindings));
+			}
+			return { folder, written, declarations: blocks.join("\n") };
+		});
 	};
 	return {
 		root,
 		write,
+		handed,
 		parse: async (source, files = {}) => {
 			const folder = await write({ ...files, "T.astro": source });
 			return withTemplates((templates) =>
 				own(templates, path.posix.join(folder, "T.astro")),
 			);
+		},
+		written: async (source, files = {}) => {
+			const { written } = await handed({ ...files, "T.astro": source });
+			return written.find(({ name }) => name === "T.astro") as Written;
 		},
 		page: async (files, route = null) => {
 			const folder = await write(files);

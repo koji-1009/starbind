@@ -1558,6 +1558,7 @@ const { LATER } = await import("./later.ts");
 						bindings: [],
 						diagnostics: [],
 						counted: new Map(),
+						elements: new Map(),
 					});
 				} finally {
 					closing.resolve(null);
@@ -1594,7 +1595,12 @@ const R = Astro.extra;
 			])
 				expect(
 					await parse(`---\n${frontmatter}\n---\n<p id="ok"></p>`),
-				).toEqual({ bindings: [], diagnostics: [], counted: new Map() });
+				).toEqual({
+					bindings: [],
+					diagnostics: [],
+					counted: new Map(),
+					elements: new Map(),
+				});
 		});
 
 		test("so is one with an invalid regular expression, wherever it is: JavaScript does not run its module", async () => {
@@ -1609,6 +1615,7 @@ const R = Astro.extra;
 					bindings: [],
 					diagnostics: [],
 					counted: new Map(),
+					elements: new Map(),
 				});
 		});
 
@@ -2013,7 +2020,12 @@ export namespace Ids { export const again = card; }
 							`---\nimport { ${name} } from "${from}";\n---\n<p id="a"></p><p id={${name}}></p>`,
 							modules,
 						),
-					).toEqual({ bindings: [], diagnostics: [], counted: new Map() });
+					).toEqual({
+						bindings: [],
+						diagnostics: [],
+						counted: new Map(),
+						elements: new Map(),
+					});
 			});
 
 			test("a module's default export may be a named class or function; a namespace imported twice is one object; an export of a name not declared is not known", async () => {
@@ -2976,6 +2988,7 @@ const words = "a b c".split(" "), full = Astro.props.on ? words.shift() : "", re
 				bindings: [],
 				diagnostics: [],
 				counted: new Map(),
+				elements: new Map(),
 			});
 		// Maybe: by a test not known, or with a value a `catch` may catch.
 		for (const frontmatter of [
@@ -3168,6 +3181,7 @@ const { items } = Astro.props;
 			bindings: [],
 			diagnostics: [],
 			counted: new Map(),
+			elements: new Map(),
 		});
 	});
 

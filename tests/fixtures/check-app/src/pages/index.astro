@@ -1,0 +1,20 @@
+---
+import PriceTable from "../components/PriceTable.astro";
+
+const since = new Date("2026-01-01T00:00:00Z");
+---
+
+<html lang="en">
+	<head>
+		<meta charset="utf-8" />
+		<title>Prices</title>
+	</head>
+	<body>
+		<PriceTable
+			prices={[
+				{ name: "tea", price: 3, since },
+				{ name: "</script><!-- <script>", price: 4, since, note: "new" },
+			]}
+		/>
+	</body>
+</html>
