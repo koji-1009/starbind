@@ -195,7 +195,8 @@ function compared(
 			const ref = element === null ? null : refOf(element);
 			if (ref === null || !types.isLibrary(checker.getSymbolAtLocation(json)))
 				continue;
-			const given = givenOf(call);
+			// `any` where nothing gives it a type, unless the project declares another.
+			const given = givenOf(call) ?? (checker.getTypeAtLocation(call) as Type);
 			const from = (elements.get(ref.module)?.get(ref.name) ?? []).flatMap(
 				(at) => values.get(placeOf(ref.module, at)) ?? [],
 			);
@@ -211,10 +212,10 @@ function compared(
 	}
 	return problems;
 
-	/** What is wrong with data of some types read as another; null where none is given. */
-	function messagesOf(from: Type[], given: Type | null): string[] {
-		if (given === null || (given.flags & sync.TypeFlags.Any) !== 0)
-			return given?.isErrorType() || !checks.any ? [] : [IS_ANY];
+	/** What is wrong with data of some types read as another. */
+	function messagesOf(from: Type[], given: Type): string[] {
+		if ((given.flags & sync.TypeFlags.Any) !== 0)
+			return given.isErrorType() || !checks.any ? [] : [IS_ANY];
 		// Data with a value JSON does not carry is not compared, also where that is not reported.
 		const neverRead = types.neverRead(given, from);
 		if (neverRead !== undefined)

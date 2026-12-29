@@ -916,6 +916,19 @@ console.log(prices);
 		expect(run(started)).toBe(0);
 	});
 
+	test("are those of a project whose folder is found by a link", async () => {
+		await write({ ...TSCONFIG, ...prices("{ price: string }[]") });
+		const link = `${root}-link`;
+		await symlink(root, link, "junction");
+		try {
+			await expect(
+				build({ ...configOf([starbind(), starbindcheck()]), root: link }),
+			).rejects.toThrow(new Error(`[starbindcheck] ${OTHER}`));
+		} finally {
+			await rm(link);
+		}
+	});
+
 	test("are so in `astro sync`", async () => {
 		await write({ ...TSCONFIG, ...prices("{ price: string }[]") });
 		await expect(

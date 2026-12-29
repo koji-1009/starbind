@@ -295,14 +295,15 @@ A script **reads** the data of an element where it calls `JSON.parse` with the e
 - In any file of the project, by the type `Refs` ([Using the types elsewhere](guide.md#using-the-types-elsewhere)).
 - With `!`, `?.`, `( )`, `as` or `?? "null"` for an element that may not be there.
 
-The **type it is given** is that of the variable, parameter, return or assignment it is written to, or that of an `as T` or `satisfies T` on it (`as unknown as T` is `T`). A destructuring gives none. Where several elements have the name, the data of each is compared.
+The **type it is given** is that of the variable, parameter, return or assignment it is written to, or that of an `as T` or `satisfies T` on it (`as unknown as T` is `T`). A destructuring gives none. Where none is given, it is what `JSON.parse` is declared to return: `any`, or `unknown` where the project declares that. Where several elements have the name, the data of each is compared.
 
 Types are compared as JSON has their values, and only a value that no such type has is reported:
 
-- What `toJSON` returns stands for the type that has it: a `Date` is a `string`.
+- What `toJSON` returns stands for the type that has it: a `Date` is a `string`, and so is a `bigint` where the project declares `interface BigInt { toJSON(): string }`.
 - `readonly` changes nothing.
+- A `string` may be of any type of strings (`"bar" | "line"`), a `number` of any of numbers, and a `boolean` may be `true`: TypeScript gives `{ kind: "bar" }` the type `{ kind: string }`.
 - A property that may be `undefined`, a function or a symbol may be absent: it fits `note?: string`, and not `note: string`. An item of a list that may be one is `null`.
-- A tuple is also a list of the types of its items.
+- A tuple is also a list of the types of its items, and a list is an `Iterable` of them, which `new Set(…)` and `new Map(…)` take.
 - Any property may be of a `Record<string, T>`, and is a `T`.
 - `string & { … }` is a `string`, and an enum's member its value.
 - A type that `JSON.parse` never gives back (a `Date`, a function) is reported wherever the type read has it, but for a property that may be absent (`run?: () => void`) and that the type written does not have, or has only as what JSON leaves out.

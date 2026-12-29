@@ -239,6 +239,27 @@ interface Deep<T> { next: Deep<T[]> }`;
 		});
 	});
 
+	test("are not a bigint where the project declares its toJSON, whose type stands for it", async () => {
+		const template = (type: string) =>
+			writes(
+				"{ id: bigint; }",
+				"",
+				`<script>
+import { bind } from "starbind:NAME";
+const data: ${type} = JSON.parse(bind(document).data.text);
+</script>`,
+			);
+		expect(
+			await reports({
+				"bigint.d.ts": "interface BigInt { toJSON(): string }",
+				"A.astro": template("{ id: string; }").replace("NAME", "A"),
+				"B.astro": template("{ id: number; }").replace("NAME", "B"),
+			}),
+		).toEqual([
+			"B.astro:8: the template writes { id: bigint; }, not { id: number; }.",
+		]);
+	});
+
 	test("are not where toJSON writes others, nor is a type that goes on without end", async () => {
 		const types = ["Tags", "Date", "URL", "Deep<number>", "any", "string"];
 		expect(await messagesOfTypes(types)).toEqual(each(types, []));
@@ -312,6 +333,24 @@ describe("data read as any", () => {
 		).toEqual(each(codes, []));
 	});
 
+	test("is not where the project declares that JSON.parse gives unknown", async () => {
+		expect(
+			await reports({
+				// Global from a module, as the library of ES2026 declares it again.
+				"json.d.ts":
+					"export {};\ndeclare global { interface JSON { parse(text: string): unknown } }",
+				"A.astro": reads("const data = JSON.parse(ui.data.text);").replace(
+					"NAME",
+					"A",
+				),
+				"B.astro": reads("const data: any = JSON.parse(ui.data.text);").replace(
+					"NAME",
+					"B",
+				),
+			}),
+		).toEqual([`B.astro:10: ${ANY}`]);
+	});
+
 	test("is only of a <script>", async () => {
 		expect(
 			await messagesOf(
@@ -364,6 +403,7 @@ describe("types JSON.parse never gives back", () => {
 			"Record<string, ReadonlyMap<string, number>>": back('"[]"', "Map"),
 			"{ ids: Set<number> }": back('"ids"', "Set"),
 			"{ n: bigint }": back('"n"', "bigint"),
+			"Iterable<Date>": back('"[]"', "Date"),
 		};
 		expect(
 			await messagesOf(
@@ -537,6 +577,17 @@ function read<T>() {
 			["any", "{ a: number }"],
 			["{ a: unknown; at: Date }", "{ a: number; at: string }"],
 			["{ a: object; at: Date }", "{ a: { b: 1 }; at: string }"],
+			["Date[]", "Iterable<string>"],
+			["[string, Date][]", "Iterable<readonly [string, string]> | null"],
+			["string", '"a" | "b"'],
+			["string", `\`a\${string}\``],
+			["{ level: string }", "{ level: Level }"],
+			["number", "1 | 2"],
+			["{ on: boolean }", "{ on: true }"],
+			[
+				"{ kind: string; at: Date }",
+				'{ kind: "a"; at: string } | { kind: "b"; at: string }',
+			],
 		];
 		expect(await messagesOfPairs(pairs)).toEqual(each(namesOf(pairs), []));
 	});
@@ -577,6 +628,12 @@ function read<T>() {
 				'{ kind: "a" | "c"; at: Date; }',
 				'{ kind: "a"; at: string; } | { kind: "b"; at: string; }',
 			],
+			["Date[]", "Iterable<number>"],
+			["{ a: number; }", "Iterable<number>"],
+			["string", "1 | 2"],
+			['"c"', '"a" | "b"'],
+			["{ on: false; }", "{ on: true; }"],
+			["boolean | null", "true"],
 		];
 		expect(await messagesOfPairs(pairs)).toEqual(
 			Object.fromEntries(
@@ -585,6 +642,41 @@ function read<T>() {
 					[`the template writes ${written}, not ${given}.`],
 				]),
 			),
+		);
+	});
+
+	test("is not reported of what is written in an object or a list, read as just that", async () => {
+		const template = (code: string, read: string) => `---
+const at = null as unknown as Date;
+const rows = [{ n: 1 }];
+const map = new Map<string, Date>();
+---
+<script type="application/json" id="data" set:html={JSON.stringify(${code}).replaceAll("<", "\\\\u003c")} />
+<script>
+import { bind } from "starbind:NAME";
+const { data } = bind(document);
+${read}
+</script>`;
+		const as = (type: string) => `const read: ${type} = JSON.parse(data.text);`;
+		const templates = {
+			object: template(
+				'{ kind: "bar", at }',
+				as('{ kind: "bar" | "line"; at: string }'),
+			),
+			list: template('["a", "b"]', as('("a" | "b")[]')),
+			flag: template("{ on: true }", as("{ on: true }")),
+			mapped: template(
+				'rows.map(({ n }) => ({ kind: "x", n }))',
+				as('{ kind: "x"; n: number }[]'),
+			),
+			set: template("[at]", "new Set<string>(JSON.parse(data.text));"),
+			map: template(
+				"[...map]",
+				"new Map<string, string>(JSON.parse(data.text));",
+			),
+		};
+		expect(await messagesOf(named(templates))).toEqual(
+			each(Object.keys(templates), []),
 		);
 	});
 

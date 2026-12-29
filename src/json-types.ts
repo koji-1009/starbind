@@ -1,7 +1,12 @@
 // Types as JSON: what a value of a type is once `JSON.stringify` has written it, and
 // `JSON.parse` read it. What is not certain is not told of.
 
-import type { Project, Symbol as TsSymbol, Type } from "typescript/sync";
+import type {
+	Project,
+	Symbol as TsSymbol,
+	Type,
+	TypeReference,
+} from "typescript/sync";
 
 /** A part of a type: `[].since`, empty for the whole, and the name of what is there: `Date`. */
 export interface Part {
@@ -84,11 +89,15 @@ export function jsonTypes(
 		has(type, TypeFlags.Undefined | TypeFlags.Void | TypeFlags.ESSymbolLike) ||
 		isFunction(type);
 
-	/** What JSON is written of: what `toJSON` returns, of a type that has it. */
+	/**
+	 * What JSON is written of: what `toJSON` returns, of a type that has it, as a project may declare
+	 * of `BigInt`. JSON.stringify calls that of no other primitive.
+	 */
 	const writtenOf = (type: Type): Type => {
-		const toJSON = isStruct(type)
-			? checker.getPropertyOfType(type, "toJSON")
-			: undefined;
+		const toJSON =
+			isStruct(type) || has(type, TypeFlags.BigIntLike)
+				? checker.getPropertyOfType(type, "toJSON")
+				: undefined;
 		if (toJSON === undefined) return type;
 		const [signature] = checker.getSignaturesOfType(
 			checker.getTypeOfSymbol(toJSON),
@@ -105,6 +114,11 @@ export function jsonTypes(
 		if (!type.isObjectType() || !checker.isArrayLikeType(type)) return null;
 		return [checker.getIndexTypeOfType(type, IndexKind.Number) as Type];
 	};
+	/** The same, of a type a list is read as: `new Set(…)` takes an `Iterable`. */
+	const readItemsOf = (type: Type): readonly Type[] | null =>
+		libraryName(type) === "Iterable"
+			? checker.getTypeArguments(type as TypeReference).slice(0, 1)
+			: itemsOf(type);
 
 	/** What JSON has of values of some types: each, as it is written, and none that is left out. */
 	const jsonOf = (types: readonly Type[]): Type[] =>
@@ -126,7 +140,7 @@ export function jsonTypes(
 	): [Type, string, Type[] | null][] {
 		const dataAt = (parts: (type: Type) => readonly Type[]) =>
 			data === null ? null : jsonOf(data.filter(isStruct).flatMap(parts));
-		const items = itemsOf(type);
+		const items = data === null ? itemsOf(type) : readItemsOf(type);
 		if (items !== null) {
 			const own = dataAt((d) => itemsOf(d) ?? []);
 			return items.map((item) => [item, `${path}[]`, own]);
@@ -241,9 +255,14 @@ export function jsonTypes(
 		const known = compared.get(pair);
 		if (known !== undefined) return known;
 		compared.set(pair, true);
-		const result = membersOf(from).every((member) => {
+		const members = membersOf(from);
+		// `boolean` is `true` and `false`: a value of it may be of a type that has one of them.
+		const flags = members.filter((m) => has(m, TypeFlags.BooleanLiteral));
+		const result = members.every((member) => {
 			if (isLeftOut(member))
 				return !isItem || checker.isTypeAssignableTo(checker.getNullType(), to);
+			if (flags.includes(member))
+				return flags.some((flag) => fitsOne(flag, to, depth));
 			const json = writtenOf(member);
 			return json === member
 				? fitsOne(member, to, depth)
@@ -282,10 +301,16 @@ export function jsonTypes(
 		// An enum's member is another type than its value.
 		if (from.isLiteralType() && to.isLiteralType())
 			return from.value === to.value;
+		// A `string` may be a `"bar"`: TypeScript gives `{ kind: "bar" }` the type `{ kind: string }`.
+		if (
+			(has(from, TypeFlags.String) && has(to, TypeFlags.StringLike)) ||
+			(has(from, TypeFlags.Number) && has(to, TypeFlags.NumberLike))
+		)
+			return true;
 		if (!isDecided(from) || !isDecided(to)) return true;
 		if (!isStruct(from) || !isStruct(to)) return false;
 		const items = itemsOf(from);
-		const others = itemsOf(to);
+		const others = readItemsOf(to);
 		if (items !== null)
 			return others === null
 				? checker

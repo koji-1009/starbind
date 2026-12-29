@@ -186,7 +186,8 @@ export function starbindcheck({
 					types = UNCHECKED;
 					return;
 				}
-				const root = fileURLToPath(config.root);
+				// Where a link leads, as starbind names the templates' files.
+				const root = await fs.promises.realpath(fileURLToPath(config.root));
 				const typescript = await typescriptOf(root);
 				if (typescript === null)
 					return stop(
