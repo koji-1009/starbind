@@ -141,8 +141,9 @@ export const withoutOptimizer: AstroIntegration = {
 };
 
 /**
- * Has Vite's own watcher say nothing: a test tells the server of each change itself, once. The
- * system may tell of one write twice, or of one made before the server started.
+ * Has Vite's own watcher say nothing: a test tells the server of each change itself, once, where it
+ * is to know. The system may tell of one write twice, or of one made before the server started, or
+ * as another test renders: of a tsconfig.json, Vite then drops every module.
  */
 export const unwatched: AstroIntegration = {
 	name: "unwatched",
@@ -188,6 +189,7 @@ export async function project(
 		server: { port: 0 },
 		integrations: [
 			withoutOptimizer,
+			unwatched,
 			{
 				name: "server",
 				hooks: {

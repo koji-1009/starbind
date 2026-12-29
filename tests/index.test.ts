@@ -1901,6 +1901,7 @@ export function bind(root) {
 				a.release();
 				await b.begun();
 				await write(using("third"));
+				await settled();
 				const readA = request("/@id/__x00__starbind:components/A");
 				await settled();
 				b.release();
