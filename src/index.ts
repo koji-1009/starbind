@@ -13,17 +13,18 @@ import type {
 	AstroIntegrationLogger,
 } from "astro";
 import type { Plugin, RunnableDevEnvironment, ViteDevServer } from "vite";
-import { RECEIVER, type Receiver, type Written, writtenOf } from "./check.ts";
+import { RECEIVER, type Written, writtenOf } from "./check.ts";
 import {
 	generateRuntimeModule,
 	generateTypeDeclarationBlock,
 } from "./codegen.ts";
-import { PAGE_RECEIVER, type PageReceiver, type RenderedPage } from "./page.ts";
+import { PAGE_RECEIVER, type RenderedPage } from "./page.ts";
 import {
 	type BindingDiagnostic,
 	type Combined,
 	type Counted,
 	combine,
+	type FoundElements,
 	type ParsedAstroBindings,
 	pageOf,
 	parseAstroBindings,
@@ -39,6 +40,7 @@ import {
 	type Route,
 	templateEnvironment,
 } from "./render.ts";
+import type { Receiver } from "./reporter.ts";
 
 export { starbinddata } from "./starbinddata.ts";
 export { starbindpage } from "./starbindpage.ts";
@@ -210,13 +212,13 @@ export default function starbind(): AstroIntegration {
 	/** What each template Astro can build writes for scripts, by file, as it last rendered. */
 	const written = new Map<string, Written>();
 	/** What takes that: starbinddata, where the app has it. */
-	let receiver: Receiver | undefined;
+	let receiver: Receiver<Written> | undefined;
 	/**
 	 * What each template, component with those it renders, and page has last rendered, named as in
 	 * `reported`: kept only where the app has starbindpage, which takes it.
 	 */
 	const elements = new Map<string, RenderedPage>();
-	let pageReceiver: PageReceiver | undefined;
+	let pageReceiver: Receiver<RenderedPage> | undefined;
 	/** Whether the dev server has either to hand over: a change that waited may have kept it. */
 	let isDue = false;
 
@@ -366,16 +368,19 @@ export default function starbind(): AstroIntegration {
 			last.set(of, { stale: false, route, files });
 			return rendered;
 		};
-		/** Keeps the elements of what rendered, where they are taken. */
+		/** Takes the elements a check finds, where starbindpage takes them (`keep`). */
+		const finding = (): FoundElements | undefined => pageReceiver && new Map();
+		/** Keeps what a check has found of what rendered. */
 		const keep = (
 			of: string,
 			rendered: Rendered,
-			page: boolean | "component",
+			found: FoundElements | undefined,
+			isPage = false,
 		) => {
-			if (pageReceiver !== undefined)
+			if (found !== undefined)
 				elements.set(
 					of,
-					pageOf(rendered, page, ({ file }) => ({
+					pageOf(rendered, found, isPage, ({ file }) => ({
 						name: relFromRoot(file),
 						isOwn: counted.has(file),
 					})),
@@ -404,10 +409,14 @@ export default function starbind(): AstroIntegration {
 				written.delete(absFile);
 				elements.delete(absFile);
 				if (rendered.html !== null) {
-					const { elements: bound, ...parsed } = parseAstroBindings(rendered);
+					const inIt = finding();
+					const { elements: bound, ...parsed } = parseAstroBindings(
+						rendered,
+						inIt,
+					);
 					result = { ...result, ...parsed };
 					counted.set(rendered.module.file, [result.counted]);
-					keep(absFile, rendered, false);
+					keep(absFile, rendered, inIt);
 					written.set(
 						absFile,
 						writtenOf(rendered, bound, {
@@ -466,8 +475,9 @@ export default function starbind(): AstroIntegration {
 				// With what those it renders import as they run.
 				(last.get(absFile) as Last).files = rendered.files;
 				for (const file of rendered.files) watch(file);
-				const component = combine(rendered);
-				keep(componentKey(absFile), rendered, "component");
+				const inIt = finding();
+				const component = combine(rendered, inIt);
+				keep(componentKey(absFile), rendered, inIt);
 				components.push([absFile, component]);
 				const { file } = component.rendered.module;
 				(counted.get(file) as Counted[]).push(component.counted);
@@ -494,13 +504,10 @@ export default function starbind(): AstroIntegration {
 				elements.delete(of);
 				let diagnostics: BindingDiagnostic[] = [];
 				if (rendered.html !== null) {
-					keep(of, rendered, true);
-					diagnostics = repeatedIds(
-						combine(rendered),
-						"page",
-						counted,
-						relFromRoot,
-					);
+					const inIt = finding();
+					const combined = combine(rendered, inIt);
+					keep(of, rendered, inIt, true);
+					diagnostics = repeatedIds(combined, "page", counted, relFromRoot);
 				}
 				report(page, diagnostics, logger, of);
 			}
@@ -547,7 +554,7 @@ export default function starbind(): AstroIntegration {
 			resolve();
 			isDue ||=
 				isNeeded ||
-				(change as string[]).some((file) => receiver?.reads(file) === true);
+				(change as string[]).some((file) => receiver?.reads?.(file) === true);
 			if (isDue) handOver(server);
 		});
 	}

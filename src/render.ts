@@ -46,6 +46,8 @@ import { GIVEN_UP } from "./waits.ts";
 /** A mark in rendered HTML: a kind, and the number of what it is in a table. */
 export const MARK = /\uE000([a-zA-Z])(\d*)\uE001/g;
 const mark = (kind: string, n: number | "" = "") => `\uE000${kind}${n}\uE001`;
+/** Whether some of a rendered HTML is not known. */
+export const hasUnknown = (html: string) => html.includes(mark("x"));
 /** A value not known in an id's text, which a binding's function is passed: its piece. */
 export const PARAM = /\uE000p(\d+)\uE001/;
 const BARE_PARAM = new RegExp(`^${PARAM.source}$`);
@@ -439,11 +441,6 @@ export class Renderer {
 	readonly instances: Instance[] = [];
 	/** Whether the template last rendered on its own has a component in it. */
 	nests = false;
-	/**
-	 * Whether the page last rendered has a component whose elements it renders without: one that
-	 * renders in a request of its own (`server:defer`), or in itself.
-	 */
-	leavesOut = false;
 	readonly #bodies: Body[] = [];
 	readonly #scopes = new Map<Module, object>();
 	readonly #components = new WeakMap<object, string>();
@@ -500,7 +497,6 @@ export class Renderer {
 	/** Renders a component: its HTML, marked. */
 	async render(component: unknown, page: Context["page"], route: Route | null) {
 		this.nests = false;
-		this.leavesOut = false;
 		return context.run({ page, ancestry: [], route }, () =>
 			this.#toString(component),
 		);
@@ -1046,16 +1042,17 @@ export class Renderer {
 				if (typeof component === "string" || component === real.Fragment) {
 					// The browser keeps the first `id` Astro renders: its value is in the table. An
 					// attribute not known, whose value Astro escapes, is left out, as the parser reads
-					// one set at run time (`start`); a Fragment renders none.
+					// one set at run time (`start`), with a mark; a Fragment renders none.
+					const passed = Object.entries(withoutDirectives(props as object));
+					const known = passed.filter(([, value]) => value !== NOT_KNOWN);
+					if (known.length < passed.length) known.push([mark("a"), true]);
 					const attributes = Object.fromEntries(
-						Object.entries(withoutDirectives(props as object))
-							.filter(([, value]) => value !== NOT_KNOWN)
-							.map(([key, value]) => [
-								key,
-								key.toLowerCase() === "id"
-									? (this.#idMark(value, null) ?? value)
-									: value,
-							]),
+						known.map(([key, value]) => [
+							key,
+							key.toLowerCase() === "id"
+								? (this.#idMark(value, null) ?? value)
+								: value,
+						]),
 					);
 					return real.renderComponent(
 						...([result, name, component, attributes, slots] as never[]),
@@ -1072,19 +1069,16 @@ export class Renderer {
 						),
 					);
 				if (unnamed !== -1) unknown();
-				// A server island renders its fallback: its component renders in a request of its own.
+				// A server island renders its fallback: its component renders in a request of its own, and
+				// what it renders is not known here.
 				if (
 					"server:component-directive" in (props as object) &&
 					this.#components.has(component as object)
-				) {
-					this.leavesOut = true;
-					return slots.fallback?.(result);
-				}
+				)
+					return [mark("x"), slots.fallback?.(result)];
 				const file = this.#components.get(component as object);
-				if (file !== undefined && ctx.ancestry.includes(file)) {
-					this.leavesOut = true;
-					return "";
-				}
+				// Nor is what a component renders in itself.
+				if (file !== undefined && ctx.ancestry.includes(file)) return mark("x");
 				const n =
 					this.instances.push({
 						file: file as string,
@@ -1832,8 +1826,6 @@ export interface Rendered {
 	html: string;
 	/** Whether it has a component in it. */
 	nests: boolean;
-	/** Whether it has one whose elements the HTML is without (`Renderer`). */
-	leavesOut: boolean;
 	renderer: Renderer;
 	module: Module;
 	/** The files it reads, as the module runner ran it: its own, and its imports'. */
@@ -2021,9 +2013,8 @@ export async function openTemplates(
 			const module = renderer.realm.byExports.get(exports) as Module;
 			// What a `{…}` renders that fails is not known (`#renderValue`).
 			const html = await renderer.render(exports.default, page, route);
-			const { nests, leavesOut } = renderer;
-			const files = filesOf(module.id);
-			return { html, nests, leavesOut, renderer, module, files };
+			const { nests } = renderer;
+			return { html, nests, renderer, module, files: filesOf(module.id) };
 		},
 		close: () => {
 			process.off("beforeExit", waits.onExit);

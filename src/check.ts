@@ -4,6 +4,7 @@
 import type { ParsedAstroBindings } from "./parser.ts";
 import type { Node } from "./realm.ts";
 import { compiledOf, type Rendered } from "./render.ts";
+import type { Problem } from "./reporter.ts";
 
 /** JSON that the `set:html` of a `<script>` writes. */
 export interface WrittenData {
@@ -31,22 +32,11 @@ export interface Written {
 	vars: number[];
 }
 
-/** The name of a Vite plugin whose `api` starbind hands what the templates write, after each check. */
+/**
+ * The name of a Vite plugin whose `api` (`Receiver`) starbind hands what the templates write, after
+ * each check.
+ */
 export const RECEIVER = "vite-plugin-starbinddata";
-export interface Receiver {
-	checked(written: Written[]): void;
-	/** Whether a change of a file may change what it finds, where no template is read again. */
-	reads(file: string): boolean;
-}
-
-/** What starbinddata reports, at a line of a file, by its path from the root. */
-export interface Problem {
-	name: string;
-	line: number;
-	message: string;
-	/** Fails `astro build` and `astro sync`; else it is only logged. */
-	isError: boolean;
-}
 
 const ELEMENT = '<script type="application/json">';
 

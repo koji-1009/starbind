@@ -1,7 +1,7 @@
 // The elements a page renders, or a template on its own, as starbind hands them to starbindpage, and
 // what is wrong with those that name another by its id.
 
-import type { Problem } from "./check.ts";
+import type { Problem } from "./reporter.ts";
 
 /** An HTML element that renders, or may. */
 export interface RenderedElement {
@@ -25,17 +25,17 @@ export interface RenderedElement {
 /** What a page renders, or a template on its own or with its components, by its path from the root. */
 export interface RenderedPage {
 	name: string;
+	/** Those the checks read (`isRead`). */
 	elements: RenderedElement[];
 	/** Whether it is a page that renders no other element, nor any id not known. */
 	isWhole: boolean;
 }
 
-/** The name of a Vite plugin whose `api` starbind hands what renders, after each check. */
+/**
+ * The name of a Vite plugin whose `api` (`Receiver`) starbind hands what renders, after each check:
+ * the templates on their own, then with their components, then the pages.
+ */
 export const PAGE_RECEIVER = "vite-plugin-starbindpage";
-export interface PageReceiver {
-	/** `pages`: the templates on their own, then with their components, then the pages. */
-	checked(pages: RenderedPage[]): void;
-}
 
 /** Which references by an id are reported. */
 export interface ReferenceChecks {
@@ -51,19 +51,30 @@ export interface ReferenceChecks {
 const DIALOG_COMMANDS = ["show-modal", "close", "request-close"];
 const POPOVER_COMMANDS = ["show-popover", "hide-popover", "toggle-popover"];
 
-const isDialog = ({ tag }: RenderedElement) => tag === "dialog";
-/** Whether the element is a popover, or may be. */
-const mayBePopover = ({ attributes, mayHaveMore }: RenderedElement) =>
-	mayHaveMore || attributes.has("popover");
+/** Whether the checks read an element: one with an id, or that names another. */
+export const isRead = ({ attributes }: Pick<RenderedElement, "attributes">) =>
+	typeof attributes.get("id") === "string" ||
+	["popovertarget", "commandfor", "command"].some((a) => attributes.has(a));
 
-/** What is wrong with what an element of a page names; `named` finds the elements of an id. */
+const isForm = ({ tag }: RenderedElement) => tag === "form";
+const isNoDialog = ({ tag }: RenderedElement) => tag !== "dialog";
+const isNoPopover = ({ attributes, mayHaveMore }: RenderedElement) =>
+	!mayHaveMore && !attributes.has("popover");
+
+const describe = ({ tag, attributes, name, line }: RenderedElement) =>
+	`<${tag} id="${attributes.get("id")}"> at ${name}:${line}`;
+
+/**
+ * What is wrong with what an element names, by the check that reports it. `surely` gives the element
+ * of an id where whichever element has the id is of a kind.
+ */
 function* wrongIn(
-	{ isWhole }: RenderedPage,
-	element: RenderedElement,
-	named: (id: string) => RenderedElement[],
-	checks: ReferenceChecks,
-): Generator<string> {
-	const { tag, attributes } = element;
+	{ tag, attributes, isInForm }: RenderedElement,
+	surely: (
+		id: string,
+		isKind: (e: RenderedElement) => boolean,
+	) => RenderedElement | undefined,
+): Generator<[keyof ReferenceChecks, string]> {
 	const type = attributes.get("type")?.toLowerCase();
 	const isButton = tag === "button";
 	if (
@@ -73,58 +84,60 @@ function* wrongIn(
 		return;
 	const popover = attributes.get("popovertarget");
 	const commandFor = isButton ? attributes.get("commandfor") : undefined;
-	const command = attributes.get("command");
-	/**
-	 * The element of an id, where each of that id is of another kind: one that always renders, or
-	 * that no other element of the page can stand in for.
-	 */
-	const another = (id: string, isKind: (e: RenderedElement) => boolean) => {
-		const elements = named(id);
-		return elements.some(isKind)
-			? undefined
-			: elements.find(({ isCertain }) => isCertain || isWhole);
-	};
-	const describe = (e: RenderedElement, id: string) =>
-		`<${e.tag} id="${id}"> at ${e.name}:${e.line}`;
+	const command = isButton ? attributes.get("command") : undefined;
 
 	const form = attributes.get("form");
-	const isOwned =
-		form === undefined
-			? element.isInForm
-			: form && another(form, (e) => e.tag !== "form");
+	const isOwned = form === undefined ? isInForm : form && surely(form, isForm);
 	const by = commandFor ? "commandfor" : popover ? "popovertarget" : null;
-	if (
-		checks.buttonType &&
-		by &&
-		isOwned &&
-		attributes.get("type") !== null &&
-		type !== "button"
-	)
-		yield `${by} on <${tag}> has no effect in a form, where only a button of type="button" acts on what it names. Write type="button".`;
+	if (by && isOwned && attributes.get("type") !== null && type !== "button")
+		yield [
+			"buttonType",
+			`${by} on <${tag}> has no effect in a form, where only a button of type="button" acts on what it names. Write type="button".`,
+		];
 
-	if (checks.command && commandFor && command === undefined)
-		yield `commandfor on <${tag}> does nothing without a command. Add one, such as command="show-modal".`;
-	if (checks.command && isButton && command && !attributes.has("commandfor"))
-		yield `command on <${tag}> does nothing without a commandfor. Add one, with the id of the element the command is for.`;
-	if (commandFor && typeof command === "string") {
-		const lower = command.toLowerCase();
-		const isOfDialog = DIALOG_COMMANDS.includes(lower);
-		if (isOfDialog || POPOVER_COMMANDS.includes(lower)) {
-			const target = another(commandFor, isOfDialog ? isDialog : mayBePopover);
-			if (checks.target && target)
-				yield isOfDialog
-					? `command="${command}" does nothing: ${describe(target, commandFor)} is no <dialog>. Make it one.`
-					: `command="${command}" has no popover to act on: ${describe(target, commandFor)} has no popover attribute. Add popover to it.`;
-		} else if (checks.command && !command.startsWith("--"))
-			yield `command="${command}" is no command the browser has: write show-modal, close, request-close, show-popover, hide-popover or toggle-popover, or a name of your own that starts with --.`;
-	}
-
-	// Where it has a command, the browser runs that.
-	if (checks.target && popover && commandFor === undefined) {
-		const target = another(popover, mayBePopover);
+	// Where it has a commandfor, the browser does not read its popovertarget.
+	if (commandFor === undefined) {
+		if (command)
+			yield [
+				"command",
+				`command on <${tag}> does nothing without a commandfor. Add one, with the id of the element the command is for.`,
+			];
+		const target = popover && surely(popover, isNoPopover);
 		if (target)
-			yield `popovertarget="${popover}" does nothing: ${describe(target, popover)} has no popover attribute. Add popover to it.`;
+			yield [
+				"target",
+				`popovertarget="${popover}" does nothing: ${describe(target)} has no popover attribute. Add popover to it.`,
+			];
+		return;
 	}
+	if (!commandFor || command === null) return;
+	if (command === undefined) {
+		yield [
+			"command",
+			`commandfor on <${tag}> does nothing without a command. Add one, such as command="show-modal".`,
+		];
+		return;
+	}
+	const lower = command.toLowerCase();
+	if (DIALOG_COMMANDS.includes(lower)) {
+		const target = surely(commandFor, isNoDialog);
+		if (target)
+			yield [
+				"target",
+				`command="${command}" does nothing: ${describe(target)} is no <dialog>. Make it one.`,
+			];
+	} else if (POPOVER_COMMANDS.includes(lower)) {
+		const target = surely(commandFor, isNoPopover);
+		if (target)
+			yield [
+				"target",
+				`command="${command}" has no popover to act on: ${describe(target)} has no popover attribute. Add popover to it.`,
+			];
+	} else if (!command.startsWith("--"))
+		yield [
+			"command",
+			`command="${command}" is no command the browser has: write show-modal, close, request-close, show-popover, hide-popover or toggle-popover, or a name of your own that starts with --.`,
+		];
 }
 
 /**
@@ -141,11 +154,18 @@ export function misreferenced(
 		for (const element of page.elements) {
 			const { name, line, isInTemplate } = element;
 			if (!element.isReported || element.mayHaveMore) continue;
-			const named = (id: string) =>
-				(byId.get(id) ?? []).filter((e) => isInTemplate || !e.isInTemplate);
-			for (const message of wrongIn(page, element, named, checks)) {
+			const wrong = wrongIn(element, (id, isKind) => {
+				const named = (byId.get(id) ?? []).filter(
+					(e) => isInTemplate || !e.isInTemplate,
+				);
+				// One that always renders, or that no other element of the page can stand in for.
+				return named.every(isKind)
+					? named.find(({ isCertain }) => isCertain || page.isWhole)
+					: undefined;
+			});
+			for (const [check, message] of wrong) {
 				const key = `${name}:${line}: ${message}`;
-				if (found.has(key)) continue;
+				if (!checks[check] || found.has(key)) continue;
 				const where = page.name === name ? "" : ` (in ${page.name})`;
 				found.set(key, {
 					name,

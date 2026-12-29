@@ -9,7 +9,6 @@ import {
 	misplaced,
 	type PlaceChecks,
 	RECEIVER,
-	type Receiver,
 	type Written,
 } from "./check.ts";
 import { reporter } from "./reporter.ts";
@@ -67,21 +66,13 @@ export function starbinddata({
 	let types: Types;
 	/** The extensions of the other files TypeScript reads. Set by `configured`. */
 	let extensions: string[];
-	/** What the templates write, as last handed over. */
-	let written: Written[] = [];
 
-	return reporter<Receiver>({
+	return reporter<Written>({
 		name: "starbinddata",
-		receiver: RECEIVER,
-		receive: (check) => ({
-			checked(handed) {
-				written = handed;
-				check();
-			},
-			reads: (file) =>
-				checks !== null &&
-				(SOURCE.test(file) || extensions.some((e) => file.endsWith(e))),
-		}),
+		plugin: RECEIVER,
+		reads: (file) =>
+			checks !== null &&
+			(SOURCE.test(file) || extensions.some((e) => file.endsWith(e))),
 		async configured(config) {
 			csp = Boolean(config.security.csp);
 			if (checks === null) {
@@ -104,7 +95,7 @@ export function starbinddata({
 			extensions = mapped;
 			types = openTypes(typescript, root, tsconfig, checks);
 		},
-		problems() {
+		problems(written) {
 			const places = misplaced(written, csp, { dataAttributes, defineVars });
 			try {
 				return [...places, ...types.check(written)];

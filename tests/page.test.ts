@@ -7,7 +7,7 @@ import {
 	test,
 	vi,
 } from "vitest";
-import { type Project, project, unhandled } from "./project.ts";
+import { adapter, type Project, project, unhandled } from "./project.ts";
 
 const astro = await project();
 afterAll(() => astro.close());
@@ -1073,17 +1073,7 @@ import Icon from "./icon.svg";
 	describe("a component with `server:defer`, a server island", () => {
 		let served: Project;
 		beforeAll(async () => {
-			// Astro renders an island only with an adapter.
-			served = await project({
-				adapter: {
-					name: "adapter",
-					hooks: {
-						"astro:config:done": ({ setAdapter }) => {
-							setAdapter({ name: "adapter", supportedAstroFeatures: {} });
-						},
-					},
-				},
-			});
+			served = await project({ adapter });
 		});
 		afterAll(() => served.close());
 

@@ -5,7 +5,6 @@ import type { AstroIntegration } from "astro";
 import {
 	misreferenced,
 	PAGE_RECEIVER,
-	type PageReceiver,
 	type ReferenceChecks,
 	type RenderedPage,
 } from "./page.ts";
@@ -26,18 +25,9 @@ export function starbindpage({
 		target = all,
 		command = all,
 	} = typeof references === "object" ? references : {};
-	/** What the templates and pages render, as last handed over. */
-	let pages: RenderedPage[] = [];
-	return reporter<PageReceiver>({
+	return reporter<RenderedPage>({
 		name: "starbindpage",
-		receiver: PAGE_RECEIVER,
-		receive: (check) => ({
-			checked(handed) {
-				pages = handed;
-				check();
-			},
-		}),
-		problems: () => misreferenced(pages, { buttonType, target, command }),
-		close() {},
+		plugin: PAGE_RECEIVER,
+		problems: (pages) => misreferenced(pages, { buttonType, target, command }),
 	});
 }

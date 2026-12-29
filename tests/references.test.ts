@@ -3,7 +3,7 @@
 
 import { type Browser, chromium, type Page } from "playwright";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
-import { project } from "./project.ts";
+import { adapter, project } from "./project.ts";
 
 const astro = await project();
 afterAll(() => astro.close());
@@ -256,10 +256,25 @@ const Tag = "button";
 const Box = "div";
 ---
 <form><Tag type={Astro.props.type} popovertarget="popover">x</Tag></form>
+<form><Tag {...Astro.props.rest} popovertarget="popover">x</Tag></form>
 <button popovertarget="box">x</button>
 <Box id="box" popover={Astro.props.popover} />
 ${TARGETS}`),
 		).toEqual([]);
+	});
+
+	test("but one whose tag a value names is, where all it is given is known", async () => {
+		expect(
+			await reported(`---
+const Tag = "button";
+const Box = "div";
+---
+<form><Tag popovertarget="box">x</Tag></form>
+<Box id="box" />`),
+		).toEqual([
+			`5: ${IN_FORM("popovertarget")}`,
+			'5: popovertarget="box" does nothing: <div id="box"> at page.astro:6 has no popover attribute. Add popover to it.',
+		]);
 	});
 
 	test("an id no element has, or that one of the right kind may have", async () => {
@@ -281,6 +296,11 @@ ${TARGETS}`),
 			expect(await reported(MAYBE)).toEqual([`1: ${WRONG}`]);
 			expect(
 				await reported(`${MAYBE}<p {...{ id: "p" }}>{"text"}</p>`),
+			).toEqual([`1: ${WRONG}`]);
+			expect(
+				await reported(
+					`${MAYBE}<script>console.log(1);</script><style>p { color: red; }</style>`,
+				),
 			).toEqual([`1: ${WRONG}`]);
 		});
 
@@ -316,17 +336,7 @@ ${tag}`,
 		});
 
 		test("which one may in a page with a component that renders in a request of its own", async () => {
-			// Astro renders an island only with an adapter.
-			const served = await project({
-				adapter: {
-					name: "adapter",
-					hooks: {
-						"astro:config:done": ({ setAdapter }) => {
-							setAdapter({ name: "adapter", supportedAstroFeatures: {} });
-						},
-					},
-				},
-			});
+			const served = await project({ adapter });
 			try {
 				expect(
 					await served.references(without("<p></p>", "<C server:defer />")),

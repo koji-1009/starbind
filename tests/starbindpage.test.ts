@@ -1,44 +1,21 @@
 // starbindpage in Astro projects: what `astro build`, `astro sync` and `astro dev` report with it
 // beside starbind in a temporary folder, and what starbind hands it.
 
-import nodeFs from "node:fs";
-import { mkdtemp, realpath, rm } from "node:fs/promises";
-import { tmpdir } from "node:os";
 import path from "node:path";
-import {
-	type AstroInlineConfig,
-	type AstroIntegration,
-	build,
-	dev,
-	sync,
-} from "astro";
-import type { Plugin, ViteDevServer } from "vite";
-import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import { build, sync } from "astro";
+import { describe, expect, test } from "vitest";
 import starbind, { starbinddata, starbindpage } from "../src/index.ts";
-import type { PageReceiver, RenderedPage } from "../src/page.ts";
+import type { RenderedPage } from "../src/page.ts";
 import {
 	checksEnded,
-	eachServer,
+	commandProject,
 	eventually,
-	linkModules,
-	releaseHolds,
-	removeFile,
+	handedTo,
+	logging,
+	logsOf,
 	settled,
-	withLogger,
-	withoutTestEnv,
-	writeFiles,
+	stderrOf,
 } from "./app.ts";
-import { unwatched, withoutOptimizer } from "./project.ts";
-
-let root: string;
-/** The dev servers started, stopped after each test. */
-let running: { stop(): Promise<void> }[] = [];
-/** The Vite server told of what the test changes, as its own watcher says nothing (`unwatched`). */
-let told: ViteDevServer[] = [];
-/** Puts back the process's variables as they were before the test. */
-let restoreEnv: () => void;
-/** What waits for the process to end before the test: `astro sync` adds its check. */
-let exits: NodeJS.ExitListener[];
 
 const OPEN = `---
 const { target } = Astro.props;
@@ -60,101 +37,18 @@ const OPEN_REPORTS = [
 ];
 const REPORTS = [FORM_REPORT, ...OPEN_REPORTS];
 
-beforeEach(async () => {
-	restoreEnv = withoutTestEnv();
-	exits = process.listeners("exit");
-	root = await realpath(await mkdtemp(path.join(tmpdir(), "starbindpage-")));
-	// As in `starbinddata.test.ts`.
-	vi.spyOn(process, "cwd").mockReturnValue(root);
-	await linkModules(root);
-	await write({
+const { addedExits, astroDev, configOf, remove, write } = commandProject(
+	"starbindpage-",
+	{
 		"src/pages/index.astro": PAGE,
 		"src/components/Open.astro": OPEN,
 		"src/components/Form.astro": FORM,
-	});
-});
-
-afterEach(async () => {
-	releaseHolds();
-	for (const astro of running) await astro.stop();
-	running = [];
-	told = [];
-	vi.restoreAllMocks();
-	for (const listener of addedExits()) process.off("exit", listener);
-	restoreEnv();
-	await rm(root, { recursive: true, force: true, maxRetries: 10 });
-});
-
-/** What the test has wait for the process to end. */
-const addedExits = () =>
-	process.listeners("exit").filter((listener) => !exits.includes(listener));
-
-/** Writes files, by their paths from the root, and tells the server of each once. */
-const write = (files: Record<string, string>) => writeFiles(root, files, told);
-
-/** Removes a file, by its path from the root, and tells the server of it once. */
-const remove = (name: string) => removeFile(path.join(root, name), told);
-
-const configOf = (integrations: AstroIntegration[]): AstroInlineConfig => ({
-	root,
-	configFile: false,
-	logLevel: "silent",
-	integrations: [...integrations, withoutOptimizer],
-});
-
-/** `astro dev` started, the first check of its templates ended. */
-async function astroDev(integrations: AstroIntegration[]) {
-	let started: ViteDevServer | undefined;
-	running.push(
-		await dev({
-			...configOf([
-				...integrations,
-				unwatched,
-				eachServer((s) => {
-					started = s;
-				}),
-			]),
-			server: { port: 0 },
-		}),
-	);
-	const server = started as ViteDevServer;
-	told = [server];
-	await checksEnded(server);
-	return server;
-}
-
-/** starbindpage, what it logs kept in `log`. */
-const logged = (log: string[], ...options: Parameters<typeof starbindpage>) =>
-	withLogger(starbindpage(...options), {
-		warn: (message) => log.push(`warn ${message}`),
-		error: (message) => log.push(`error ${message}`),
-	});
+	},
+);
 
 /** Keeps in `handed` what starbind hands starbindpage. */
-function kept(handed: RenderedPage[][]): AstroIntegration {
-	const plugin: Plugin = {
-		name: "kept",
-		configResolved({ plugins }) {
-			const { api } = plugins.find(
-				({ name }) => name === "vite-plugin-starbindpage",
-			) as Plugin<PageReceiver>;
-			if (api === undefined || vi.isMockFunction(api.checked)) return;
-			const { checked } = api;
-			vi.spyOn(api, "checked").mockImplementation((pages) => {
-				handed.push(pages);
-				checked(pages);
-			});
-		},
-	};
-	return {
-		name: "kept",
-		hooks: {
-			"astro:config:setup": ({ updateConfig }) => {
-				updateConfig({ vite: { plugins: [plugin] } });
-			},
-		},
-	};
-}
+const kept = (handed: RenderedPage[][]) =>
+	handedTo("vite-plugin-starbindpage", handed);
 
 /** The error of a command with these reports. */
 const errorOf = (reports: string[]) =>
@@ -175,14 +69,7 @@ describe("what it reports", () => {
 
 	test("fails `astro sync` as its process ends", async () => {
 		await sync(configOf([starbind(), starbindpage()]));
-		const written: string[] = [];
-		vi.spyOn(nodeFs, "writeSync").mockImplementation(((
-			_: number,
-			text: string,
-		) => {
-			written.push(text);
-			return text.length;
-		}) as typeof nodeFs.writeSync);
+		const written = stderrOf();
 		const { exitCode } = process;
 		try {
 			for (const listener of addedExits()) listener(0);
@@ -197,45 +84,36 @@ describe("what it reports", () => {
 
 	test("the dev server logs once each, as a change makes it", async () => {
 		const log: string[] = [];
-		const server = await astroDev([starbind(), logged(log)]);
+		const server = await astroDev([starbind(), logging(log, starbindpage())]);
 		await eventually(() => {
 			expect(log).toEqual(REPORTS.map((r) => `error ${r}`));
 		});
-		/** What it logs of a change, once the checks have ended. */
-		const logsOf = async (change: () => Promise<void>) => {
-			log.length = 0;
-			await change();
-			await settled();
-			await checksEnded(server);
-			await new Promise((resolve) => setTimeout(resolve, 50));
-			return [...log];
-		};
+		const logs = (files: Record<string, string>) =>
+			logsOf(log, server, () => write(files));
 		const fixed = PAGE.replace("<div ", "<div popover ");
 		// The page is read again; what is wrong in the component alone is kept.
-		expect(
-			await logsOf(() => write({ "src/pages/index.astro": fixed })),
-		).toEqual([]);
-		expect(
-			await logsOf(() => write({ "src/pages/index.astro": PAGE })),
-		).toEqual([`error ${OPEN_REPORTS[1]}`]);
+		expect(await logs({ "src/pages/index.astro": fixed })).toEqual([]);
+		expect(await logs({ "src/pages/index.astro": PAGE })).toEqual([
+			`error ${OPEN_REPORTS[1]}`,
+		]);
 		// What is wrong in the page comes back with the component it renders.
 		expect(
-			await logsOf(() =>
-				write({
-					"src/components/Open.astro": OPEN.replace(
-						"<button",
-						'<button type="button"',
-					),
-				}),
-			),
+			await logs({
+				"src/components/Open.astro": OPEN.replace(
+					"<button",
+					'<button type="button"',
+				),
+			}),
 		).toEqual([]);
+		expect(await logs({ "src/components/Open.astro": OPEN })).toEqual([
+			`error ${OPEN_REPORTS[0]}`,
+		]);
 		expect(
-			await logsOf(() => write({ "src/components/Open.astro": OPEN })),
-		).toEqual([`error ${OPEN_REPORTS[0]}`]);
-		expect(await logsOf(() => remove("src/components/Form.astro"))).toEqual([]);
-		expect(
-			await logsOf(() => write({ "src/components/Form.astro": FORM })),
-		).toEqual([`error ${FORM_REPORT}`]);
+			await logsOf(log, server, () => remove("src/components/Form.astro")),
+		).toEqual([]);
+		expect(await logs({ "src/components/Form.astro": FORM })).toEqual([
+			`error ${FORM_REPORT}`,
+		]);
 	});
 
 	test("passes a build where nothing is wrong, or all is turned off", async () => {

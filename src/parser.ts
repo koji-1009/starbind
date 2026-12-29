@@ -19,11 +19,12 @@ import {
 	type Tag,
 	textEnd,
 } from "./html.ts";
-import type { RenderedElement, RenderedPage } from "./page.ts";
+import { isRead, type RenderedElement, type RenderedPage } from "./page.ts";
 import { type Module, type Node, strip } from "./realm.ts";
 import {
 	compiledOf,
 	type Hole,
+	hasUnknown,
 	type Instance,
 	MARK,
 	PARAM,
@@ -214,13 +215,8 @@ interface Found extends Omit<RenderedElement, "isReported" | "name" | "line"> {
 	at: number;
 }
 
-/** What is found of a page besides its ids. */
-interface FoundIn {
-	/** Its HTML elements, by where the tag of each starts. */
-	elements: Map<number, Found>;
-	/** Whether some of its HTML is not known. */
-	hasUnknown: boolean;
-}
+/** The HTML elements a check reads besides those it binds, by where the tag of each starts. */
+export type FoundElements = Map<number, Found>;
 
 /** What a part of the HTML has, each with how many of the states before it read it. */
 interface Reads {
@@ -322,7 +318,7 @@ function isBindable(name: string, renderer: Renderer): boolean {
  * check, HTML not known is taken to leave nothing open. `found` takes all its elements, where they
  * are asked for.
  */
-function read(rendered: Rendered, isPage = false, found?: FoundIn) {
+function read(rendered: Rendered, isPage: boolean, found?: FoundElements) {
 	const { renderer } = rendered;
 	const { clean, inline, root } = regions(rendered.html);
 	const occurrences = new Map<number, Occurrence>();
@@ -355,27 +351,24 @@ function read(rendered: Rendered, isPage = false, found?: FoundIn) {
 	/** The id of a tag that is rendered from a value; null for one written in HTML. */
 	const idOf = (tag: Tag, marks: Mark[]): RenderedId | null => {
 		const id = tag.attrs.find((a) => a.name === "id");
+		if (id === undefined || id.text === null) return null;
+		const to = id.start + id.text.length;
 		const v = marks.find(
-			(m) =>
-				m.kind === "v" &&
-				id?.text != null &&
-				m.at >= id.start &&
-				m.at <= id.start + id.text.length,
+			(m) => m.kind === "v" && m.at >= id.start && m.at <= to,
 		);
 		return v === undefined ? null : (renderer.ids[v.n] as RenderedId);
 	};
 	/** The module that writes an element, and where in its source; `hole`: for one not at a site. */
 	const writtenAt = (site: Mark | undefined, hole: number) => {
-		const origin = (
-			site === undefined ? renderer.holes[hole] : renderer.sites[site.n]
-		) as Site;
-		const { module } = origin;
-		const at = (
-			site === undefined
-				? compiledOf(module).positions.sourceOf(origin.at)
-				: sourceElement(origin)
-		) as number;
-		return { module, at };
+		if (site !== undefined) {
+			const origin = renderer.sites[site.n] as Site;
+			return { module: origin.module, at: sourceElement(origin) as number };
+		}
+		const { module, at } = renderer.holes[hole] as Hole;
+		return {
+			module,
+			at: compiledOf(module).positions.sourceOf(at) as number,
+		};
 	};
 
 	/** The occurrence of an element with an id, if it is bound. */
@@ -455,7 +448,10 @@ function read(rendered: Rendered, isPage = false, found?: FoundIn) {
 		return attrs;
 	};
 
-	/** An element as it is first read, whether it is one of a form aside. */
+	/**
+	 * An element as it is first read; each state that reads it then settles `isInForm`,
+	 * `isInTemplate` and `isCertain`.
+	 */
 	const element = (
 		tag: Tag,
 		placed: Placed,
@@ -476,8 +472,8 @@ function read(rendered: Rendered, isPage = false, found?: FoundIn) {
 		return {
 			tag: placed.tag,
 			attributes,
-			// Astro's runtime leaves out an attribute not known of a tag that a value names.
-			mayHaveMore: marks.some(isSpread) || (site === undefined && !ctx.raw),
+			// Of a tag that a value names, `s` marks a spread, and `a` that Astro is not given all.
+			mayHaveMore: marks.some((m) => isSpread(m) || "sa".includes(m.kind)),
 			isInForm: true,
 			isInTemplate: false,
 			isCertain: !ctx.maybe && ctx.forks.length === 0,
@@ -621,9 +617,8 @@ function read(rendered: Rendered, isPage = false, found?: FoundIn) {
 			const placed = place(tag, marks);
 			if (placed === null) continue;
 			if (found && placed.ns === "html" && placed.refusedIn === null) {
-				const e =
-					found.elements.get(tag.start) ?? element(tag, placed, marks, ctx);
-				found.elements.set(tag.start, e);
+				const e = found.get(tag.start) ?? element(tag, placed, marks, ctx);
+				found.set(tag.start, e);
 				count(read.elements, e);
 				e.isInForm &&= isInForm(open);
 				e.isInTemplate ||= inTemplate;
@@ -672,7 +667,6 @@ function read(rendered: Rendered, isPage = false, found?: FoundIn) {
 				continue;
 			}
 			if (item.kind === "x") {
-				if (found) found.hasUnknown = true;
 				if (!isPage || states.some((s) => s.tail.length > 0)) states = UNKNOWN;
 				continue;
 			}
@@ -761,36 +755,36 @@ function read(rendered: Rendered, isPage = false, found?: FoundIn) {
 }
 
 /**
- * The HTML elements a template rendered, in the order of the HTML: on its own, or, as a page or as a
- * `component`, with the components it renders. `fileOf` names the file of a module by its path from
- * the root, and says whether it is a template of the project.
+ * What `read` found of a template on its own, or, of a page or a component, with the components it
+ * renders: the elements starbindpage reads, in the order of the HTML. `fileOf` names the file of a
+ * module by its path from the root, and says whether it is a template of the project.
  */
 export function pageOf(
-	rendered: Rendered,
-	page: boolean | "component",
+	{ html, module: own }: Rendered,
+	found: FoundElements,
+	isPage: boolean,
 	fileOf: (module: Module) => { name: string; isOwn: boolean },
 ): RenderedPage {
-	const found: FoundIn = { elements: new Map(), hasUnknown: false };
-	read(rendered, page !== false, found);
-	const elements = [...found.elements]
-		.sort(([a], [b]) => a - b)
-		.map(([, { isRaw, module, at, ...element }]) => {
-			const { name, isOwn } = fileOf(module);
-			return {
-				...element,
-				isReported: isOwn && !isRaw,
-				name,
-				line: line({ module, at, lines: 0 }),
-			};
-		});
 	return {
-		name: fileOf(rendered.module).name,
-		elements,
+		name: fileOf(own).name,
+		elements: [...found]
+			.filter(([, element]) => isRead(element))
+			.sort(([a], [b]) => a - b)
+			.map(([, { isRaw, module, at, ...element }]) => {
+				const { name, isOwn } = fileOf(module);
+				return {
+					...element,
+					isReported: isOwn && !isRaw,
+					name,
+					line: line({ module, at, lines: 0 }),
+				};
+			}),
 		isWhole:
-			page === true &&
-			!found.hasUnknown &&
-			!rendered.leavesOut &&
-			elements.every((e) => !e.mayHaveMore && e.attributes.get("id") !== null),
+			isPage &&
+			!hasUnknown(html) &&
+			[...found.values()].every(
+				(e) => !e.mayHaveMore && e.attributes.get("id") !== null,
+			),
 	};
 }
 
@@ -807,7 +801,7 @@ function fewest(lists: Occurrence[][]): Occurrence[] {
 
 function countedIn(list: Occurrence[]): Counted {
 	const counted: Counted = new Map();
-	for (const { key } of list) counted.set(key, (counted.get(key) ?? 0) + 1);
+	for (const { key } of list) count(counted, key);
 	return counted;
 }
 
@@ -827,10 +821,13 @@ function line(o: { module: Module; at: number; lines: number }): number {
 	return compiledOf(o.module).positions.lineOf(o.at) + o.lines;
 }
 
-/** The bindings and diagnostics of what a template rendered on its own. */
-export function parseAstroBindings(rendered: Rendered): ParsedAstroBindings {
+/** The bindings and diagnostics of what a template rendered on its own; `found`: as in `read`. */
+export function parseAstroBindings(
+	rendered: Rendered,
+	found?: FoundElements,
+): ParsedAstroBindings {
 	const { renderer } = rendered;
-	const { all, list, pending } = read(rendered);
+	const { all, list, pending } = read(rendered, false, found);
 	const errors = new Map<string, BindingDiagnostic>();
 	const error = (message: string, line: number) =>
 		errors.set(`${line} ${message}`, { message, line });
@@ -946,9 +943,9 @@ export interface Combined {
 	counted: Counted;
 }
 
-/** Reads a page, or a component as a page is, with the components it renders. */
-export function combine(rendered: Rendered): Combined {
-	const { list } = read(rendered, true);
+/** Reads a page, or a component as a page is, with the components it renders; `found`: as in `read`. */
+export function combine(rendered: Rendered, found?: FoundElements): Combined {
+	const { list } = read(rendered, true, found);
 	return { rendered, list, counted: countedIn(list) };
 }
 

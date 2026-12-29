@@ -30,6 +30,7 @@ import {
 	type Combined,
 	type Counted,
 	combine,
+	type FoundElements,
 	type ParsedAstroBindings,
 	pageOf,
 	parseAstroBindings,
@@ -93,6 +94,16 @@ export interface Project {
 	html(source: string, props?: Record<string, unknown>): Promise<string>;
 	close(): Promise<void>;
 }
+
+/** An adapter that does nothing, without which Astro renders no server island. */
+export const adapter: AstroIntegration = {
+	name: "adapter",
+	hooks: {
+		"astro:config:done": ({ setAdapter }) => {
+			setAdapter({ name: "adapter", supportedAstroFeatures: {} });
+		},
+	},
+};
 
 /** The rejections no code handles, of promises made as `run` runs: each an error of the process. */
 export async function unhandled(run: () => Promise<void>): Promise<unknown[]> {
@@ -378,8 +389,11 @@ export async function project(
 						page,
 						null,
 					)) as Rendered;
+					const found: FoundElements = new Map();
+					if (page) combine(rendered, found);
+					else parseAstroBindings(rendered, found);
 					pages.push(
-						pageOf(rendered, page, ({ file }) => {
+						pageOf(rendered, found, page === true, ({ file }) => {
 							const of = path.posix.relative(folder, file);
 							return { name: of, isOwn: !of.startsWith("node_modules/") };
 						}),

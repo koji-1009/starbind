@@ -8,38 +8,58 @@ import type {
 	AstroIntegrationLogger,
 } from "astro";
 import type { Plugin } from "vite";
-import type { Problem } from "./check.ts";
 
-interface Reporter<Api> {
+/** What such an integration reports, at a line of a file, by its path from the root. */
+export interface Problem {
+	name: string;
+	line: number;
+	message: string;
+	/** Fails `astro build` and `astro sync`; else it is only logged. */
+	isError: boolean;
+}
+
+/** The `api` of its Vite plugin, which starbind finds by the plugin's name. */
+export interface Receiver<Handed> {
+	/** Takes what starbind has read, after each of its checks. */
+	checked(handed: Handed[]): void;
+	/**
+	 * Whether a change of a file may change what it finds, where no template is read again: without
+	 * it, none does.
+	 */
+	reads?: ((file: string) => boolean) | undefined;
+}
+
+interface Reporter<Handed> {
 	/** The name of the integration. */
 	name: string;
-	/** The name of its Vite plugin, whose `api` starbind hands what it reads (`receive`). */
-	receiver: string;
-	/** Makes that `api`; `check` has the dev server check what was handed over. */
-	receive(check: () => void): Api;
+	/** The name of its Vite plugin. */
+	plugin: string;
+	/** `Receiver`'s. */
+	reads?: Receiver<Handed>["reads"];
 	/** Reads the config of a command that checks; an error tells of what the project lacks. */
 	configured?(config: AstroConfig): Promise<void>;
 	/** What is wrong with what was last handed over; its error is logged in the dev server. */
-	problems(): Problem[];
-	/** Ends what the check runs, which the next check starts again. */
-	close(): void;
+	problems(handed: Handed[]): Problem[];
+	/** Ends what the check runs, if anything, which the next check starts again. */
+	close?(): void;
 }
 
 /** `src/components/OrderForm.astro:17: …` */
 const format = ({ name, line, message }: Problem) =>
 	`${name}:${line}: ${message}`;
 
-export function reporter<Api>({
+export function reporter<Handed>({
 	name,
-	receiver,
-	receive,
+	plugin,
+	reads,
 	configured,
 	problems,
-	close,
-}: Reporter<Api>): AstroIntegration {
+	close = () => {},
+}: Reporter<Handed>): AstroIntegration {
 	/** `astro preview`, which renders nothing, checks nothing. */
 	let isPreview: boolean;
 	let logger: AstroIntegrationLogger;
+	let handed: Handed[] = [];
 	/** Whether `astro dev` has started, and with it written the types Astro makes. */
 	let isStarted: boolean;
 	/** The dev server's check that waits for its turn, if one does. */
@@ -49,7 +69,7 @@ export function reporter<Api>({
 
 	/** What is wrong, by file and line. */
 	const sorted = () =>
-		problems().sort(
+		problems(handed).sort(
 			(a, b) =>
 				Number(a.name > b.name) - Number(a.name < b.name) || a.line - b.line,
 		);
@@ -101,6 +121,13 @@ export function reporter<Api>({
 		if (found.some(({ isError }) => isError)) process.exitCode = 1;
 	}
 
+	const receiver: Receiver<Handed> = {
+		checked(last) {
+			handed = last;
+			checkInDev();
+		},
+		reads,
+	};
 	return {
 		name,
 		hooks: {
@@ -115,9 +142,9 @@ export function reporter<Api>({
 				// Astro tells of the start once, not as it sets up its config again.
 				isStarted = isRestart;
 				if (command === "sync") process.once("exit", checkAtExit);
-				const plugin: Plugin<Api> = {
-					name: receiver,
-					api: receive(checkInDev),
+				const receiving: Plugin<Receiver<Handed>> = {
+					name: plugin,
+					api: receiver,
 					// Vite calls it as a server closes, for each of its environments.
 					buildEnd() {
 						if (this.environment.name !== "client") return;
@@ -125,7 +152,7 @@ export function reporter<Api>({
 						close();
 					},
 				};
-				updateConfig({ vite: { plugins: [plugin] } });
+				updateConfig({ vite: { plugins: [receiving] } });
 			},
 			"astro:config:done": async ({ config }) => {
 				if (isPreview) return;
