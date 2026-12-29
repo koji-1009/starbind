@@ -139,7 +139,11 @@ Each kind of report can be turned off, such as `starbinddata({ dataAttributes: f
 
 HTML has elements that act on another by its `id`, with no script: `<button popovertarget="menu">`, `<button commandfor="confirm" command="show-modal">`. Where one is wrong, the browser says nothing, and the button does nothing or submits a form. Often no file shows it: the button is in one component, the `<form>` around it in a page, and the element it names in another component.
 
-A third integration, `starbindpage()`, renders each page with the components it renders, as `starbind()` does, and reports the buttons that cannot work: one in a `<form>` without `type="button"`, one that names an element that is no popover or no `<dialog>`, and one with a `command` the browser does not have. It reports only what is certain.
+A third integration, `starbindpage()`, renders each page with the components it renders, as `starbind()` does, and reports only what is certain:
+
+- buttons that cannot work: one in a `<form>` without `type="button"`, one that names an element that is no popover or no `<dialog>`, and one with a `command` the browser does not have;
+- a `<label for>`, `form` or `list` that names an element of the wrong kind, and, as a warning, an id that no element of the page has;
+- elements the browser does not leave where a template writes them: a component's `<div>` that a page places in a `<p>`, or a `<tr>` outside a `<table>`.
 
 ```js
 // astro.config.mjs

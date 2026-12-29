@@ -124,6 +124,8 @@ export interface Hole extends Site {
 	attribute: string | null;
 	/** For an `id`: the expression the template writes, which a diagnostic quotes. */
 	expression: Node | null;
+	/** Whether it is a `set:html`. */
+	isHtml: boolean;
 	/** For a `set:html`: the JSON it writes; null where it writes other than JSON. */
 	json: JsonAttribute | null;
 }
@@ -1350,6 +1352,7 @@ export class Renderer {
 				tests: new Map(),
 				attribute,
 				expression,
+				isHtml: false,
 				json: null,
 			}) - 1;
 		/** The function that tells whether what a `{…}` writes is text; `null` where it may not be. */
@@ -1786,7 +1789,10 @@ export class Renderer {
 			const k = hole("");
 			// The compiler writes it for `set:html` alone.
 			if (name === "unescapeHTML")
-				(this.holes[k] as Hole).json = jsonIn(source(), shadowed);
+				Object.assign(this.holes[k] as Hole, {
+					isHtml: true,
+					json: jsonIn(source(), shadowed),
+				});
 			// A value a hole awaits is the request's: the hole is not known.
 			const isAwaited = awaits(e);
 			if (isAwaited)
@@ -1852,6 +1858,8 @@ export interface Rendered {
 	html: string;
 	/** Whether it has a component in it. */
 	nests: boolean;
+	/** Whether it exports that, as a page, it is a partial, or may. */
+	isPartial: boolean;
 	renderer: Renderer;
 	module: Module;
 	/** The files it reads, as the module runner ran it: its own, and its imports'. */
@@ -2039,8 +2047,17 @@ export async function openTemplates(
 			const module = renderer.realm.byExports.get(exports) as Module;
 			// What a `{…}` renders that fails is not known (`#renderValue`).
 			const html = await renderer.render(exports.default, page, route);
-			const { nests } = renderer;
-			return { html, nests, renderer, module, files: filesOf(module.id) };
+			return {
+				html,
+				nests: renderer.nests,
+				isPartial: attempt(
+					() => Boolean(exports.partial),
+					() => true,
+				),
+				renderer,
+				module,
+				files: filesOf(module.id),
+			};
 		},
 		close: () => {
 			process.off("beforeExit", waits.onExit);

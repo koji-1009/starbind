@@ -369,18 +369,18 @@ export default function starbind(): AstroIntegration {
 			return rendered;
 		};
 		/** Takes the elements a check finds, where starbindpage takes them (`keep`). */
-		const finding = (): FoundElements | undefined => pageReceiver && new Map();
+		const finding = (isPage = false): FoundElements | undefined =>
+			pageReceiver && { isPage, elements: new Map() };
 		/** Keeps what a check has found of what rendered. */
 		const keep = (
 			of: string,
 			rendered: Rendered,
 			found: FoundElements | undefined,
-			isPage = false,
 		) => {
 			if (found !== undefined)
 				elements.set(
 					of,
-					pageOf(rendered, found, isPage, ({ file }) => ({
+					pageOf(rendered, found, ({ file }) => ({
 						name: relFromRoot(file),
 						isOwn: counted.has(file),
 					})),
@@ -504,9 +504,10 @@ export default function starbind(): AstroIntegration {
 				elements.delete(of);
 				let diagnostics: BindingDiagnostic[] = [];
 				if (rendered.html !== null) {
-					const inIt = finding();
+					// A script puts a partial in another page.
+					const inIt = finding(!rendered.isPartial);
 					const combined = combine(rendered, inIt);
-					keep(of, rendered, inIt, true);
+					keep(of, rendered, inIt);
 					diagnostics = repeatedIds(combined, "page", counted, relFromRoot);
 				}
 				report(page, diagnostics, logger, of);

@@ -2,6 +2,7 @@
 // What is right, though it looks like what `broken.astro` has.
 import Open from "../components/Open.astro";
 import Panel from "../components/Panel.astro";
+import Row from "../components/Row.astro";
 import Layout from "../layouts/Layout.astro";
 ---
 
@@ -9,7 +10,6 @@ import Layout from "../layouts/Layout.astro";
 	<form action="/broken" id="form">
 		<Open target="menu" type="button">menu</Open>
 		<button form="" popovertarget="menu">menu</button>
-		<button form="menu" popovertarget="menu">menu</button>
 		<button type="BUTTON" commandfor="dialog" command="show-modal">dialog</button>
 		<input type="button" popovertarget="menu" value="menu" />
 	</form>
@@ -24,6 +24,13 @@ import Layout from "../layouts/Layout.astro";
 	<Panel id="plain">Plain</Panel>
 	<dialog id="dialog">Dialog</dialog>
 	<dialog id="both" popover>Both</dialog>
+	<label for="name">Name</label>
+	<input id="name" form="form" list="names" aria-describedby="hint" />
+	<datalist id="names"><option>a</option></datalist>
+	<p id="hint">Hint</p>
+	<table id="table">
+		<Row><Panel id="in-row">In a row</Panel></Row>
+	</table>
 	<script>
 		const plain = document.querySelector("#plain");
 		plain?.addEventListener("command", () => {

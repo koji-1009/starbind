@@ -148,9 +148,9 @@ const prices: Price[] = JSON.parse(bind(document).prices.text);
 
 ## From starbindpage
 
-`starbindpage()` is a third integration, beside `starbind()`: it checks the HTML of each template, of each component with those it renders, and of each [page](#in-a-page), for elements that name another by its `id`. It reports only what is certain, and needs `starbind()` in `integrations`, and no other package.
+`starbindpage()` is a third integration, beside `starbind()`: it checks the HTML of each template, of each component with those it renders, and of each [page](#in-a-page), for elements that name another by its `id`, and for those the browser does not leave where they are written. It reports only what is certain, and needs `starbind()` in `integrations`, and no other package.
 
-Each report is an error, and names the file and line of the element that is wrong. What a template alone decides is reported there once. What only the page or component that renders it decides, such as a `<form>` around it or a prop it passes, is reported with that one's file, `(in src/pages/index.astro)`: once, with the first it is found in.
+Each report is an error, but [an id that no element has](#ids-that-no-element-has), which is a warning. It names the file and line of the element that is wrong. What a template alone decides is reported there once. What only the page or component that renders it decides, such as a `<form>` around it or a prop it passes, is reported with that one's file, `(in src/pages/index.astro)`: once, with the first it is found in.
 
 `astro build`, `astro sync` and `astro dev` report as they do [from starbinddata](#when-it-reports): a build fails with every error before it builds the pages.
 
@@ -158,17 +158,19 @@ Each report is an error, and names the file and line of the element that is wron
 
 Everything it reports is on, and each kind is turned off by an option that is `false`:
 
-| Option                  | What it turns off                                     |
-| ----------------------- | ----------------------------------------------------- |
-| `references.buttonType` | [Buttons in a form](#buttons-in-a-form)               |
-| `references.target`     | [Elements of another kind](#elements-of-another-kind) |
-| `references.command`    | [Commands that do nothing](#commands-that-do-nothing) |
+| Option                  | What it turns off                                                           |
+| ----------------------- | --------------------------------------------------------------------------- |
+| `references.buttonType` | [Buttons in a form](#buttons-in-a-form)                                     |
+| `references.target`     | [Elements of another kind](#elements-of-another-kind)                       |
+| `references.command`    | [Commands that do nothing](#commands-that-do-nothing)                       |
+| `references.missing`    | [Ids that no element has](#ids-that-no-element-has)                         |
+| `nesting`               | [Elements not where they are written](#elements-not-where-they-are-written) |
 
 ```js
-starbindpage({ references: { buttonType: false } });
+starbindpage({ references: { missing: false }, nesting: false });
 ```
 
-`references: false` turns off all three.
+`references: false` turns off all four of its own.
 
 ### Buttons in a form
 
@@ -180,19 +182,43 @@ A button is one of the form its `form` attribute names, wherever it is, or else 
 
 - `popovertarget="menu" does nothing: <div id="menu"> at src/components/Menu.astro:3 has no popover attribute. Add popover to it.` The same for `command="show-popover"`, `hide-popover` and `toggle-popover`, which have no popover to act on.
 - `command="show-modal" does nothing: <div id="confirm"> at src/components/Confirm.astro:1 is no <dialog>. Make it one.` The same for `close` and `request-close`. A `<dialog popover>` takes both kinds of command.
+- `for="name" on <label> labels nothing: <div id="name"> at src/components/Field.astro:2 takes no label. Name a control, such as an <input>.` An `<input type="hidden">` takes none either. A custom element is not reported, as a script may make it a control.
+- `form="search" leaves <input> in no form: <div id="search"> at src/components/Search.astro:1 is no <form>. Name one.` For any control with a `form` attribute, which counts over the `<form>` around it.
+- `list="cities" on <input> suggests nothing: <ul id="cities"> at src/components/Cities.astro:1 is no <datalist>. Name one.`
 
-An id that no element has is not reported: a script may add the element.
+### Ids that no element has
+
+- `aria-describedby on <input> names "hint", an id that no element of the page has.` A warning, as a script may add the element. For `popovertarget`, `commandfor`, a label's `for`, `form`, `list`, `headers`, `aria-labelledby` and `aria-describedby`, and for each id of those that hold several.
+
+It is reported only of a page, and only where all the page renders is known: no [unknown HTML](guide.md#elements-after-unknown-html), id or attributes, and no `server:defer`. An element in SVG or in a `<template>` that has the id is enough.
 
 ### Commands that do nothing
 
 - `command="open" is no command the browser has: …` The browser has the six above, in any case. One of your own, which a script listens for, starts with `--`.
 - `commandfor on <button> does nothing without a command.`, and `command on <button> does nothing without a commandfor.`
 
+### Elements not where they are written
+
+The browser's HTML parser does not let every element be in every other. It says nothing, and what the page then has is not what the template writes: styles and scripts that count on one being in the other fail.
+
+- `<div> is not in the <p> at src/pages/index.astro:7: the browser ends the <p> before it. Move it out.` The same for an `<a>` in an `<a>`, a `<button>` in a `<button>`, and the like.
+- `<div> is not in the <tr> at src/components/Row.astro:1: the browser moves it before the table. Move it out, or into a <td>.`
+- `the browser makes no <form> in the <form> at src/pages/index.astro:7. Move it out.` The same for a `<select>` in a `<select>`.
+- `the browser makes no <tr> outside a <table>. Put it in one.` The same for the other parts of a table. A component that is one is not reported on its own, only on a page that places it outside a table.
+
+What is in an element the browser makes none of is not reported again, nor is what comes after an element that has ended the one both are written in: of `<p><div></div><ul></ul></p>`, the `<div>` is reported. Nor is one that the parser may read otherwise:
+
+- an `<input>` in a table whose `type` is not known, which may be `hidden`;
+- what is given to a component or a function that is not known (`{items.map((item) => <tr>…</tr>)}`), of what is around that: it may put it in another element;
+- what comes after a `set:html` that is not known, of what is around it: it may leave another element open;
+- one that ends an element `set:html` renders, as HTML may leave out its end tag.
+
 ### What is not certain
 
 - An element that may not render is reported where it is wrong whenever it does: `{open && <form><button popovertarget="menu">…</button></form>}`.
 - An attribute whose value is not a [build-time constant](guide.md#build-time-constants), or that a spread not known may set, is not reported on. Nor is what is written in HTML (`set:html`), or by a package's component; both count as elements that others name.
 - An element named that may not render is reported only where no other can have its id instead: on a page with no [unknown HTML](guide.md#elements-after-unknown-html), id or attributes, and no `server:defer`.
+- A page that exports `partial`, unless as `false`, is checked as a component is: a script puts it in another page, whose elements may be around it and have the ids it names.
 - In a `<template>`, an element is of no form outside it, and nothing outside it names one inside. What one in it names is in the same `<template>`, or in the page, where a script puts its content; nothing is reported by an element of another `<template>`, which a script may not put there.
 
 ## Reported by Astro

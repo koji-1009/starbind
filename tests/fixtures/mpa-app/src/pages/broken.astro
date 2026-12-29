@@ -2,6 +2,7 @@
 import Filter from "../components/Filter.astro";
 import Open from "../components/Open.astro";
 import Panel from "../components/Panel.astro";
+import Row from "../components/Row.astro";
 import Layout from "../layouts/Layout.astro";
 ---
 
@@ -17,4 +18,8 @@ import Layout from "../layouts/Layout.astro";
 	<button commandfor="menu" command="open">No command</button>
 	<button commandfor="menu">None</button>
 	<button command="show-popover">Of nothing</button>
+	<label for="plain">No control</label>
+	<input form="plain" list="menu" aria-describedby="none" />
+	<p><Panel id="in-p">Not in a p</Panel></p>
+	<div id="in-div"><Row>In no table</Row></div>
 </Layout>

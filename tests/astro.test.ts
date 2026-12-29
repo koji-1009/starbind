@@ -257,10 +257,16 @@ describe("an Astro project using starbindpage", { timeout: 120_000 }, () => {
 		`src/components/Filter.astro:8: ${IN_FORM("commandfor")}`,
 		`src/components/Open.astro:10: ${IN_FORM("popovertarget")} (in src/pages/broken.astro)`,
 		'src/components/Open.astro:10: popovertarget="plain" does nothing: <div id="plain"> at src/components/Panel.astro:9 has no popover attribute. Add popover to it. (in src/pages/broken.astro)',
-		'src/pages/broken.astro:16: command="show-modal" does nothing: <div id="plain"> at src/components/Panel.astro:9 is no <dialog>. Make it one.',
-		'src/pages/broken.astro:17: command="open" is no command the browser has: write show-modal, close, request-close, show-popover, hide-popover or toggle-popover, or a name of your own that starts with --.',
-		'src/pages/broken.astro:18: commandfor on <button> does nothing without a command. Add one, such as command="show-modal".',
-		"src/pages/broken.astro:19: command on <button> does nothing without a commandfor. Add one, with the id of the element the command is for.",
+		"src/components/Panel.astro:9: <div> is not in the <p> at src/pages/broken.astro:23: the browser ends the <p> before it. Move it out. (in src/pages/broken.astro)",
+		"src/components/Row.astro:5: the browser makes no <tr> outside a <table>. Put it in one. (in src/pages/broken.astro)",
+		'src/pages/broken.astro:17: command="show-modal" does nothing: <div id="plain"> at src/components/Panel.astro:9 is no <dialog>. Make it one.',
+		'src/pages/broken.astro:18: command="open" is no command the browser has: write show-modal, close, request-close, show-popover, hide-popover or toggle-popover, or a name of your own that starts with --.',
+		'src/pages/broken.astro:19: commandfor on <button> does nothing without a command. Add one, such as command="show-modal".',
+		"src/pages/broken.astro:20: command on <button> does nothing without a commandfor. Add one, with the id of the element the command is for.",
+		'src/pages/broken.astro:21: for="plain" on <label> labels nothing: <div id="plain"> at src/components/Panel.astro:9 takes no label. Name a control, such as an <input>.',
+		'src/pages/broken.astro:22: form="plain" leaves <input> in no form: <div id="plain"> at src/components/Panel.astro:9 is no <form>. Name one.',
+		'src/pages/broken.astro:22: list="menu" on <input> suggests nothing: <div id="menu"> at src/components/Panel.astro:9 is no <datalist>. Name one.',
+		'src/pages/broken.astro:22: aria-describedby on <input> names "none", an id that no element of the page has.',
 	];
 	/** The reports in what a command writes, which may be JSON. */
 	const reportsIn = (output: string) =>
@@ -306,16 +312,41 @@ describe("an Astro project using starbindpage", { timeout: 120_000 }, () => {
 		}
 	}
 
+	/** What Chromium makes of a page's label, its text field, and what is in another element. */
+	async function linked(url: string) {
+		const browser = await chromium.launch();
+		try {
+			const page = await browser.newPage();
+			await page.goto(url);
+			return await page.evaluate(() => {
+				const input = document.querySelector<HTMLInputElement>("input[list]");
+				return {
+					label: document.querySelector("label")?.control?.id,
+					form: input?.form?.id,
+					list: input?.list?.id,
+					within: [
+						"p > #in-p",
+						"#in-div tr",
+						"#table > tbody > tr > td > #in-row",
+					].filter((s) => document.querySelector(s)),
+				};
+			});
+		} finally {
+			await browser.close();
+		}
+	}
+
 	test("astro sync and astro build fail with all that is wrong, and nothing else", async () => {
 		expect(reportsIn(await runs(paged, ASTRO, "sync"))).toEqual(REPORTS);
 		expect(
-			reportsIn(await runs(paged, ASTRO, "build")).filter((r) =>
-				REPORTS.includes(r),
-			),
-		).toEqual(REPORTS);
+			// It logs the warnings before the errors it fails with.
+			reportsIn(await runs(paged, ASTRO, "build"))
+				.filter((r) => REPORTS.includes(r))
+				.sort(),
+		).toEqual(REPORTS.toSorted());
 	});
 
-	test("astro dev logs the same; in Chromium, nothing it reports opens anything, and all else does", async () => {
+	test("astro dev logs the same; in Chromium, nothing it reports works, and all else does", async () => {
 		await serve(
 			"dev",
 			async (url, output) => {
@@ -326,6 +357,13 @@ describe("an Astro project using starbindpage", { timeout: 120_000 }, () => {
 				expect(
 					(await opened(`${url}/broken`)).map(([, id]) => id).join(""),
 				).toBe("");
+				expect(await linked(url)).toEqual({
+					label: "name",
+					form: "form",
+					list: "names",
+					within: ["#table > tbody > tr > td > #in-row"],
+				});
+				expect(await linked(`${url}/broken`)).toEqual({ within: [] });
 			},
 			paged,
 		);
