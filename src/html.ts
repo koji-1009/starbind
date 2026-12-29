@@ -102,17 +102,94 @@ export interface Placed {
 
 /** SVG tag names the parser gives their case, by their lower case. */
 const SVG_TAG_NAMES = new Map(
-	"altGlyph altGlyphDef altGlyphItem animateColor animateMotion animateTransform clipPath feBlend feColorMatrix feComponentTransfer feComposite feConvolveMatrix feDiffuseLighting feDisplacementMap feDistantLight feDropShadow feFlood feFuncA feFuncB feFuncG feFuncR feGaussianBlur feImage feMerge feMergeNode feMorphology feOffset fePointLight feSpecularLighting feSpotLight feTile feTurbulence foreignObject glyphRef linearGradient radialGradient textPath"
-		.split(" ")
-		.map((tag) => [tag.toLowerCase(), tag]),
+	[
+		"altGlyph",
+		"altGlyphDef",
+		"altGlyphItem",
+		"animateColor",
+		"animateMotion",
+		"animateTransform",
+		"clipPath",
+		"feBlend",
+		"feColorMatrix",
+		"feComponentTransfer",
+		"feComposite",
+		"feConvolveMatrix",
+		"feDiffuseLighting",
+		"feDisplacementMap",
+		"feDistantLight",
+		"feDropShadow",
+		"feFlood",
+		"feFuncA",
+		"feFuncB",
+		"feFuncG",
+		"feFuncR",
+		"feGaussianBlur",
+		"feImage",
+		"feMerge",
+		"feMergeNode",
+		"feMorphology",
+		"feOffset",
+		"fePointLight",
+		"feSpecularLighting",
+		"feSpotLight",
+		"feTile",
+		"feTurbulence",
+		"foreignObject",
+		"glyphRef",
+		"linearGradient",
+		"radialGradient",
+		"textPath",
+	].map((tag) => [tag.toLowerCase(), tag]),
 );
 
 /** HTML tags that end SVG and MathML (`<font>` with these attributes). */
-const BREAKOUT_TAGS = new Set(
-	"b big blockquote body br center code dd div dl dt em embed h1 h2 h3 h4 h5 h6 head hr i img li listing menu meta nobr ol p pre ruby s small span strong strike sub sup table tt u ul var".split(
-		" ",
-	),
-);
+const BREAKOUT_TAGS = new Set([
+	"b",
+	"big",
+	"blockquote",
+	"body",
+	"br",
+	"center",
+	"code",
+	"dd",
+	"div",
+	"dl",
+	"dt",
+	"em",
+	"embed",
+	"h1",
+	"h2",
+	"h3",
+	"h4",
+	"h5",
+	"h6",
+	"head",
+	"hr",
+	"i",
+	"img",
+	"li",
+	"listing",
+	"menu",
+	"meta",
+	"nobr",
+	"ol",
+	"p",
+	"pre",
+	"ruby",
+	"s",
+	"small",
+	"span",
+	"strong",
+	"strike",
+	"sub",
+	"sup",
+	"table",
+	"tt",
+	"u",
+	"ul",
+	"var",
+]);
 const FONT_BREAKOUT_ATTRS = ["color", "face", "size"];
 
 /** The open elements once a tag has closed the SVG and MathML ones up to one whose content is HTML. */
@@ -124,11 +201,26 @@ function leave(open: OpenElements): OpenElements {
 }
 
 /** HTML elements the parser closes as it makes them. */
-const VOID_ELEMENTS = new Set(
-	"area base basefont bgsound br col embed frame hr img input keygen link meta param source track wbr".split(
-		" ",
-	),
-);
+const VOID_ELEMENTS = new Set([
+	"area",
+	"base",
+	"basefont",
+	"bgsound",
+	"br",
+	"col",
+	"embed",
+	"frame",
+	"hr",
+	"img",
+	"input",
+	"keygen",
+	"link",
+	"meta",
+	"param",
+	"source",
+	"track",
+	"wbr",
+]);
 
 /** HTML elements whose content is text: up to their end tag, or to the end for `<plaintext>`. */
 const TEXT_CONTENT = new Set([
