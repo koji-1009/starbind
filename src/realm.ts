@@ -637,6 +637,21 @@ export function inOrder(statements: Node[]): Node[] {
 }
 
 /**
+ * Throws where a literal is an invalid regular expression, which the parser does not say, and with
+ * which JavaScript runs nothing of the module. Marked, as Vite's runner marks what the server could
+ * not transform: it is Astro's to report too.
+ */
+function checkRegex({ regex }: Node, { file }: Module): void {
+	if (!regex) return;
+	const { pattern, flags } = regex as { pattern: string; flags: string };
+	try {
+		new RegExp(pattern, flags);
+	} catch (err) {
+		throw Object.assign(err as Error, { runnerError: err, id: file });
+	}
+}
+
+/**
  * Makes a call of a function the source declares not known (docs/guide.md, "Build-time constants"):
  * every function in the code but those Vite (the getters of exports), Astro (a component's and
  * its slots', passed `$$result`) and TypeScript (the function that makes an enum or a namespace)
@@ -658,9 +673,11 @@ function instrumentFunctions(
 			"CallExpression",
 			"ForOfStatement",
 			"AwaitExpression",
+			"Literal",
 		],
 		program,
 	);
+	for (const literal of find("Literal")) checkRegex(literal, module);
 	const functions = find(...FUNCTIONS);
 	// The compiler's own functions, named `$$` as its names are, hold only its code.
 	const compilers = functions.filter((fn) =>
@@ -739,19 +756,6 @@ export interface Dependencies {
 /** The methods of an array that do not change it. */
 const CHANGES_NOTHING =
 	/^(at|concat|entries|every|filter|find(Last)?(Index)?|flat(Map)?|forEach|includes|(lastI|i)ndexOf|join|keys|map|reduce(Right)?|slice|some|to(Reversed|Sorted|Spliced)|values|with)$/;
-
-/**
- * Throws where V8 cannot compile the code of a module, as for a regular expression that is none,
- * which the parser does not say: marked, as Vite's runner marks what the server could not
- * transform, since it is Astro's to report too.
- */
-function compiles(code: string, file: string): void {
-	try {
-		new vm.Script(`"use strict";async()=>{${code}\n}`);
-	} catch (err) {
-		throw Object.assign(err as Error, { runnerError: err, id: file });
-	}
-}
 
 /** The realm the server's modules run in, with what the build does not decide taken out. */
 export class Realm {
@@ -1424,7 +1428,6 @@ export class Realm {
 					this.#native.add(context[moduleRunner.ssrModuleExportsKey] as object);
 					return;
 				}
-				compiles(code, node.file);
 				const module = this.moduleOf(
 					runner(),
 					node,
