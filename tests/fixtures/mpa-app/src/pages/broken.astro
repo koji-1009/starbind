@@ -1,0 +1,20 @@
+---
+import Filter from "../components/Filter.astro";
+import Open from "../components/Open.astro";
+import Panel from "../components/Panel.astro";
+import Layout from "../layouts/Layout.astro";
+---
+
+<Layout title="Broken">
+	<Filter />
+	<form action="/broken">
+		<Open target="menu">In a form</Open>
+	</form>
+	<Panel id="menu" popover>Menu</Panel>
+	<Open target="plain">No popover</Open>
+	<Panel id="plain">Plain</Panel>
+	<button commandfor="plain" command="show-modal">No dialog</button>
+	<button commandfor="menu" command="open">No command</button>
+	<button commandfor="menu">None</button>
+	<button command="show-popover">Of nothing</button>
+</Layout>

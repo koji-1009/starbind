@@ -46,6 +46,8 @@ import { GIVEN_UP } from "./waits.ts";
 /** A mark in rendered HTML: a kind, and the number of what it is in a table. */
 export const MARK = /\uE000([a-zA-Z])(\d*)\uE001/g;
 const mark = (kind: string, n: number | "" = "") => `\uE000${kind}${n}\uE001`;
+/** Whether some of a rendered HTML is not known. */
+export const hasUnknown = (html: string) => html.includes(mark("x"));
 /** A value not known in an id's text, which a binding's function is passed: its piece. */
 export const PARAM = /\uE000p(\d+)\uE001/;
 const BARE_PARAM = new RegExp(`^${PARAM.source}$`);
@@ -1040,16 +1042,17 @@ export class Renderer {
 				if (typeof component === "string" || component === real.Fragment) {
 					// The browser keeps the first `id` Astro renders: its value is in the table. An
 					// attribute not known, whose value Astro escapes, is left out, as the parser reads
-					// one set at run time (`start`); a Fragment renders none.
+					// one set at run time (`start`), with a mark; a Fragment renders none.
+					const passed = Object.entries(withoutDirectives(props as object));
+					const known = passed.filter(([, value]) => value !== NOT_KNOWN);
+					if (known.length < passed.length) known.push([mark("a"), true]);
 					const attributes = Object.fromEntries(
-						Object.entries(withoutDirectives(props as object))
-							.filter(([, value]) => value !== NOT_KNOWN)
-							.map(([key, value]) => [
-								key,
-								key.toLowerCase() === "id"
-									? (this.#idMark(value, null) ?? value)
-									: value,
-							]),
+						known.map(([key, value]) => [
+							key,
+							key.toLowerCase() === "id"
+								? (this.#idMark(value, null) ?? value)
+								: value,
+						]),
 					);
 					return real.renderComponent(
 						...([result, name, component, attributes, slots] as never[]),
@@ -1066,14 +1069,16 @@ export class Renderer {
 						),
 					);
 				if (unnamed !== -1) unknown();
-				// A server island renders its fallback: its component renders in a request of its own.
+				// A server island renders its fallback: its component renders in a request of its own, and
+				// what it renders is not known here.
 				if (
 					"server:component-directive" in (props as object) &&
 					this.#components.has(component as object)
 				)
-					return slots.fallback?.(result);
+					return [mark("x"), slots.fallback?.(result)];
 				const file = this.#components.get(component as object);
-				if (file !== undefined && ctx.ancestry.includes(file)) return "";
+				// Nor is what a component renders in itself.
+				if (file !== undefined && ctx.ancestry.includes(file)) return mark("x");
 				const n =
 					this.instances.push({
 						file: file as string,

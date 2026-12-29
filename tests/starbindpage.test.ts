@@ -1,0 +1,255 @@
+// starbindpage in Astro projects: what `astro build`, `astro sync` and `astro dev` report with it
+// beside starbind in a temporary folder, and what starbind hands it.
+
+import path from "node:path";
+import { build, sync } from "astro";
+import { describe, expect, test } from "vitest";
+import starbind, { starbinddata, starbindpage } from "../src/index.ts";
+import type { RenderedPage } from "../src/page.ts";
+import {
+	checksEnded,
+	commandProject,
+	eventually,
+	handedTo,
+	logging,
+	logsOf,
+	settled,
+	stderrOf,
+} from "./app.ts";
+
+const OPEN = `---
+const { target } = Astro.props;
+---
+<button popovertarget={target}><slot /></button>`;
+const PAGE = `---
+import Open from "../components/Open.astro";
+---
+<form><Open target="menu">Menu</Open></form>
+<div id="menu"></div>`;
+const FORM = `<form>\n<button popovertarget="a">a</button>\n</form>`;
+
+const IN_FORM =
+	'popovertarget on <button> has no effect in a form, where only a button of type="button" acts on what it names. Write type="button".';
+const FORM_REPORT = `src/components/Form.astro:2: ${IN_FORM}`;
+const OPEN_REPORTS = [
+	`src/components/Open.astro:4: ${IN_FORM} (in src/pages/index.astro)`,
+	'src/components/Open.astro:4: popovertarget="menu" does nothing: <div id="menu"> at src/pages/index.astro:5 has no popover attribute. Add popover to it. (in src/pages/index.astro)',
+];
+const REPORTS = [FORM_REPORT, ...OPEN_REPORTS];
+
+const { addedExits, astroDev, configOf, remove, write } = commandProject(
+	"starbindpage-",
+	{
+		"src/pages/index.astro": PAGE,
+		"src/components/Open.astro": OPEN,
+		"src/components/Form.astro": FORM,
+	},
+);
+
+/** Keeps in `handed` what starbind hands starbindpage. */
+const kept = (handed: RenderedPage[][]) =>
+	handedTo("vite-plugin-starbindpage", handed);
+
+/** The error of a command with these reports. */
+const errorOf = (reports: string[]) =>
+	new Error(reports.map((r) => `[starbindpage] ${r}`).join("\n"));
+
+describe("what it reports", () => {
+	test.each([
+		["before", () => [starbind(), starbindpage()]],
+		["after", () => [starbindpage(), starbind()]],
+	])(
+		"fails a build, all in one, with starbind %s starbindpage",
+		async (_, integrations) => {
+			await expect(build(configOf(integrations()))).rejects.toThrow(
+				errorOf(REPORTS),
+			);
+		},
+	);
+
+	test("fails `astro sync` as its process ends", async () => {
+		await sync(configOf([starbind(), starbindpage()]));
+		const written = stderrOf();
+		const { exitCode } = process;
+		try {
+			for (const listener of addedExits()) listener(0);
+			expect(written).toEqual(
+				REPORTS.map((r) => `[ERROR] [starbindpage] ${r}\n`),
+			);
+			expect(process.exitCode).toBe(1);
+		} finally {
+			process.exitCode = exitCode;
+		}
+	});
+
+	test("the dev server logs once each, as a change makes it", async () => {
+		const log: string[] = [];
+		const server = await astroDev([starbind(), logging(log, starbindpage())]);
+		await eventually(() => {
+			expect(log).toEqual(REPORTS.map((r) => `error ${r}`));
+		});
+		const logs = (files: Record<string, string>) =>
+			logsOf(log, server, () => write(files));
+		const fixed = PAGE.replace("<div ", "<div popover ");
+		// The page is read again; what is wrong in the component alone is kept.
+		expect(await logs({ "src/pages/index.astro": fixed })).toEqual([]);
+		expect(await logs({ "src/pages/index.astro": PAGE })).toEqual([
+			`error ${OPEN_REPORTS[1]}`,
+		]);
+		// What is wrong in the page comes back with the component it renders.
+		expect(
+			await logs({
+				"src/components/Open.astro": OPEN.replace(
+					"<button",
+					'<button type="button"',
+				),
+			}),
+		).toEqual([]);
+		expect(await logs({ "src/components/Open.astro": OPEN })).toEqual([
+			`error ${OPEN_REPORTS[0]}`,
+		]);
+		expect(
+			await logsOf(log, server, () => remove("src/components/Form.astro")),
+		).toEqual([]);
+		expect(await logs({ "src/components/Form.astro": FORM })).toEqual([
+			`error ${FORM_REPORT}`,
+		]);
+	});
+
+	test("passes a build where nothing is wrong, or all is turned off", async () => {
+		await build(configOf([starbind(), starbindpage({ references: false })]));
+		await write({
+			"src/pages/index.astro": PAGE.replace("<form>", "")
+				.replace("</form>", "")
+				.replace("<div ", "<div popover "),
+			"src/components/Form.astro": FORM.replace("<button", '$& type="button"'),
+		});
+		await build(configOf([starbind(), starbindpage()]));
+	});
+
+	test("is each turned off alone", async () => {
+		await write({
+			"src/components/Form.astro": `${FORM}\n<button commandfor="a">a</button>`,
+		});
+		const NO_COMMAND =
+			'src/components/Form.astro:4: commandfor on <button> does nothing without a command. Add one, such as command="show-modal".';
+		const [inForm, noPopover] = OPEN_REPORTS as [string, string];
+		const reports = (references: Parameters<typeof starbindpage>[0]) =>
+			build(configOf([starbind(), starbindpage(references)]));
+		await expect(
+			reports({ references: { buttonType: false } }),
+		).rejects.toThrow(errorOf([NO_COMMAND, noPopover]));
+		await expect(reports({ references: { target: false } })).rejects.toThrow(
+			errorOf([FORM_REPORT, NO_COMMAND, inForm]),
+		);
+		await expect(reports({ references: { command: false } })).rejects.toThrow(
+			errorOf(REPORTS),
+		);
+	});
+
+	test("comes beside what starbinddata reports", async () => {
+		await expect(
+			build(
+				configOf([starbind(), starbinddata({ types: false }), starbindpage()]),
+			),
+		).rejects.toThrow(errorOf(REPORTS));
+	});
+});
+
+test("it needs starbind()", async () => {
+	await expect(build(configOf([starbindpage()]))).rejects.toThrow(
+		"[starbindpage] add starbind() to integrations: it reads the templates starbindpage checks.",
+	);
+});
+
+describe("what starbind hands over", () => {
+	const OF_PAGE = [
+		"src/components/Form.astro",
+		"src/components/Open.astro",
+		"src/pages/index.astro",
+		"src/pages/index.astro",
+	];
+	const namesOf = (pages: RenderedPage[] | undefined) =>
+		pages?.map(({ name }) => name);
+
+	test("is what each template renders alone, a component with those it renders, and each page", async () => {
+		await write({
+			"src/components/Both.astro": `---
+import Form from "./Form.astro";
+---
+<Form />`,
+		});
+		const handed: RenderedPage[][] = [];
+		await build(
+			configOf([starbind(), starbindpage({ references: false }), kept(handed)]),
+		);
+		expect(handed.map(namesOf)).toEqual([
+			[
+				"src/components/Both.astro",
+				...OF_PAGE.slice(0, 3),
+				"src/components/Both.astro",
+				"src/pages/index.astro",
+			],
+		]);
+		expect(handed[0]?.map(({ isWhole }) => isWhole)).toEqual([
+			false,
+			false,
+			false,
+			false,
+			false,
+			true,
+		]);
+	});
+
+	test("has nothing of a template that is removed, that Astro cannot build, or that renders no other any more", async () => {
+		await write({
+			"src/components/Both.astro": `---
+import Form from "./Form.astro";
+---
+<Form />`,
+			"src/pages/other.astro": "<p></p>",
+		});
+		const handed: RenderedPage[][] = [];
+		const server = await astroDev([
+			starbind(),
+			starbindpage({ references: false }),
+			kept(handed),
+		]);
+		/** The files of what is handed over once a change is checked. */
+		const handedOf = async (change: () => Promise<void>) => {
+			const before = handed.length;
+			await change();
+			await eventually(() => {
+				expect(handed.length).toBeGreaterThan(before);
+			});
+			await settled();
+			await checksEnded(server);
+			return namesOf(handed.at(-1))?.map((name) => path.basename(name));
+		};
+		// The templates by their names, then the pages as Astro orders their routes.
+		expect(
+			await handedOf(() => write({ "src/components/Both.astro": "<b></b>" })),
+		).toEqual([
+			"Both.astro",
+			"Form.astro",
+			"Open.astro",
+			"index.astro",
+			"other.astro",
+			"other.astro",
+			"index.astro",
+		]);
+		expect(await handedOf(() => remove("src/components/Both.astro"))).toEqual([
+			"Form.astro",
+			"Open.astro",
+			"index.astro",
+			"other.astro",
+			"other.astro",
+			"index.astro",
+		]);
+		expect(
+			await handedOf(() =>
+				write({ "src/pages/other.astro": "---\nconst = ;\n---" }),
+			),
+		).toEqual(["Form.astro", "Open.astro", "index.astro", "index.astro"]);
+	});
+});

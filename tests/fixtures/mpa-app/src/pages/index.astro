@@ -1,0 +1,33 @@
+---
+// What is right, though it looks like what `broken.astro` has.
+import Open from "../components/Open.astro";
+import Panel from "../components/Panel.astro";
+import Layout from "../layouts/Layout.astro";
+---
+
+<Layout title="Valid">
+	<form action="/broken" id="form">
+		<Open target="menu" type="button">menu</Open>
+		<button form="" popovertarget="menu">menu</button>
+		<button form="menu" popovertarget="menu">menu</button>
+		<button type="BUTTON" commandfor="dialog" command="show-modal">dialog</button>
+		<input type="button" popovertarget="menu" value="menu" />
+	</form>
+	<Open target="menu">menu</Open>
+	<button type="submit" popovertarget="menu">menu</button>
+	<button commandfor="dialog" command="SHOW-MODAL">dialog</button>
+	<button commandfor="both" command="show-modal">both</button>
+	<button commandfor="both" command="show-popover">both</button>
+	<button popovertarget="plain" commandfor="both" command="show-popover">both</button>
+	<button commandfor="plain" command="--mark">plain</button>
+	<Panel id="menu" popover>Menu</Panel>
+	<Panel id="plain">Plain</Panel>
+	<dialog id="dialog">Dialog</dialog>
+	<dialog id="both" popover>Both</dialog>
+	<script>
+		const plain = document.querySelector("#plain");
+		plain?.addEventListener("command", () => {
+			plain.setAttribute("data-opened", "");
+		});
+	</script>
+</Layout>

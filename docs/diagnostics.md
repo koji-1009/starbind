@@ -146,6 +146,55 @@ const prices: Price[] = JSON.parse(bind(document).prices.text);
 - `define:vars makes the script inline, one for each copy, with no imports and no types: write the data to <script type="application/json">.` A warning, for `<script define:vars={…}>`. A `<style define:vars={…}>` is not reported.
 - `define:vars makes an inline script the page's Content Security Policy blocks: write the data to <script type="application/json">.` The same, as an error, where Astro's `security.csp` is on: the script does not run.
 
+## From starbindpage
+
+`starbindpage()` is a third integration, beside `starbind()`: it checks the HTML of each template, of each component with those it renders, and of each [page](#in-a-page), for elements that name another by its `id`. It reports only what is certain, and needs `starbind()` in `integrations`, and no other package.
+
+Each report is an error, and names the file and line of the element that is wrong. What a template alone decides is reported there once. What only the page or component that renders it decides, such as a `<form>` around it or a prop it passes, is reported with that one's file, `(in src/pages/index.astro)`: once, with the first it is found in.
+
+`astro build`, `astro sync` and `astro dev` report as they do [from starbinddata](#when-it-reports): a build fails with every error before it builds the pages.
+
+### Its options
+
+Everything it reports is on, and each kind is turned off by an option that is `false`:
+
+| Option                  | What it turns off                                     |
+| ----------------------- | ----------------------------------------------------- |
+| `references.buttonType` | [Buttons in a form](#buttons-in-a-form)               |
+| `references.target`     | [Elements of another kind](#elements-of-another-kind) |
+| `references.command`    | [Commands that do nothing](#commands-that-do-nothing) |
+
+```js
+starbindpage({ references: { buttonType: false } });
+```
+
+`references: false` turns off all three.
+
+### Buttons in a form
+
+- `popovertarget on <button> has no effect in a form, where only a button of type="button" acts on what it names. Write type="button".` For a `<button>`, or an `<input>` that is a button, with `popovertarget` or `commandfor` and another `type`, or none. The browser submits or resets the form instead, or does nothing.
+
+A button is one of the form its `form` attribute names, wherever it is, or else of the `<form>` around it. With `form=""` it is of none, and works.
+
+### Elements of another kind
+
+- `popovertarget="menu" does nothing: <div id="menu"> at src/components/Menu.astro:3 has no popover attribute. Add popover to it.` The same for `command="show-popover"`, `hide-popover` and `toggle-popover`, which have no popover to act on.
+- `command="show-modal" does nothing: <div id="confirm"> at src/components/Confirm.astro:1 is no <dialog>. Make it one.` The same for `close` and `request-close`. A `<dialog popover>` takes both kinds of command.
+
+An id that no element has is not reported: a script may add the element.
+
+### Commands that do nothing
+
+- `command="open" is no command the browser has: …` The browser has the six above, in any case. One of your own, which a script listens for, starts with `--`.
+- `commandfor on <button> does nothing without a command.`, and `command on <button> does nothing without a commandfor.`
+
+### What is not certain
+
+- An element that may not render is reported where it is wrong whenever it does: `{open && <form><button popovertarget="menu">…</button></form>}`.
+- An attribute whose value is not a [build-time constant](guide.md#build-time-constants), or that a spread not known may set, is not reported on. Nor is what is written in HTML (`set:html`), or by a package's component; both count as elements that others name.
+- An element named that may not render is reported only where no other can have its id instead: on a page with no [unknown HTML](guide.md#elements-after-unknown-html), id or attributes, and no `server:defer`.
+- In a `<template>`, an element is of no form outside it, and nothing outside it names one inside.
+
 ## Reported by Astro
 
 Astro, not starbind, reports a template it cannot build (one its compiler cannot parse, whose module Vite cannot transform, or with an invalid regular expression, such as `/(/`), and a component whose import finds no file. The template binds nothing until it is mended. In `astro dev`, a component whose import finds no file binds nothing until the file is created and the component is edited again. Where the file was there and has been removed, as by a change of branch, adding it again is enough, unless the component was edited in between.

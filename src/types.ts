@@ -13,8 +13,9 @@ import type {
 	SourceFile,
 } from "typescript/ast";
 import type { API, Project, Snapshot, Type } from "typescript/sync";
-import type { Problem, Written } from "./check.ts";
+import type { Written } from "./check.ts";
 import { jsonTypes, type Part } from "./json-types.ts";
+import type { Problem } from "./reporter.ts";
 
 const MAPPER = "@astrojs/ts-content-mapper";
 

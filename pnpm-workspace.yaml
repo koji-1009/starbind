@@ -1,3 +1,4 @@
 packages:
   - tests/fixtures/astro-app
   - tests/fixtures/check-app
+  - tests/fixtures/mpa-app
