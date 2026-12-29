@@ -28,10 +28,27 @@ test("the package ships the entry points", () => {
 		);
 });
 
-test("the main entry exports the integration only: parser and codegen are internal", async () => {
-	assert.deepEqual(Object.keys(await import("../src/index.ts")), ["default"]);
+test("the main entry exports the two integrations only: parser and codegen are internal", async () => {
+	assert.deepEqual(Object.keys(await import("../src/index.ts")).sort(), [
+		"default",
+		"starbindcheck",
+	]);
 });
 
 test("the package depends on Astro as a peer, as the README states", () => {
 	assert.equal(pkg.peerDependencies.astro, "^7.5.0");
+	assert.equal(pkg.dependencies, undefined);
+});
+
+// A range would fail `npm install` in an app that has another TypeScript and no starbindcheck.
+test("what only starbindcheck needs is an optional peer, of any version: it tells of one it cannot use", () => {
+	const { astro: _, ...optional } = pkg.peerDependencies;
+	assert.deepEqual(optional, {
+		"@astrojs/ts-content-mapper": "*",
+		typescript: "*",
+	});
+	assert.deepEqual(pkg.peerDependenciesMeta, {
+		"@astrojs/ts-content-mapper": { optional: true },
+		typescript: { optional: true },
+	});
 });

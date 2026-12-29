@@ -1,7 +1,13 @@
 // The tags of markup as the browser reads them (each case as Chromium reads it).
 
 import { describe, expect, test } from "vitest";
-import { endTagStart, markupAt, nextTag, textEnd } from "../src/html.ts";
+import {
+	endsScript,
+	endTagStart,
+	markupAt,
+	nextTag,
+	textEnd,
+} from "../src/html.ts";
 
 /** The tags of a text: names, end tags with a leading `/`. */
 function tags(text: string, cdata = false): string[] {
@@ -129,6 +135,39 @@ describe("markupAt", () => {
 		expect(markupAt("<!-- a", 0, false)).toBe(null);
 		expect(markupAt("<a b='>", 0, false)).toBe(null);
 	});
+});
+
+test("a text ends its `<script>`, or keeps it open, where Chromium reads it so", () => {
+	for (const text of [
+		"</script>",
+		"</SCRIPT\t",
+		"</script/",
+		"<!-- </script>",
+		"<!-- <script>",
+		"<!--<ScRiPt/",
+		"<!-- <script> --> <!-- <script>",
+		"<!-- <script> </script> <script>",
+		"<!-- <script> </script> </script>",
+		"<!-- <script> <!-- -- > ->",
+	])
+		expect(endsScript(text), text).toBe(true);
+	for (const text of [
+		"",
+		"</scripty>",
+		"</ script>",
+		"<script>",
+		"<!-- a",
+		"<!-- <script> </script>",
+		"<!-- <script> </script> -->",
+		"<!-- a --> <script>",
+		"<!--> <script>",
+		"<!---> <script>",
+		"<!-- <script> -->",
+		"<!-- <script",
+		"<!-- <scripty>",
+		"<script> <!--",
+	])
+		expect(endsScript(text), text).toBe(false);
 });
 
 describe("textEnd", () => {

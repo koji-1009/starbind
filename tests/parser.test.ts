@@ -1558,6 +1558,7 @@ const { LATER } = await import("./later.ts");
 						bindings: [],
 						diagnostics: [],
 						counted: new Map(),
+						elements: new Map(),
 					});
 				} finally {
 					closing.resolve(null);
@@ -1594,7 +1595,12 @@ const R = Astro.extra;
 			])
 				expect(
 					await parse(`---\n${frontmatter}\n---\n<p id="ok"></p>`),
-				).toEqual({ bindings: [], diagnostics: [], counted: new Map() });
+				).toEqual({
+					bindings: [],
+					diagnostics: [],
+					counted: new Map(),
+					elements: new Map(),
+				});
 		});
 
 		test("so is one with an invalid regular expression, wherever it is: JavaScript does not run its module", async () => {
@@ -1609,6 +1615,7 @@ const R = Astro.extra;
 					bindings: [],
 					diagnostics: [],
 					counted: new Map(),
+					elements: new Map(),
 				});
 		});
 
@@ -2013,7 +2020,12 @@ export namespace Ids { export const again = card; }
 							`---\nimport { ${name} } from "${from}";\n---\n<p id="a"></p><p id={${name}}></p>`,
 							modules,
 						),
-					).toEqual({ bindings: [], diagnostics: [], counted: new Map() });
+					).toEqual({
+						bindings: [],
+						diagnostics: [],
+						counted: new Map(),
+						elements: new Map(),
+					});
 			});
 
 			test("a module's default export may be a named class or function; a namespace imported twice is one object; an export of a name not declared is not known", async () => {
@@ -2546,6 +2558,122 @@ const { show, kind } = Astro.props;
 		]);
 	});
 
+	describe("JSON `set:html` renders of a value not known", () => {
+		/** The element after it, as `[name, types, nullable]`, by the frontmatter and the source. */
+		const following = async (frontmatter: string, source: string) => {
+			const parsed = await parse(
+				`---
+const d = await (await fetch("x")).json();
+const { esc, items } = Astro.props;
+${frontmatter}
+---
+${source}<button id="after"></button>`,
+				{ "json.ts": "export default { stringify: (d) => d };" },
+			);
+			expect(parsed.diagnostics, source).toEqual([]);
+			return parsed.bindings.map((b) => [b.propName, b.domTypes, b.isNullable]);
+		};
+		const script = (json: string) =>
+			`<script type="application/json" set:html={${json}} />`;
+		const REQUIRED = [["after", [dom("button")], false]];
+		const NULLABLE = [
+			[
+				"after",
+				[dom("button"), dom("button", "svg"), dom("button", "mathml")],
+				true,
+			],
+		];
+		const SAFE = String.raw`JSON.stringify(d).replaceAll("<", "\\u003c")`;
+
+		test("is text where no `<` is left in it: what follows it stays required, typed in its own namespace", async () => {
+			for (const json of [
+				SAFE,
+				String.raw`JSON.stringify(d).replace(/</g, "\\u003c")`,
+				'JSON.stringify(d).replace(/[<>&]/g, "")',
+				String.raw`(JSON.stringify(d as T) as string).replaceAll("<", "\\u003c")`,
+				String.raw`JSON.stringify(await esc(d)).replaceAll("<", "\\u003c")`,
+			]) {
+				expect(await following("", script(json)), json).toEqual(REQUIRED);
+				expect(
+					await following(`const json = ${json};`, script("json")),
+					`const ${json}`,
+				).toEqual(REQUIRED);
+			}
+			for (const source of [
+				`<div set:html={${SAFE}} />`,
+				`<Fragment set:html={${SAFE}} />`,
+			])
+				expect(await following("", source), source).toEqual(REQUIRED);
+		});
+
+		test("is unknown HTML where one may be", async () => {
+			for (const json of [
+				"JSON.stringify(d)",
+				String.raw`JSON.stringify(d).replace("<", "\\u003c")`,
+				'JSON.stringify(d).replace(/</gy, "")',
+				String.raw`JSON.stringify(d).replaceAll("</", "<\\/")`,
+				'JSON.stringify(d).replaceAll("<", "$`")',
+				`${SAFE}.replaceAll("u", "<")`,
+				'JSON.stringify(d).replaceAll("<", esc)',
+				"esc(d)",
+				"String(d)",
+			])
+				expect(await following("", script(json)), json).toEqual(NULLABLE);
+		});
+
+		test("is found by the names JavaScript finds: a `const` of the frontmatter, where no function around declares it", async () => {
+			const json = `const json = ${SAFE};`;
+			for (const [frontmatter, source] of [
+				[json, `{items.map((json) => ${script("json")})}`],
+				["", `{items.map((JSON) => ${script(SAFE)})}`],
+				[`let json = ${SAFE};`, script("json")],
+				[`const { json } = { json: ${SAFE} };`, script("json")],
+				["const JSON = esc;", script(SAFE)],
+				[`import JSON from "./json.ts";`, script(SAFE)],
+				["function JSON() {}", script(SAFE)],
+				["const a = b;\nconst b = a;", script("a")],
+			] as const)
+				expect(
+					await following(frontmatter, source),
+					`${frontmatter} ${source}`,
+				).toEqual(NULLABLE);
+			// What a `const` of the frontmatter is written as names what the frontmatter declares. What
+			// a function is passed may render: the `<button>` after the JSON in it is of HTML alone.
+			const parsed = await parse(`---
+const { d, items } = Astro.props;
+const raw = JSON.stringify(d);
+export const json = raw.replaceAll("<", "");
+---
+{items.map((raw, JSON) => <li>${script("json")}<button id="after"></button></li>)}`);
+			expect(
+				parsed.bindings.map((b) => [b.propName, b.domTypes, b.isNullable]),
+			).toEqual([["after", [dom("button")], true]]);
+		});
+
+		test("is text a comment left unfinished before it may end in: what follows is nullable", async () => {
+			expect(
+				await following("", `<Fragment set:html="<!--" />${script(SAFE)}`),
+			).toEqual(NULLABLE);
+		});
+
+		test("is not known where a test reads it: each way the test goes may render", async () => {
+			for (const json of ["JSON.stringify(d)", SAFE])
+				for (const test of [`${json}.length > 2`, `${json}.includes("x")`]) {
+					const parsed = await parse(`---
+const d = await (await fetch("x")).json();
+---
+{${test} ? <p id="some"></p> : <p id="none"></p>}`);
+					expect(
+						parsed.bindings.map((b) => [b.propName, b.isNullable]),
+						test,
+					).toEqual([
+						["some", true],
+						["none", true],
+					]);
+				}
+		});
+	});
+
 	test("a value that can only be a primitive renders text, whatever it is: what follows it stays required, typed in its own namespace, and renders its ids for certain", async () => {
 		const sources = [
 			`<title>{String(label)}</title>`,
@@ -2860,6 +2988,7 @@ const words = "a b c".split(" "), full = Astro.props.on ? words.shift() : "", re
 				bindings: [],
 				diagnostics: [],
 				counted: new Map(),
+				elements: new Map(),
 			});
 		// Maybe: by a test not known, or with a value a `catch` may catch.
 		for (const frontmatter of [
@@ -3052,6 +3181,7 @@ const { items } = Astro.props;
 			bindings: [],
 			diagnostics: [],
 			counted: new Map(),
+			elements: new Map(),
 		});
 	});
 

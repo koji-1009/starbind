@@ -1,0 +1,13 @@
+{
+	"name": "starbind-fixture-check-app",
+	"private": true,
+	"type": "module",
+	"dependencies": {
+		"astro": "^7.5.2",
+		"starbind": "workspace:*"
+	},
+	"devDependencies": {
+		"@astrojs/ts-content-mapper": "^0.2.1",
+		"typescript": "^7.1.2"
+	}
+}

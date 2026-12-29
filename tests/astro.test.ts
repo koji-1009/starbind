@@ -9,43 +9,47 @@ import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { chromium } from "playwright";
 import { describe, expect, test } from "vitest";
+import { cliEnv } from "./app.ts";
 
 const app = fileURLToPath(new URL("fixtures/astro-app/", import.meta.url));
+/** Another, with starbindcheck and the TypeScript it needs, which `astro check` does not run on. */
+const checked = fileURLToPath(new URL("fixtures/check-app/", import.meta.url));
 /** Astro's CLI, run by Node: `.bin/astro` is a shell script, which Windows does not run. */
-const astro = path.join(app, "node_modules/astro/bin/astro.mjs");
-/** Astro run as in an app: without the test runner's environment (`astro dev` serves 404s under it). */
-const options = {
-	cwd: app,
-	env: Object.fromEntries(
-		Object.entries(process.env).filter(
-			([name]) => name !== "NODE_ENV" && !name.startsWith("VITEST"),
-		),
-	),
-};
+const ASTRO = "node_modules/astro/bin/astro.mjs";
+const env = cliEnv();
 
 /** The output of a command that fails, or "" when it succeeds; a command that cannot start fails too. */
-function run(command: string): Promise<string> {
-	return promisify(execFile)(process.execPath, [astro, command], options).then(
+function runs(cwd: string, script: string, ...args: string[]): Promise<string> {
+	return promisify(execFile)(
+		process.execPath,
+		[path.join(cwd, script), ...args],
+		{ cwd, env },
+	).then(
 		() => "",
 		(err: Error & { stdout: string; stderr: string }) =>
 			err.stdout + err.stderr || err.message,
 	);
 }
+const run = (command: string) => runs(app, ASTRO, command);
 
-/** Runs `astro <command>`, a server, until `use` is done with the URL it serves. */
+/**
+ * Runs `astro <command>`, a server, until `use` is done with the URL it serves; `output` gives
+ * what it has written.
+ */
 async function serve(
 	command: "dev" | "preview",
-	use: (url: string) => Promise<void>,
+	use: (url: string, output: () => string) => Promise<void>,
+	cwd = app,
 ): Promise<void> {
 	// --ignore-lock: in the foreground, which Astro leaves when it detects a coding agent.
 	const server = spawn(
 		process.execPath,
-		[astro, command, "--ignore-lock"],
-		options,
+		[path.join(cwd, ASTRO), command, "--ignore-lock"],
+		{ cwd, env },
 	);
+	let output = "";
 	try {
 		const url = await new Promise<string>((resolve, reject) => {
-			let output = "";
 			const read = (chunk: Buffer) => {
 				output += chunk;
 				const found = /http:\/\/localhost:\d+/.exec(output);
@@ -56,7 +60,7 @@ async function serve(
 			server.on("error", reject);
 			server.on("exit", () => reject(new Error(output)));
 		});
-		await use(url);
+		await use(url, () => output);
 	} finally {
 		server.kill();
 	}
@@ -239,5 +243,82 @@ describe("an Astro project using starbind", { timeout: 120_000 }, () => {
 				await rm(later, { force: true });
 			}
 		});
+	});
+});
+
+describe("an Astro project using starbindcheck", { timeout: 120_000 }, () => {
+	const TSC = "node_modules/typescript/bin/tsc";
+	const mistyped = path.join(checked, "src/scripts/mistyped.ts");
+	const MISTYPED = `import type { Refs } from "starbind:components/PriceTable";
+
+export const read = ({ prices }: Refs): { since: number }[] =>
+	JSON.parse(prices.text);
+`;
+	// Astro logs in JSON where it detects a coding agent, with the label apart from the message.
+	const REPORT =
+		/src\/scripts\/mistyped\.ts:4: the template writes \{ name: string; price: number; since: Date; .*\}\[\], not \{ since: number; \}\[\]\./;
+
+	/** Reads the page in Chromium: its data has reached the script, whatever the data holds. */
+	async function shown(url: string) {
+		const browser = await chromium.launch();
+		try {
+			const page = await browser.newPage();
+			const errors: string[] = [];
+			page.on("pageerror", (err) => errors.push(err.message));
+			await page.goto(url);
+			await expect
+				.poll(() => page.locator("#total").textContent(), { timeout: 30_000 })
+				.toBe("7");
+			expect(await page.locator("#names li").allTextContents()).toEqual([
+				"tea (2026)",
+				"</script><!-- <script> (2026)",
+			]);
+			expect(errors).toEqual([]);
+		} finally {
+			await browser.close();
+		}
+	}
+
+	test("astro sync, then tsc, pass in a new clone", async () => {
+		await rm(path.join(checked, ".astro"), { recursive: true, force: true });
+		expect(await runs(checked, ASTRO, "sync")).toBe("");
+		expect(await runs(checked, TSC, "--noEmit", "--runExternalCode")).toBe("");
+	});
+
+	test("astro sync and astro build fail on data read as of another type", async () => {
+		try {
+			await writeFile(mistyped, MISTYPED);
+			await rm(path.join(checked, ".astro"), { recursive: true, force: true });
+			expect(await runs(checked, ASTRO, "sync")).toMatch(REPORT);
+			// The types are written all the same: tsc finds nothing wrong with the script.
+			expect(await runs(checked, TSC, "--noEmit", "--runExternalCode")).toBe(
+				"",
+			);
+			expect(await runs(checked, ASTRO, "build")).toMatch(REPORT);
+		} finally {
+			await rm(mistyped, { force: true });
+		}
+	});
+
+	test("the page astro build makes has the data in a browser", async () => {
+		expect(await runs(checked, ASTRO, "build")).toBe("");
+		await serve("preview", shown, checked);
+	});
+
+	test("astro dev serves it too, and logs what a new script reads as of another type", async () => {
+		try {
+			await serve(
+				"dev",
+				async (url, output) => {
+					await shown(url);
+					expect(output()).not.toMatch(REPORT);
+					await writeFile(mistyped, MISTYPED);
+					await expect.poll(output, { timeout: 30_000 }).toMatch(REPORT);
+				},
+				checked,
+			);
+		} finally {
+			await rm(mistyped, { force: true });
+		}
 	});
 });

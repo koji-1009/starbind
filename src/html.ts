@@ -422,7 +422,33 @@ export function nextTag(
 	}
 }
 
-/** Where the text content of an element ends: at its end tag, or at the end. */
+/**
+ * What the browser reads in the text of a `<script>`: the start of a comment, whose `--` may be
+ * its end's too (`<!-->`), its end, and the tags of a script.
+ */
+const MARKS = /<!(?=--)|-->|<\/?script(?=[\t\n\f\r />])/gi;
+
+/**
+ * Whether a text ends the `<script>` it is written in, or keeps its end tag from ending it: after
+ * `<!--` and `<script`, the browser takes the next `</script>` for text, up to a `-->`.
+ */
+export function endsScript(text: string): boolean {
+	let within: "script" | "comment" | "script in it" = "script";
+	for (const [mark] of text.matchAll(MARKS))
+		if (mark === "-->") within = "script";
+		else if (mark === "<!") {
+			if (within === "script") within = "comment";
+		} else if (mark.startsWith("</")) {
+			if (within !== "script in it") return true;
+			within = "comment";
+		} else if (within === "comment") within = "script in it";
+	return within === "script in it";
+}
+
+/**
+ * Where the text content of an element ends: at its end tag, or at the end. Not so in a `<script>`
+ * with `<!--` and `<script` in its text (`endsScript`), which is not supported (README).
+ */
 export function textEnd(text: string, from: number, tag: string): number {
 	if (tag === "plaintext") return text.length;
 	const close = new RegExp(`</${tag}[\\t\\n\\f\\r />]`, "gi");

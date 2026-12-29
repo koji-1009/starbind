@@ -84,7 +84,7 @@ Ids, as the browser reads them, become camelCase identifiers:
 Unknown HTML is:
 
 - what a `{…}` renders whose value is not a build-time constant (`{content}`, `{f()}`, `{items.map(…)}`, `{label || …}` where it renders `label`), and any `{…}` that awaits a value outside the markup it writes (`{await f()}`, `{(await user) && …}`, but not `{user && <img src={await user.avatar()} />}`);
-- what `set:html` renders of such a value;
+- what `set:html` renders of such a value, but [JSON](#json) with no `<` left in it;
 - what `define:vars` writes of such a value into a `<script>` (`<script define:vars={{ theme }}>`);
 - a `<slot>`;
 - a component, whose template the types do not read.
@@ -97,6 +97,17 @@ Not unknown HTML:
 - A falsy value `&&` renders (`{a && …}`), which is no HTML.
 - An element with an attribute whose value is not known (`<my-el data-kind={kind}>`, `<img src={await user.avatar()} />`), which Astro escapes.
 - A ternary, whose sides are known.
+
+### JSON
+
+`set:html={JSON.stringify(value).replaceAll("<", "\\u003c")}` renders text whatever `value` is, like the text above: what follows it is as if the text were written, and after markup [left unfinished](#markup-left-unfinished), which it may finish, it is unknown HTML. It is so where the expression is `JSON.stringify(…)` with one or more `.replace(…)` or `.replaceAll(…)` after it, and they leave no `<`:
+
+- One of them replaces each `<`: `.replaceAll("<", …)`, or `.replace` or `.replaceAll` of a regular expression with the flag `g`, without `y` or `v`, whose pattern is `<`, `\x3c`, `\u003c`, or one class that matches it (`/[<>&]/g`).
+- Neither what it writes nor what one after it writes has a `<`. `` $` ``, `$&` and `$'` write a part of the JSON, which may have one.
+- The arguments of each are a string or a regular expression, then a string, written as literals.
+- `( )`, `as`, `satisfies`, `!` and `<T>` change nothing. A name is followed to what it is written as where it is a `const` the frontmatter declares at its top as a name alone, and no function around the expression declares it. `JSON` is JavaScript's own, not a name the frontmatter or such a function declares.
+
+Any other `set:html` whose value is not known renders unknown HTML: `JSON.stringify(value)` alone, one that replaces only the first `<` (`.replace("<", …)`) or only `</`, and what a function the source declares returns. The value of the expression is not known all the same: in `{JSON.stringify(value).length > 2 ? a : b}`, either may render.
 
 ### Markup left unfinished
 
@@ -272,6 +283,31 @@ Each is reported in the lines of the page, or of the component, for example:
 - `<Cond open />` beside `<dialog id="dlg" />`, where `Cond` renders `{Astro.props.open && <dialog id="dlg" />}`.
 
 `astro build` fails with all of them, after those of the templates. `astro sync`, which `astro check` runs first, logs them. `astro dev` logs them, and checks a component or a page again when it, or a file it imports, itself or through another, is edited, when a template is added or removed, and a page when its route changes.
+
+## Data in scripts
+
+What `starbindcheck()` compares ([Diagnostics](diagnostics.md#from-starbindcheck)): what a template writes in the `set:html` of a `<script>`, as [JSON](#json) or without the `.replace`s, with the type a script gives it. What a function the source declares returns is no JSON here either: nothing is known of what it writes, and only the type it is read as is checked.
+
+A script **reads** the data of an element where it calls `JSON.parse` with the element's `textContent` or `text`, and the element is a property of a component's `Refs` whose type has `HTMLScriptElement`:
+
+- `ui.prices`, `ui["prices"]`, `bind(document).prices`, and what an [id set at run time](#ids-set-at-run-time) finds: `ui.row(id)`.
+- A name it is destructured into (`const { prices } = ui;`, `({ prices }: Refs) => …`), and a `const` that is the element or its text.
+- In any file of the project, by the type `Refs` ([Using the types elsewhere](guide.md#using-the-types-elsewhere)).
+- With `!`, `?.`, `( )`, `as` or `?? "null"` for an element that may not be there.
+
+The **type it is given** is that of the variable, parameter, return or assignment it is written to, or that of an `as T` or `satisfies T` on it (`as unknown as T` is `T`). A destructuring gives none. Where none is given, it is what `JSON.parse` is declared to return: `any`, or `unknown` where the project declares that. Where several elements have the name, the data of each is compared.
+
+Types are compared as JSON has their values, and only a value that no such type has is reported:
+
+- What `toJSON` returns stands for the type that has it: a `Date` is a `string`, and so is a `bigint` where the project declares `interface BigInt { toJSON(): string }`.
+- `readonly` changes nothing.
+- A `string` may be of any type of strings (`"bar" | "line"`), a `number` of any of numbers, and a `boolean` may be `true`: TypeScript gives `{ kind: "bar" }` the type `{ kind: string }`. So may a string of a pattern (`` `a${string}` ``, `Uppercase<string>`) be one that matches it (`"ab"`), or of any other pattern.
+- A property that may be `undefined`, a function or a symbol may be absent: it fits `note?: string`, and not `note: string`. An item of a list that may be one is `null`.
+- A tuple is also a list of the types of its items, and a list is an `Iterable` of them, which `new Set(…)` and `new Map(…)` take.
+- Any property may be of a `Record<string, T>`, and is a `T`.
+- `string & { … }` is a `string`, and an enum's member its value.
+- A type that `JSON.parse` never gives back (a `Date`, a function) is reported wherever the type read has it, but for a property that may be absent (`run?: () => void`) and that the type written does not have, or has only as what JSON leaves out.
+- A type parameter, a conditional type, `any`, `unknown` and `object`, and a type of TypeScript's own library that is none of these, fit any type, as does what is nested more than ten deep.
 
 ## Build-time constants
 

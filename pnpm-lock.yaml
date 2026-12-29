@@ -185,6 +185,9 @@ importers:
 
   .:
     devDependencies:
+      '@astrojs/ts-content-mapper':
+        specifier: ^0.2.1
+        version: 0.2.1
       '@biomejs/biome':
         specifier: 2.6.11
         version: 2.6.11
@@ -228,6 +231,22 @@ importers:
       typescript:
         specifier: ^6.0.3
         version: 6.0.3
+
+  tests/fixtures/check-app:
+    dependencies:
+      astro:
+        specifier: ^7.5.2
+        version: 7.5.2(@types/node@24.19.5)(yaml@2.9.1)
+      starbind:
+        specifier: workspace:*
+        version: link:../../..
+    devDependencies:
+      '@astrojs/ts-content-mapper':
+        specifier: ^0.2.1
+        version: 0.2.1
+      typescript:
+        specifier: ^7.1.2
+        version: 7.1.2
 
 packages:
 
@@ -340,6 +359,9 @@ packages:
   '@astrojs/telemetry@3.4.2':
     resolution: {integrity: sha512-2JOMRUxJrBSfiVDfeKLv1wBmvSIx1Y6u2YEO8awZ9qSq3u/rNAiUyFdOYi8dHv91kHrmYEQX7pRDw0J4xyj3UA==}
     engines: {node: '>=22.23.4'}
+
+  '@astrojs/ts-content-mapper@0.2.1':
+    resolution: {integrity: sha512-RivmaL3S0R1I39rmCOiFJW/K511XXlDJMXyOrMeL/DPJpictXsT+F7qmRqSCYPghAj5sel65uqqR2vmmrkGrzQ==}
 
   '@astrojs/vite-plugin-astro@0.1.6':
     resolution: {integrity: sha512-9laWQl3bdFA9+toRDiETUiYIggNZvWy3GeP0Jf6tIpuueHo6DBvuZ1ss2Azsnhpgx7YYh4cdH/lwWXttbcdwXw==}
@@ -2459,6 +2481,11 @@ snapshots:
       dset: 3.1.4
       is-docker: 4.0.0
       package-manager-detector: 1.10.0
+
+  '@astrojs/ts-content-mapper@0.2.1':
+    dependencies:
+      '@astrojs/astro2tsx': 0.1.6
+      vscode-jsonrpc: 10.0.2
 
   '@astrojs/vite-plugin-astro@0.1.6(vite@8.4.4(@types/node@24.19.5)(yaml@2.9.1))':
     dependencies:

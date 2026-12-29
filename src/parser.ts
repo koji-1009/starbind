@@ -57,6 +57,8 @@ export interface ParsedAstroBindings {
 	bindings: ElementBinding[];
 	diagnostics: BindingDiagnostic[];
 	counted: Counted;
+	/** Where the tags of the elements each binding is of start in the source, by its name. */
+	elements: Map<string, number[]>;
 }
 
 /** How many elements with an id a check has render for certain, by the id (`Occurrence.key`). */
@@ -744,7 +746,7 @@ export function parseAstroBindings(rendered: Rendered): ParsedAstroBindings {
 
 	const bindings = new Map<
 		string,
-		{ binding: ElementBinding; first: Occurrence }
+		{ binding: ElementBinding; first: Occurrence; elements: number[] }
 	>();
 	for (const o of occurrences) {
 		const { propName } = o;
@@ -761,10 +763,11 @@ export function parseAstroBindings(rendered: Rendered): ParsedAstroBindings {
 					isNullable: o.conditional || o.params.length > 0,
 				},
 				first: o,
+				elements: [o.at],
 			});
 			continue;
 		}
-		const { binding: existing, first } = merged;
+		const { binding: existing, first, elements } = merged;
 		if (first.key !== o.key) {
 			error(
 				`ids ${first.text} and ${o.text} collide on "${propName}".`,
@@ -774,6 +777,7 @@ export function parseAstroBindings(rendered: Rendered): ParsedAstroBindings {
 		}
 		// Required when any of its elements is always rendered.
 		existing.isNullable &&= o.conditional;
+		elements.push(o.at);
 		add(existing, o);
 	}
 
@@ -795,6 +799,9 @@ export function parseAstroBindings(rendered: Rendered): ParsedAstroBindings {
 		bindings: [...bindings.values()].map((m) => m.binding),
 		diagnostics: [...errors.values()],
 		counted: countedIn(list),
+		elements: new Map(
+			[...bindings].map(([name, { elements }]) => [name, elements]),
+		),
 	};
 }
 

@@ -40,9 +40,20 @@
 		"test:unit": "pnpm build && vitest run --coverage"
 	},
 	"peerDependencies": {
-		"astro": "^7.5.0"
+		"@astrojs/ts-content-mapper": "*",
+		"astro": "^7.5.0",
+		"typescript": "*"
+	},
+	"peerDependenciesMeta": {
+		"@astrojs/ts-content-mapper": {
+			"optional": true
+		},
+		"typescript": {
+			"optional": true
+		}
 	},
 	"devDependencies": {
+		"@astrojs/ts-content-mapper": "^0.2.1",
 		"@biomejs/biome": "2.6.11",
 		"@types/node": "^24.19.5",
 		"@vitest/browser-playwright": "^5.1.2",
