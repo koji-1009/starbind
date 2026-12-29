@@ -202,15 +202,18 @@ export default function starbind(): AstroIntegration {
 	const written = new Map<string, Written>();
 	/** What takes that: starbindcheck, where the app has it. */
 	let receiver: Receiver | undefined;
+	/** Whether the dev server has it to hand over: a change that waited may have kept it. */
+	let isDue = false;
 
 	/**
-	 * Hands over what the templates write, once a check has ended, or a change needed none: another
-	 * file, which only starbindcheck reads, may have changed. Not where a check failed, nor before
-	 * the check of a change that waits.
+	 * Hands over what the templates write, once a check has ended, or a change of a file that only
+	 * starbindcheck reads needed none. Not where a check failed, nor before the check of a change
+	 * that waits.
 	 */
 	function handOver(server: Server | undefined): void {
 		if (server === undefined || server !== running()) return;
 		if (failure !== undefined || changes.length > 0) return;
+		isDue = false;
 		receiver?.checked(
 			[...checked.keys()].flatMap((file) => written.get(file) ?? []),
 		);
@@ -357,7 +360,7 @@ export default function starbind(): AstroIntegration {
 					answer(absFile, result);
 					continue;
 				}
-				const result: Checked = {
+				let result: Checked = {
 					bindings: [],
 					diagnostics: [],
 					counted: new Map(),
@@ -366,7 +369,7 @@ export default function starbind(): AstroIntegration {
 				written.delete(absFile);
 				if (rendered.html !== null) {
 					const { elements, ...parsed } = parseAstroBindings(rendered);
-					Object.assign(result, parsed);
+					result = { ...result, ...parsed };
 					counted.set(rendered.module.file, [result.counted]);
 					written.set(
 						absFile,
@@ -492,10 +495,14 @@ export default function starbind(): AstroIntegration {
 		const { promise, resolve } = Promise.withResolvers<void>();
 		reads = reads.then(() => (needed() ? promise : undefined));
 		checks = checks.then(async () => {
-			if (needed()) await checkInDev(server, logger, resolve);
+			const isNeeded = needed();
+			if (isNeeded) await checkInDev(server, logger, resolve);
 			changes = changes.filter((c) => c !== change);
 			resolve();
-			handOver(server);
+			isDue ||=
+				isNeeded ||
+				(change as string[]).some((file) => receiver?.reads(file) === true);
+			if (isDue) handOver(server);
 		});
 	}
 

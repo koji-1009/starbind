@@ -13,7 +13,7 @@ import type {
 	SourceFile,
 } from "typescript/ast";
 import type { API, Project, Snapshot, Type } from "typescript/sync";
-import type { Problem, Written, WrittenJson } from "./check.ts";
+import type { Problem, Written } from "./check.ts";
 import { jsonTypes, type Part } from "./json-types.ts";
 
 const MAPPER = "@astrojs/ts-content-mapper";
@@ -43,23 +43,28 @@ export async function typescriptOf(root: string): Promise<TypeScript | null> {
 	}
 }
 
-/** Whether a tsconfig.json, or one it extends, has TypeScript read `.astro` files. */
-export function mapsAstro(
+/**
+ * The extensions of the files a tsconfig.json, or one it extends, has TypeScript read through a
+ * content mapper; null where Astro's does not read `.astro` files.
+ */
+export function mappedExtensions(
 	{ sync }: TypeScript,
 	root: string,
 	tsconfig: string,
-): boolean {
+): string[] | null {
 	const api = new sync.API({ cwd: root });
 	try {
 		const { raw } = api.parseConfigFile(tsconfig);
-		const mappers = (raw as { contentMappers?: unknown } | undefined)
-			?.contentMappers as { package: string; extensions: string[] }[];
-		return (mappers ?? []).some(
+		const { contentMappers = [] } = raw as {
+			contentMappers?: { package: string; extensions: string[] }[];
+		};
+		const isMapped = contentMappers.some(
 			(m) => m.package === MAPPER && m.extensions.includes(".astro"),
 		);
+		return isMapped ? contentMappers.flatMap((m) => m.extensions) : null;
 	} catch {
 		// It throws where it cannot read the file.
-		return false;
+		return null;
 	} finally {
 		api.close();
 	}
@@ -69,11 +74,11 @@ export function mapsAstro(
 export interface TypeChecks {
 	/** JSON that may end the `<script>` it is written in. */
 	scriptEnd: boolean;
-	/** Values JSON does not carry, written or read. */
+	/** Values JSON does not carry: a `Map` or a `bigint` written, a `Date` read. */
 	unsupported: boolean;
-	/** Data read as `any`. */
+	/** Data a script reads as `any`. */
 	any: boolean;
-	/** Data read as another type than the template writes. */
+	/** Data a script reads as another type than the template writes. */
 	mismatch: boolean;
 }
 
@@ -111,8 +116,8 @@ export function openTypes(
 				});
 				before.dispose();
 			}
-			const [project] = open.snapshot.getProjects();
-			return compared(typescript, project as Project, root, written, checks);
+			const project = open.snapshot.getConfiguredProject(tsconfig) as Project;
+			return compared(typescript, project, root, written, checks);
 		},
 		close() {
 			try {
@@ -124,9 +129,6 @@ export function openTypes(
 		},
 	};
 }
-
-const isData = ({ tag, attribute }: WrittenJson) =>
-	tag === "script" && attribute === "set:html";
 
 /** `"[].since"`, or the data itself. */
 const nameOf = ({ path }: Part) => (path === "" ? "the data" : `"${path}"`);
@@ -141,23 +143,28 @@ const neverReadMessage = (part: Part) =>
 	`${nameOf(part)} is a ${part.name} in the script's type, which JSON.parse never gives back: write what JSON has for it on the server.`;
 
 function compared(
-	{ sync, ast }: TypeScript,
+	typescript: TypeScript,
 	project: Project,
 	root: string,
 	written: Written[],
 	checks: TypeChecks,
 ): Problem[] {
+	const { sync } = typescript;
 	const { program, checker } = project;
 	/** The root, as TypeScript names a folder. */
 	const folder = path.resolve(root).replaceAll("\\", "/");
 	const types = jsonTypes(sync, project);
-	const { bare, callsOf, positionOf } = syntax(ast);
+	const { callsOf, positionOf, textOf, refOf, givenOf } = reading(
+		typescript,
+		project,
+	);
 	const problems: Problem[] = [];
+	const report = (name: string, line: number, message: string) =>
+		problems.push({ name, line, message, isError: true });
 
-	/** The type of what each JSON expression writes, by its template's module and its tag. */
-	const values = new Map<string, Type>();
-	const placeOf = (module: string, element: number) => `${element} ${module}`;
-	for (const { module, file, name, json } of written) {
+	/** The type of what the templates write, by the module and the name it is found by. */
+	const values: { module: string; name: string; type: Type }[] = [];
+	for (const { module, file, name, data } of written) {
 		const source = program.getSourceFile(file);
 		if (source === undefined) continue;
 		const calls = new Map(
@@ -166,25 +173,18 @@ function compared(
 				call,
 			]),
 		);
-		for (const { element, line, call, breaks } of json.filter(isData)) {
+		for (const { names, line, call, breaks } of data) {
 			const [value] = calls.get(call ?? -1)?.arguments ?? [];
 			if (value === undefined) continue;
 			const type = checker.getTypeAtLocation(value) as Type;
-			values.set(placeOf(module, element), type);
+			for (const ref of names) values.push({ module, name: ref, type });
+			if (checks.scriptEnd && breaks && types.mayHoldTag(type))
+				report(name, line, MAY_END);
 			const lost = checks.unsupported ? types.lost(type) : undefined;
-			const messages = [
-				...(checks.scriptEnd && breaks && types.mayHoldTag(type)
-					? [MAY_END]
-					: []),
-				...(lost === undefined ? [] : [lostMessage(lost)]),
-			];
-			for (const message of messages)
-				problems.push({ name, line, message, isError: true });
+			if (lost !== undefined) report(name, line, lostMessage(lost));
 		}
 	}
 
-	const elements = new Map(written.map((w) => [w.module, w.elements]));
-	const { refOf, textOf, givenOf } = reading(ast, sync, project, bare);
 	for (const fileName of program.getSourceFileNames()) {
 		if (/\/node_modules\/|\.d\.[cm]?ts$/.test(fileName)) continue;
 		const source = program.getSourceFile(fileName) as SourceFile;
@@ -197,9 +197,9 @@ function compared(
 				continue;
 			// `any` where nothing gives it a type, unless the project declares another.
 			const given = givenOf(call) ?? (checker.getTypeAtLocation(call) as Type);
-			const from = (elements.get(ref.module)?.get(ref.name) ?? []).flatMap(
-				(at) => values.get(placeOf(ref.module, at)) ?? [],
-			);
+			const from = values
+				.filter((v) => v.module === ref.module && v.name === ref.name)
+				.map(({ type }) => type);
 			const name = path
 				.relative(root, source.canonicalSourceFileName ?? fileName)
 				.replaceAll("\\", "/");
@@ -207,7 +207,7 @@ function compared(
 				.slice(0, positionOf(source, call))
 				.split("\n").length;
 			for (const message of new Set(messagesOf(from, given)))
-				problems.push({ name, line, message, isError: true });
+				report(name, line, message);
 		}
 	}
 	return problems;
@@ -247,10 +247,12 @@ function compared(
 	}
 }
 
-type Ast = TypeScript["ast"];
+/** What the check reads of the files' syntax trees: the calls of `JSON`, and how a script reads data. */
+function reading({ ast, sync: { TypeFlags } }: TypeScript, project: Project) {
+	const { checker } = project;
+	const declarationOf = (node: Node) =>
+		checker.getSymbolAtLocation(node)?.valueDeclaration?.resolve(project);
 
-/** What the check reads of a file's syntax tree. */
-function syntax(ast: Ast) {
 	/** An expression without what changes nothing of its value: `( )`, `as`, `satisfies`, `!`. */
 	const bare = (node: Expression): Expression =>
 		ast.isParenthesizedExpression(node) ||
@@ -292,19 +294,6 @@ function syntax(ast: Ast) {
 		const start = node.getStart(source);
 		return source.spanMap?.virtualToOriginalPosition(start).position ?? start;
 	};
-	return { bare, callsOf, positionOf };
-}
-
-/** How a script reads the data of an element. */
-function reading(
-	ast: Ast,
-	{ TypeFlags }: TypeScript["sync"],
-	project: Project,
-	bare: (node: Expression) => Expression,
-) {
-	const { checker } = project;
-	const declarationOf = (node: Node) =>
-		checker.getSymbolAtLocation(node)?.valueDeclaration?.resolve(project);
 
 	/** An expression, or what the `const` it names is written as. */
 	function resolved(expression: Expression): Expression {
@@ -424,5 +413,5 @@ function reading(
 		// In an async function, what is returned may be a promise of it too.
 		return type === undefined ? null : (checker.getAwaitedType(type) ?? type);
 	}
-	return { textOf, refOf, givenOf };
+	return { callsOf, positionOf, textOf, refOf, givenOf };
 }

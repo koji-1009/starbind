@@ -8,13 +8,14 @@ import type { AstroIntegration, AstroIntegrationLogger } from "astro";
 import type { Plugin } from "vite";
 import {
 	misplaced,
+	type PlaceChecks,
 	type Problem,
 	RECEIVER,
 	type Receiver,
 	type Written,
 } from "./check.ts";
 import {
-	mapsAstro,
+	mappedExtensions,
 	openTypes,
 	type TypeChecks,
 	type Types,
@@ -26,27 +27,12 @@ const format = ({ name, line, message }: Problem) =>
 	`${name}:${line}: ${message}`;
 
 /** What it reports: each is on unless it is `false`. */
-export interface StarbindcheckOptions {
-	/** JSON in the `data-…` attributes of elements. */
-	dataAttributes?: boolean;
-	/** `<script define:vars={…}>`. */
-	defineVars?: boolean;
+export interface StarbindcheckOptions extends Partial<PlaceChecks> {
 	/**
 	 * What it finds by the types of the data, all of it or each. Where any is on, the project needs
 	 * TypeScript 7.1 or later and its content mapper.
 	 */
-	types?:
-		| boolean
-		| {
-				/** JSON that may end the `<script>` it is written in. */
-				scriptEnd?: boolean;
-				/** Values JSON does not carry: a `Map` or a `bigint` written, a `Date` read. */
-				unsupported?: boolean;
-				/** Data a script reads as `any`. */
-				any?: boolean;
-				/** Data a script reads as another type than the template writes. */
-				mismatch?: boolean;
-		  };
+	types?: boolean | Partial<TypeChecks>;
 }
 
 /** What is reported of the types, by the option; null for nothing. */
@@ -68,6 +54,12 @@ function typeChecksOf(
 /** The types of a project where nothing is reported of them: none is read. */
 const UNCHECKED: Types = { check: () => [], close() {} };
 
+/** A file TypeScript reads by itself. */
+const SOURCE = /\.(?:[cm]?[jt]sx?|json)$/;
+
+/** What stops Astro as it has its config. */
+const lacking = (message: string) => new Error(`[starbindcheck] ${message}`);
+
 export function starbindcheck({
 	dataAttributes = true,
 	defineVars = true,
@@ -81,6 +73,8 @@ export function starbindcheck({
 	let csp: boolean;
 	/** The types of the project. Set by astro:config:done. */
 	let types: Types;
+	/** The extensions of the other files TypeScript reads. Set by astro:config:done. */
+	let extensions: string[];
 	/** What the templates write, as last handed over. */
 	let written: Written[] = [];
 	/** Whether `astro dev` has started, and with it written the types Astro makes. */
@@ -153,6 +147,9 @@ export function starbindcheck({
 			written = handed;
 			checkInDev();
 		},
+		reads: (file) =>
+			checks !== null &&
+			(SOURCE.test(file) || extensions.some((e) => file.endsWith(e))),
 	};
 	return {
 		name: "starbindcheck",
@@ -183,11 +180,8 @@ export function starbindcheck({
 			"astro:config:done": async ({ config }) => {
 				if (isPreview) return;
 				csp = Boolean(config.security.csp);
-				const stop = (message: string) => {
-					throw new Error(`[starbindcheck] ${message}`);
-				};
 				if (!config.integrations.some(({ name }) => name === "starbind"))
-					stop(
+					throw lacking(
 						"add starbind() to integrations: it reads the templates starbindcheck checks.",
 					);
 				if (checks === null) {
@@ -198,14 +192,16 @@ export function starbindcheck({
 				const root = await fs.promises.realpath(fileURLToPath(config.root));
 				const typescript = await typescriptOf(root);
 				if (typescript === null)
-					return stop(
+					throw lacking(
 						"install typescript 7.1 or later and @astrojs/ts-content-mapper in the project.",
 					);
 				const tsconfig = path.join(root, "tsconfig.json");
-				if (!mapsAstro(typescript, root, tsconfig))
-					stop(
+				const mapped = mappedExtensions(typescript, root, tsconfig);
+				if (mapped === null)
+					throw lacking(
 						'add { "package": "@astrojs/ts-content-mapper", "extensions": [".astro"] } to "contentMappers" in tsconfig.json.',
 					);
+				extensions = mapped;
 				types = openTypes(typescript, root, tsconfig, checks);
 			},
 			"astro:server:start": () => {

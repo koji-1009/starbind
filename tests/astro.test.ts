@@ -9,18 +9,14 @@ import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { chromium } from "playwright";
 import { describe, expect, test } from "vitest";
+import { cliEnv } from "./app.ts";
 
 const app = fileURLToPath(new URL("fixtures/astro-app/", import.meta.url));
 /** Another, with starbindcheck and the TypeScript it needs, which `astro check` does not run on. */
 const checked = fileURLToPath(new URL("fixtures/check-app/", import.meta.url));
 /** Astro's CLI, run by Node: `.bin/astro` is a shell script, which Windows does not run. */
 const ASTRO = "node_modules/astro/bin/astro.mjs";
-/** Astro run as in an app: without the test runner's environment (`astro dev` serves 404s under it). */
-const env = Object.fromEntries(
-	Object.entries(process.env).filter(
-		([name]) => name !== "NODE_ENV" && !name.startsWith("VITEST"),
-	),
-);
+const env = cliEnv();
 
 /** The output of a command that fails, or "" when it succeeds; a command that cannot start fails too. */
 function runs(cwd: string, script: string, ...args: string[]): Promise<string> {

@@ -13,7 +13,8 @@ import type {
 	ViteDevServer,
 } from "vite";
 import type { ModuleRunner } from "vite/module-runner";
-import { endsScript, type JsonExpression, jsonOf } from "./json.ts";
+import { endsScript } from "./html.ts";
+import { type JsonExpression, jsonOf } from "./json.ts";
 import {
 	attempt,
 	type Compile,
@@ -137,7 +138,6 @@ export interface JsonAttribute extends JsonExpression {
 	 */
 	breaks: boolean | undefined;
 }
-const SET_HTML = /^set:html$/;
 const DATA = /^data-/i;
 
 /** A component a page renders: its file, its tag's name, and the `{…}` that renders it. */
@@ -1336,7 +1336,7 @@ export class Renderer {
 				: "null";
 		};
 
-		/** The values custom elements' tags give, with the attribute of each. */
+		/** The values custom elements' tags give a `data-…`, with the attribute of each. */
 		const elementProps = new Map<Node, Node>();
 		/**
 		 * The props of a component's tag: props and spreads not known marked, ids made of their
@@ -1363,7 +1363,8 @@ export class Renderer {
 				const name = (p.key as Node).value;
 				const isId = !p.computed && String(name).toLowerCase() === "id";
 				const own = attributes.find((a) => (a.name as Node).name === name);
-				if (isElement && own) elementProps.set(p.value as Node, own);
+				if (isElement && own && DATA.test(String(name)))
+					elementProps.set(p.value as Node, own);
 				const source = isId
 					? (sources[i++]?.value as Node | null | undefined)
 					: null;
@@ -1633,7 +1634,7 @@ export class Renderer {
 			Property: on(({ computed, value }, { shadowed }) => {
 				if (computed || !given.has(value as Node)) return;
 				put(value as Node, null, shadowed);
-				jsonIn(elementProps.get(value as Node), DATA, shadowed);
+				jsonIn(elementProps.get(value as Node), shadowed);
 			}),
 			// Astro renders each item of an array.
 			ArrayExpression: on((node, around) => {
@@ -1701,17 +1702,15 @@ export class Renderer {
 				}
 		};
 
-		/** The JSON an attribute named so writes, if its value is JSON. */
+		/** The JSON an attribute writes, if its value is JSON. */
 		const jsonIn = (
 			attribute: Node | null | undefined,
-			named: RegExp,
 			shadowed: string[],
 		): JsonAttribute | null => {
 			// A string, or no value, has no expression.
 			const value = attribute?.value as Node | null | undefined;
 			const expression = value?.expression as Node | undefined;
 			if (!attribute || !expression) return null;
-			if (!named.test((attribute.name as Node).name as string)) return null;
 			const json = jsonOf(expression, module.constants, shadowed);
 			if (json === null) return null;
 			const written = {
@@ -1750,12 +1749,13 @@ export class Renderer {
 			if (named !== undefined || name === "spreadAttributes") {
 				const k = hole(named ?? null);
 				guard(e, `$sb.attr(${k},`);
-				if (named !== undefined) jsonIn(source(), DATA, shadowed);
+				if (named !== undefined && DATA.test(named)) jsonIn(source(), shadowed);
 				return put(e, null, shadowed);
 			}
 			const k = hole("");
+			// The compiler writes it for `set:html` alone.
 			if (name === "unescapeHTML")
-				(this.holes[k] as Hole).json = jsonIn(source(), SET_HTML, shadowed);
+				(this.holes[k] as Hole).json = jsonIn(source(), shadowed);
 			// A value a hole awaits is the request's: the hole is not known.
 			const isAwaited = awaits(e);
 			if (isAwaited)

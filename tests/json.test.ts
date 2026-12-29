@@ -2,7 +2,7 @@
 
 import { parseSync } from "vite";
 import { expect, test } from "vitest";
-import { endsScript, jsonOf } from "../src/json.ts";
+import { jsonOf } from "../src/json.ts";
 import type { Node } from "../src/realm.ts";
 
 /** An expression as JSON: whether it may end its `<script>`, and the code of its call. */
@@ -12,39 +12,6 @@ function read(code: string) {
 	const json = jsonOf(statement?.expression as Node, new Map(), []);
 	return json && [json.json, code.slice(json.call.start, json.call.end)];
 }
-
-test("a text ends its `<script>`, or keeps it open, where Chromium reads it so", () => {
-	for (const text of [
-		"</script>",
-		"</SCRIPT\t",
-		"</script/",
-		"<!-- </script>",
-		"<!-- <script>",
-		"<!--<ScRiPt/",
-		"<!-- <script> --> <!-- <script>",
-		"<!-- <script> </script> <script>",
-		"<!-- <script> </script> </script>",
-		"<!-- <script> <!-- -- > ->",
-	])
-		expect(endsScript(text), text).toBe(true);
-	for (const text of [
-		"",
-		"</scripty>",
-		"</ script>",
-		"<script>",
-		"<!-- a",
-		"<!-- <script> </script>",
-		"<!-- <script> </script> -->",
-		"<!-- a --> <script>",
-		"<!--> <script>",
-		"<!---> <script>",
-		"<!-- <script> -->",
-		"<!-- <script",
-		"<!-- <scripty>",
-		"<script> <!--",
-	])
-		expect(endsScript(text), text).toBe(false);
-});
 
 test("JSON may end its `<script>` where a value leaves `</script`, or `<!--` and `<script` after it, in it", () => {
 	for (const replaces of [

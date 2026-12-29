@@ -24,11 +24,11 @@ The repository is the package. `src/` is the whole library, compiled one to one 
 | Module                 | What it holds                                                                                                                                     | Imports from                           |
 | ---------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------- |
 | `src/dom-types.ts`     | tag name → DOM interface, id → identifier                                                                                                         | nothing                                |
-| `src/html.ts`          | markup → tags; tags → the namespace each element is parsed in; text as the browser reads it                                                       | dom-types                              |
+| `src/html.ts`          | markup → tags; tags → the namespace each element is parsed in; text as the browser reads it, and whether it ends its `<script>`                   | dom-types                              |
 | `src/realm.ts`         | the server's modules, as Vite's module runner gives them, run a statement at a time in a `node:vm` realm: what each declares, known or not        | waits                                  |
 | `src/waits.ts`         | what a check waits for in the templates' code, given up where Node would end the process                                                          | nothing                                |
-| `src/json.ts`          | `JSON.stringify(…)` as the source writes it → whether its text may end the `<script>` it is in                                                    | realm                                  |
-| `src/render.ts`        | a template rendered by Astro's runtime, each `{…}` in each way its tests may go, marked with where each element comes from and what is not known  | json, realm, waits                     |
+| `src/json.ts`          | `JSON.stringify(…)` as the source writes it → whether its text may end the `<script>` it is in                                                    | html, realm                            |
+| `src/render.ts`        | a template rendered by Astro's runtime, each `{…}` in each way its tests may go, marked with where each element comes from and what is not known  | html, json, realm, waits               |
 | `src/parser.ts`        | what a template renders → bindings, diagnostics, what it renders for certain; the same with its components → the ids it renders twice for certain | dom-types, html, realm (types), render |
 | `src/codegen.ts`       | bindings → the module (JavaScript) and its declaration                                                                                            | parser                                 |
 | `src/check.ts`         | what a template renders and writes in `data-…` and `define:vars` → what starbind hands starbindcheck, and reports                                 | parser (types), realm (types), render  |
@@ -61,9 +61,10 @@ pnpm build    # dist/
 | Path                              | Role                                                                                                                   |
 | --------------------------------- | ---------------------------------------------------------------------------------------------------------------------- |
 | `tests/dom-types.test.ts`         | tag names to DOM interfaces, ids to identifiers                                                                        |
-| `tests/html.test.ts`              | markup read into tags as Chromium reads it                                                                             |
+| `tests/html.test.ts`              | markup read into tags, and the end of a `<script>`, as Chromium reads them                                             |
 | `tests/json.test.ts`              | which expressions are JSON, and whether its text may end a `<script>`                                                  |
 | `tests/project.ts`                | an Astro project in a temporary folder and its dev server, where templates run and render as the integration runs them |
+| `tests/app.ts`                    | an Astro project that Astro's commands run in: its files, its dev server told of changes, what a test waits for        |
 | `tests/parser.test.ts`            | what a template binds and every diagnostic; the names of Astro's runtime that templates call                           |
 | `tests/codegen.test.ts`           | the generated module and declaration, whole                                                                            |
 | `tests/generated.browser.test.ts` | generated modules run in Chromium against the HTML Astro renders for `tests/fixtures/components/*.astro`               |

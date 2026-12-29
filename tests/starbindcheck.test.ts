@@ -2,20 +2,11 @@
 // starbind in a temporary folder, and what starbind hands it, and what it reports, is read.
 
 import childProcess, { type ChildProcess, execFile } from "node:child_process";
-import nodeFs, { existsSync } from "node:fs";
-import fs, {
-	mkdir,
-	mkdtemp,
-	readdir,
-	readFile,
-	realpath,
-	rm,
-	symlink,
-	writeFile,
-} from "node:fs/promises";
+import nodeFs from "node:fs";
+import { mkdtemp, readFile, realpath, rm, symlink } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { fileURLToPath, pathToFileURL } from "node:url";
+import { pathToFileURL } from "node:url";
 import {
 	type AstroInlineConfig,
 	type AstroIntegration,
@@ -27,11 +18,25 @@ import {
 import { getViteConfig } from "astro/config";
 import { createServer, type Plugin, type ViteDevServer } from "vite";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
-import type { Written } from "../src/check.ts";
+import type { Receiver, Written } from "../src/check.ts";
 import starbind, { starbindcheck } from "../src/index.ts";
+import {
+	checksEnded,
+	cliEnv,
+	eachServer,
+	eventually,
+	heldWrite,
+	linkModules,
+	modules,
+	releaseHolds,
+	removeFile,
+	settled,
+	withLogger,
+	withoutTestEnv,
+	writeFiles,
+} from "./app.ts";
 import { unwatched, withoutOptimizer } from "./project.ts";
 
-const modules = fileURLToPath(new URL("../node_modules", import.meta.url));
 const MAPPER = {
 	package: "@astrojs/ts-content-mapper",
 	extensions: [".astro"],
@@ -42,31 +47,20 @@ let root: string;
 /** The dev servers started, stopped after each test. */
 let running: { stop(): Promise<void> }[] = [];
 /** The Vite server told of what the test changes, as its own watcher says nothing (`unwatched`). */
-let told: ViteDevServer | undefined;
-/** The process's variables before the test: `astro build` sets those of the env files in it. */
-let processEnv: Record<string, string | undefined>;
+let told: ViteDevServer[] = [];
+/** Puts back the process's variables as they were before the test. */
+let restoreEnv: () => void;
 /** What waits for the process to end before the test: `astro sync` adds its check. */
 let exits: NodeJS.ExitListener[];
 
 beforeEach(async () => {
-	processEnv = { ...process.env };
+	restoreEnv = withoutTestEnv();
 	exits = process.listeners("exit");
-	for (const key of ["NODE_ENV", "MODE", "DEV", "PROD", "SSR", "BASE_URL"])
-		delete process.env[key];
 	root = await realpath(await mkdtemp(path.join(tmpdir(), "starbindcheck-")));
 	// A build of a project outside the working directory writes its server's code in that one's
 	// `.astro/`, as those of `index.test.ts` do, which run at the same time.
 	vi.spyOn(process, "cwd").mockReturnValue(root);
-	// A node_modules of its own, so that a test may remove a package: the package's, linked.
-	await mkdir(path.join(root, "node_modules/@astrojs"), { recursive: true });
-	for (const folder of [".", "@astrojs"])
-		for (const name of await readdir(path.join(modules, folder)))
-			if (!name.startsWith(".") && name !== "@astrojs")
-				await symlink(
-					path.join(modules, folder, name),
-					path.join(root, "node_modules", folder, name),
-					"junction",
-				);
+	await linkModules(root);
 	await write({
 		"tsconfig.json": JSON.stringify({ contentMappers: [MAPPER] }),
 		"src/pages/index.astro": "<h1>Home</h1>",
@@ -75,15 +69,14 @@ beforeEach(async () => {
 });
 
 afterEach(async () => {
+	releaseHolds();
 	for (const astro of running) await astro.stop();
 	running = [];
-	told = undefined;
+	told = [];
 	vi.restoreAllMocks();
 	vi.unstubAllGlobals();
 	for (const listener of addedExits()) process.off("exit", listener);
-	for (const key of Object.keys(process.env))
-		if (!(key in processEnv)) delete process.env[key];
-	Object.assign(process.env, processEnv);
+	restoreEnv();
 	await rm(root, { recursive: true, force: true, maxRetries: 10 });
 });
 
@@ -92,40 +85,28 @@ const addedExits = () =>
 	process.listeners("exit").filter((listener) => !exits.includes(listener));
 
 /** Writes files, by their paths from the root, and tells the server of each once. */
-async function write(files: Record<string, string>) {
-	for (const [name, text] of Object.entries(files)) {
-		const file = path.join(root, name);
-		const event = existsSync(file) ? "change" : "add";
-		await mkdir(path.dirname(file), { recursive: true });
-		await writeFile(file, text);
-		told?.watcher.emit(event, file);
-	}
-}
+const write = (files: Record<string, string>) => writeFiles(root, files, told);
 
 /** Removes a file, by its path from the root, and tells the server of it once. */
-async function remove(name: string) {
-	await rm(path.join(root, name));
-	told?.watcher.emit("unlink", path.join(root, name));
-}
+const remove = (name: string) => removeFile(path.join(root, name), told);
 
-/** Keeps in `handed` what starbind hands starbindcheck, which still gets it. */
-function kept(handed: Written[][]): AstroIntegration {
+/** Gives `take` what starbind hands starbindcheck, and starbindcheck what `take` returns. */
+function handing(take: (written: Written[]) => Written[]): AstroIntegration {
 	const plugin: Plugin = {
-		name: "kept",
+		name: "handing",
 		configResolved({ plugins }) {
 			const { api } = plugins.find(
 				({ name }) => name === "vite-plugin-starbindcheck",
-			) as Plugin<{ checked(written: Written[]): void }>;
+			) as Plugin<Receiver>;
 			if (api === undefined || vi.isMockFunction(api.checked)) return;
 			const { checked } = api;
-			vi.spyOn(api, "checked").mockImplementation((written) => {
-				handed.push(written);
-				checked(written);
-			});
+			vi.spyOn(api, "checked").mockImplementation((written) =>
+				checked(take(written)),
+			);
 		},
 	};
 	return {
-		name: "kept",
+		name: "handing",
 		hooks: {
 			"astro:config:setup": ({ updateConfig }) => {
 				updateConfig({ vite: { plugins: [plugin] } });
@@ -134,6 +115,13 @@ function kept(handed: Written[][]): AstroIntegration {
 	};
 }
 
+/** Keeps in `handed` what starbind hands starbindcheck. */
+const kept = (handed: Written[][]) =>
+	handing((written) => {
+		handed.push(written);
+		return written;
+	});
+
 const configOf = (integrations: AstroIntegration[]): AstroInlineConfig => ({
 	root,
 	configFile: false,
@@ -141,41 +129,26 @@ const configOf = (integrations: AstroIntegration[]): AstroInlineConfig => ({
 	integrations: [...integrations, withoutOptimizer],
 });
 
-/** Waits for the checks of the templates asked for, as Vitest does before it runs the tests. */
-async function checksEnded(server: ViteDevServer) {
-	const plugin = server.config.plugins.find(
-		({ name }) => name === "vite-plugin-starbind",
-	) as { configureVitest?(...args: never[]): unknown };
-	await plugin.configureVitest?.();
-}
-
 /** `astro dev` started, the first check of its templates ended. */
 async function astroDev(integrations: AstroIntegration[]) {
-	let server: ViteDevServer | undefined;
+	let started: ViteDevServer | undefined;
 	running.push(
 		await dev({
 			...configOf([
 				...integrations,
 				unwatched,
-				{
-					name: "server",
-					hooks: {
-						"astro:server:setup": ({ server: s }) => {
-							server = s;
-						},
-					},
-				},
+				eachServer((s) => {
+					started = s;
+				}),
 			]),
 			server: { port: 0 },
 		}),
 	);
-	told = server as ViteDevServer;
-	await checksEnded(told);
-	return told;
+	const server = started as ViteDevServer;
+	told = [server];
+	await checksEnded(server);
+	return server;
 }
-
-const eventually = (check: () => Promise<void> | void) =>
-	vi.waitFor(check, { timeout: 10_000, interval: 50 });
 
 /** The names of the files whose templates write what was handed over, in order. */
 const namesOf = (written: Written[] | undefined) =>
@@ -201,17 +174,15 @@ describe("what starbind hands over", () => {
 					.join(root, "src/components/Form.astro")
 					.replaceAll("\\", "/"),
 				name: "src/components/Form.astro",
-				elements: new Map([["prices", [0]]]),
-				json: [
+				data: [
 					{
-						element: 0,
-						tag: "script",
-						attribute: "set:html",
+						names: ["prices"],
 						line: 1,
 						call: FORM.indexOf("JSON.stringify("),
 						breaks: false,
 					},
 				],
+				attributes: [],
 				vars: [],
 			});
 		},
@@ -255,35 +226,62 @@ describe("what starbind hands over", () => {
 		).toEqual(["src/pages/index.astro"]);
 	});
 
+	test("does not come after a change of a file neither reads, but for that of a change before it", async () => {
+		const handed: Written[][] = [];
+		const server = await astroDev([starbind(), starbindcheck(), kept(handed)]);
+		const before = handed.length;
+		await write({ "src/a.css": "p {}", "src/a.md": "a", "src/a.vue": "" });
+		await settled();
+		await checksEnded(server);
+		expect(handed).toHaveLength(before);
+		// The check of the first ends as the change of the stylesheet waits.
+		const { begun, release } = heldWrite();
+		await write({ "src/components/Form.astro": `<p id="a"></p>` });
+		await begun();
+		await write({ "src/a.css": "p { color: red; }" });
+		await settled();
+		release();
+		await eventually(() => {
+			expect(handed).toHaveLength(before + 1);
+		});
+		await checksEnded(server);
+		expect(handed).toHaveLength(before + 1);
+	});
+
+	test("comes after one of a file the content mappers have TypeScript read", async () => {
+		await write({
+			"tsconfig.json": JSON.stringify({
+				contentMappers: [MAPPER, { package: "other", extensions: [".vue"] }],
+			}),
+		});
+		const handed: Written[][] = [];
+		await astroDev([starbind(), starbindcheck(), kept(handed)]);
+		const before = handed.length;
+		await write({ "src/a.vue": "" });
+		await eventually(() => {
+			expect(handed).toHaveLength(before + 1);
+		});
+	});
+
 	test("is only of the last of the changes that wait", async () => {
 		const handed: Written[][] = [];
 		const server = await astroDev([starbind(), starbindcheck(), kept(handed)]);
 		const form = (id: string) => ({
-			"src/components/Form.astro": `<p id="${id}"></p>`,
+			"src/components/Form.astro": `<script type="application/json" id="${id}" set:html={JSON.stringify(1)} />`,
 		});
 		// The check of the first ends once the second waits: held as it writes the types.
-		const { promise: held, resolve: release } = Promise.withResolvers<void>();
-		const original = fs.writeFile;
-		const writes = vi
-			.spyOn(fs, "writeFile")
-			.mockImplementationOnce(async (...args) => {
-				await held;
-				return original(...args);
-			});
+		const { begun, release } = heldWrite();
 		await write(form("a"));
-		await eventually(() => {
-			expect(writes).toHaveBeenCalled();
-		});
+		await begun();
 		await write(form("b"));
-		// Vite runs its hooks for the change.
-		await new Promise((resolve) => setTimeout(resolve, 500));
+		await settled();
 		release();
 		await eventually(() => {
 			expect(handed.length).toBeGreaterThan(1);
 		});
 		await checksEnded(server);
 		const ids = handed.map((written) =>
-			written.flatMap(({ elements }) => [...elements.keys()]),
+			written.flatMap(({ data }) => data.flatMap(({ names }) => names)),
 		);
 		expect(ids.at(-1)).toEqual(["b"]);
 		expect(ids).not.toContainEqual(["a"]);
@@ -318,10 +316,10 @@ describe("what starbind hands over", () => {
 		const before = handed.length;
 		isBroken = true;
 		await write({ "src/components/Form.astro": `<p id="a"></p>` });
-		await new Promise((resolve) => setTimeout(resolve, 500));
+		await settled();
 		await checksEnded(server);
 		await write({ "src/scripts/client.ts": "export {};" });
-		await new Promise((resolve) => setTimeout(resolve, 500));
+		await settled();
 		await checksEnded(server);
 		expect(handed).toHaveLength(before);
 		isBroken = false;
@@ -343,13 +341,14 @@ describe("what starbind hands over", () => {
 			handed
 				.at(-1)
 				?.find(({ module }) => module === "starbind:components/Form")
-				?.elements.get("prices");
-		expect(places()).toEqual([0]);
+				?.data.map(({ line, call }) => [line, call]);
+		const call = FORM.indexOf("JSON.stringify(");
+		expect(places()).toEqual([[1, call]]);
 		// Said of the template alone, not of the file the module watches, which reloads it.
 		const invalidated = vi.spyOn(client.moduleGraph, "invalidateModule");
 		await write({ "src/components/Form.astro": `\n\n${FORM}` });
 		await eventually(() => {
-			expect(places()).toEqual([2]);
+			expect(places()).toEqual([[3, call + 2]]);
 		});
 		await checksEnded(server);
 		// Vite passes the time of the change where it invalidates the modules of the edited file.
@@ -438,26 +437,11 @@ describe("what the project lacks stops Astro as it has its config", () => {
 });
 
 /** starbindcheck, what it logs kept in `log`. */
-function logged(
-	log: string[],
-	...options: Parameters<typeof starbindcheck>
-): AstroIntegration {
-	const { name, hooks } = starbindcheck(...options);
-	const logger = {
-		warn: (message: string) => log.push(`warn ${message}`),
-		error: (message: string) => log.push(`error ${message}`),
-	};
-	return {
-		name,
-		hooks: Object.fromEntries(
-			Object.entries(hooks).map(([hook, run]) => [
-				hook,
-				(options: object) =>
-					(run as (options: object) => unknown)({ ...options, logger }),
-			]),
-		),
-	};
-}
+const logged = (log: string[], ...options: Parameters<typeof starbindcheck>) =>
+	withLogger(starbindcheck(...options), {
+		warn: (message) => log.push(`warn ${message}`),
+		error: (message) => log.push(`error ${message}`),
+	});
 
 describe("what it reports", () => {
 	const DATA = "<div data-points={JSON.stringify(Astro.props.points)}></div>";
@@ -537,8 +521,7 @@ describe("what it reports", () => {
 		const logsOf = async (files: Record<string, string>) => {
 			log.length = 0;
 			await write(files);
-			// Vite runs its hooks for the change.
-			await new Promise((resolve) => setTimeout(resolve, 500));
+			await settled();
 			await checksEnded(server);
 			await new Promise((resolve) => setTimeout(resolve, 50));
 			return [...log];
@@ -581,18 +564,9 @@ describe("what it reports", () => {
 				logged(log),
 				withoutOptimizer,
 				unwatched,
-				{
-					name: "server",
-					hooks: {
-						"astro:server:setup": ({
-							server: s,
-						}: {
-							server: ViteDevServer;
-						}) => {
-							server ??= s;
-						},
-					},
-				},
+				eachServer((s) => {
+					server ??= s;
+				}),
 			],
 		}));
 		const config = (text: string) => ({
@@ -600,7 +574,7 @@ describe("what it reports", () => {
 		});
 		await write(config("a"));
 		running.push(await dev({ root, logLevel: "silent", server: { port: 0 } }));
-		told = server as ViteDevServer;
+		told = [server as ViteDevServer];
 		await eventually(() => {
 			expect(log).toHaveLength(1);
 		});
@@ -932,34 +906,14 @@ console.log(prices);
 	test("leave no process of TypeScript where the check throws", async () => {
 		await write({ ...TSCONFIG });
 		/** Has the check throw once it has started TypeScript. */
-		const throwing: AstroIntegration = {
-			name: "throwing",
-			hooks: {
-				"astro:config:setup": ({ updateConfig }) => {
-					const plugin: Plugin = {
-						name: "throwing",
-						configResolved({ plugins }) {
-							const { api } = plugins.find(
-								({ name }) => name === "vite-plugin-starbindcheck",
-							) as Plugin<{ checked(written: Written[]): void }>;
-							if (api === undefined || vi.isMockFunction(api.checked)) return;
-							const { checked } = api;
-							vi.spyOn(api, "checked").mockImplementation((written) =>
-								checked(
-									written.map((w) => ({
-										...w,
-										get file(): string {
-											throw new Error("the check throws");
-										},
-									})),
-								),
-							);
-						},
-					};
-					updateConfig({ vite: { plugins: [plugin] } });
+		const throwing = handing((written) =>
+			written.map((w) => ({
+				...w,
+				get file(): string {
+					throw new Error("the check throws");
 				},
-			},
-		};
+			})),
+		);
 		const config = () => configOf([starbind(), starbindcheck(), throwing]);
 		const started = processes();
 		await expect(build(config())).rejects.toThrow("the check throws");
@@ -1018,7 +972,7 @@ export const read = ({ price }: Refs): ${type} => JSON.parse(price.text);`,
 		await logs(read("{ s: string; }"), "{ s: string; }");
 		await logs(read("{ n: string; }"), "{ n: string; }");
 		await write({ "src/types.ts": "export interface Price { n: string }" });
-		await new Promise((resolve) => setTimeout(resolve, 500));
+		await settled();
 		await logs(
 			{ "src/types.ts": "export interface Price { n: boolean }" },
 			"{ n: string; }",
@@ -1055,17 +1009,11 @@ async function alone(
 		"astro.config.mjs": `import starbind, { starbindcheck } from ${JSON.stringify(index)};
 export default { integrations: [${integrations}], ${config} };`,
 	});
-	const { NODE_ENV: _, ...env } = process.env;
 	return new Promise<{ code: number; stderr: string }>((resolve) => {
 		execFile(
 			process.execPath,
 			[...args, path.join(modules, "astro/bin/astro.mjs"), command],
-			{
-				cwd: root,
-				env: Object.fromEntries(
-					Object.entries(env).filter(([name]) => !name.startsWith("VITEST")),
-				),
-			},
+			{ cwd: root, env: cliEnv() },
 			(error, _stdout, stderr) =>
 				resolve({ code: Number(error?.code ?? 0), stderr }),
 		);
