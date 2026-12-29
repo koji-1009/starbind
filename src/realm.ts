@@ -740,6 +740,19 @@ export interface Dependencies {
 const CHANGES_NOTHING =
 	/^(at|concat|entries|every|filter|find(Last)?(Index)?|flat(Map)?|forEach|includes|(lastI|i)ndexOf|join|keys|map|reduce(Right)?|slice|some|to(Reversed|Sorted|Spliced)|values|with)$/;
 
+/**
+ * Throws where V8 cannot compile the code of a module, as for a regular expression that is none,
+ * which the parser does not say: marked, as Vite's runner marks what the server could not
+ * transform, since it is Astro's to report too.
+ */
+function compiles(code: string, file: string): void {
+	try {
+		new vm.Script(`"use strict";async()=>{${code}\n}`);
+	} catch (err) {
+		throw Object.assign(err as Error, { runnerError: err, id: file });
+	}
+}
+
 /** The realm the server's modules run in, with what the build does not decide taken out. */
 export class Realm {
 	readonly context = vm.createContext(
@@ -1411,6 +1424,7 @@ export class Realm {
 					this.#native.add(context[moduleRunner.ssrModuleExportsKey] as object);
 					return;
 				}
+				compiles(code, node.file);
 				const module = this.moduleOf(
 					runner(),
 					node,

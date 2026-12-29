@@ -449,9 +449,9 @@ const OWN = { __proto__ } as const;
 			]);
 		});
 
-		test("an id may use a class's `static readonly` properties, fixed as the class is defined, unless a decorator or a `static` block may change them, or its definition reads what is not known", async () => {
+		test("an id may use a class's `static readonly` properties, fixed as the class is defined, unless a `static` block may change them, or its definition reads what is not known", async () => {
 			const parsed = await parse(`---
-const { make, computed, mark } = Astro.props;
+const { make, computed } = Astro.props;
 class Ids {
 	static readonly toast = "toast";
 	static readonly nested = { dialog: "dialog" } as const;
@@ -465,10 +465,8 @@ class Ids {
 }
 class Unknown { static readonly a = "a"; static readonly unknown = make(); }
 class Computed { static readonly a = "a"; static readonly [computed] = "computed"; }
-class Marked { static readonly a = "a"; @mark static readonly decorated = "decorated"; }
 const Expressed = class { static readonly expressed = "expressed"; };
 const FROZEN = { Inner: class { static readonly o = { a: "a" }; } } as const;
-@mark class Decorated { static readonly a = "decorated-class"; }
 class Blocked { static readonly a = "blocked"; static {} }
 class Self {
 	static readonly prefix = "self";
@@ -495,10 +493,8 @@ class Self {
 <p id={Ids}></p>
 <p id={Unknown.a}></p>
 <p id={Computed.a}></p>
-<p id={Marked.a}></p>
 <p id={Expressed.expressed}></p>
 <p id={FROZEN.Inner.o.a}></p>
-<p id={Decorated.a}></p>
 <p id={Blocked.a}></p>
 <p id={Self.toast}></p>
 <p id={Self.viaThis}></p>
@@ -523,11 +519,9 @@ class Self {
 				// A class whose definition reads what is not known is not known.
 				["UnknownA", "{UnknownA}"],
 				["ComputedA", "{ComputedA}"],
-				["MarkedA", "{MarkedA}"],
 				["expressed", "expressed"],
 				// A class in an object written `as const` is not itself made readonly.
 				["FROZENInnerOA", "{FROZENInnerOA}"],
-				["DecoratedA", "{DecoratedA}"],
 				["BlockedA", "{BlockedA}"],
 				// In a static initializer, the class's name and `this` have the static properties
 				// defined before, readonly or not, with the values they were defined with: a
@@ -540,6 +534,43 @@ class Self {
 				// A template's `this` is `undefined`: reading a property of it throws.
 				["prefix", "{prefix}"],
 			]);
+		});
+
+		test("a decorator may change a class's `static readonly` properties, in a module where Vite compiles it away; a template with one JavaScript cannot run, and it is Astro's to report", async () => {
+			// As `experimentalDecorators` in the app's tsconfig.json has Vite do.
+			const decorated = await project({
+				vite: { oxc: { decorator: { legacy: true } } },
+			});
+			try {
+				const parsed = await decorated.parse(
+					`---
+import { Decorated, Marked, Plain } from "./classes";
+---
+<p id={Plain.a}></p>
+<p id={Marked.a}></p>
+<p id={Marked.marked}></p>
+<p id={Decorated.a}></p>`,
+					{
+						"classes.ts": `const mark = (..._: unknown[]): any => {};
+export class Plain { static readonly a = "plain"; }
+export class Marked { static readonly a = "a"; @mark static readonly marked = "marked"; }
+@mark export class Decorated { static readonly a = "decorated"; }`,
+					},
+				);
+				expect(ids(parsed)).toEqual([
+					["plain", "plain"],
+					["a", "a"],
+					["MarkedMarked", "{MarkedMarked}"],
+					["DecoratedA", "{DecoratedA}"],
+				]);
+				expect(
+					await decorated.parse(
+						`---\nconst mark = (c: any) => c;\n@mark class A {}\n---\n<p id="ok"></p>`,
+					),
+				).toEqual({ bindings: [], diagnostics: [], counted: new Map() });
+			} finally {
+				await decorated.close();
+			}
 		});
 
 		test("`??`, `||` and `&&` are evaluated: `??` takes its right side for `null` or `undefined`, `||` for a falsy value, `&&` for a truthy one", async () => {
@@ -1597,6 +1628,21 @@ const R = Astro.extra;
 				).toEqual({ bindings: [], diagnostics: [], counted: new Map() });
 		});
 
+		test("so is one with a regular expression that is none, wherever it is: the parser does not say so, and JavaScript does not run the module", async () => {
+			const NONE = '"a".replace(/(/g, "")';
+			for (const source of [
+				`<p id="ok" set:html={${NONE}} />`,
+				`<p id="ok">{${NONE}}</p>`,
+				`---\nconst text = ${NONE};\n---\n<p id="ok"></p>`,
+				`---\nconst uncalled = () => ${NONE};\n---\n<p id="ok"></p>`,
+			])
+				expect(await parse(source), source).toEqual({
+					bindings: [],
+					diagnostics: [],
+					counted: new Map(),
+				});
+		});
+
 		describe("imported from modules", () => {
 			const MODULES: Record<string, string> = {
 				"ids.ts": `
@@ -1979,9 +2025,10 @@ export namespace Ids { export const again = card; }
 				]);
 			});
 
-			test("a template that imports a module Vite cannot find or parse, or Astro cannot build, is Astro's to report", async () => {
+			test("a template that imports a module Vite cannot find or parse, JavaScript cannot run, or Astro cannot build, is Astro's to report", async () => {
 				const modules = {
 					...MODULES,
+					"regex.ts": "export const REGEX = /(/;",
 					"bad.json": `{`,
 					"C.astro": `---\nexport const MARKUP = <i></i>;\n---\n<p></p>`,
 				};
@@ -1989,6 +2036,7 @@ export namespace Ids { export const again = card; }
 					["NOPE", "./nowhere"],
 					["BROKEN", "./broken"],
 					["bad", "./bad.json"],
+					["REGEX", "./regex"],
 					["MARKUP", "./C.astro"],
 				])
 					expect(
