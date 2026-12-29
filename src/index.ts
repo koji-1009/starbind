@@ -37,7 +37,7 @@ import {
 	templateEnvironment,
 } from "./render.ts";
 
-export { starbindcheck } from "./starbindcheck.ts";
+export { starbinddata } from "./starbinddata.ts";
 
 /**
  * What a check finds of a template, and the files it reads, as Vite names them. Not where its
@@ -200,14 +200,14 @@ export default function starbind(): AstroIntegration {
 	let failure: string | undefined;
 	/** What each template Astro can build writes for scripts, by file, as it last rendered. */
 	const written = new Map<string, Written>();
-	/** What takes that: starbindcheck, where the app has it. */
+	/** What takes that: starbinddata, where the app has it. */
 	let receiver: Receiver | undefined;
 	/** Whether the dev server has it to hand over: a change that waited may have kept it. */
 	let isDue = false;
 
 	/**
 	 * Hands over what the templates write, once a check has ended, or a change of a file that only
-	 * starbindcheck reads needed none. Not where a check failed, nor before the check of a change
+	 * starbinddata reads needed none. Not where a check failed, nor before the check of a change
 	 * that waits.
 	 */
 	function handOver(server: Server | undefined): void {

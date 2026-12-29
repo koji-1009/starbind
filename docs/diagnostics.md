@@ -63,9 +63,9 @@ Unlike a component's own types, the page check knows what each tag passes:
 - **Markup passed as a prop** counts where the component renders that prop.
 - **Templates outside `srcDir`**, or in a `node_modules` in it, which have no check of their own, have their own repeated ids counted here.
 
-## From starbindcheck
+## From starbinddata
 
-`starbindcheck()` is a second integration, beside `starbind()`: it checks the data the templates write for scripts. It reports only what is certain.
+`starbinddata()` is a second integration, beside `starbind()`: it checks the data the templates write for scripts. It reports only what is certain.
 
 ### Options
 
@@ -81,7 +81,7 @@ Everything it reports is on, and each kind is turned off by an option that is `f
 | `types.mismatch`    | Data read as a type it is not of (the same)                                                             |
 
 ```js
-starbindcheck({ dataAttributes: false, types: { any: false } });
+starbinddata({ dataAttributes: false, types: { any: false } });
 ```
 
 `types: false` turns off all four of the types. No type is read then, and TypeScript is not needed.
@@ -98,7 +98,7 @@ For the types, it needs TypeScript 7.1 or later and `@astrojs/ts-content-mapper`
 
 Astro stops as it reads its config, except in `astro preview`, where one is missing:
 
-- `add starbind() to integrations: it reads the templates starbindcheck checks.`
+- `add starbind() to integrations: it reads the templates starbinddata checks.`
 - `install typescript 7.1 or later and @astrojs/ts-content-mapper in the project.`
 - `add { "package": "@astrojs/ts-content-mapper", "extensions": [".astro"] } to "contentMappers" in tsconfig.json.`
 
@@ -106,7 +106,7 @@ Astro stops as it reads its config, except in `astro preview`, where one is miss
 
 Each report names its file and line, as a diagnostic of starbind does. An error fails a command; a warning is only logged.
 
-- **`astro build`** fails with every error before it builds the pages. Where starbind has a diagnostic, the build stops there, and starbindcheck reports nothing.
+- **`astro build`** fails with every error before it builds the pages. Where starbind has a diagnostic, the build stops there, and starbinddata reports nothing.
 - **`astro sync`** writes the types, then logs the reports, and exits with 1 where one is an error. starbind's own diagnostics do not change the exit code.
 - **`astro dev`** logs them once the server has started, and after each change those that were not there before it.
 - **`astro preview`** and Vitest check nothing.

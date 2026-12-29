@@ -303,7 +303,7 @@ Each is reported in the lines of the page, or of the component, for example:
 
 ## Data in scripts
 
-What `starbindcheck()` compares ([Diagnostics](diagnostics.md#from-starbindcheck)): what a template writes in the `set:html` of a `<script>`, as [JSON](#json) or without the `.replace`s, with the type a script gives it. What a function the source declares returns is no JSON here either: nothing is known of what it writes, and only the type it is read as is checked.
+What `starbinddata()` compares ([Diagnostics](diagnostics.md#from-starbinddata)): what a template writes in the `set:html` of a `<script>`, as [JSON](#json) or without the `.replace`s, with the type a script gives it. What a function the source declares returns is no JSON here either: nothing is known of what it writes, and only the type it is read as is checked.
 
 A script **reads** the data of an element where it calls `JSON.parse` with the element's `textContent` or `text`, and the element is a property of a component's `Refs` whose type has `HTMLScriptElement`:
 

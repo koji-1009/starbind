@@ -1,4 +1,4 @@
-// What a template writes for the scripts of the page, as starbind hands it to starbindcheck, and
+// What a template writes for the scripts of the page, as starbind hands it to starbinddata, and
 // what is wrong with where it writes it.
 
 import type { ParsedAstroBindings } from "./parser.ts";
@@ -32,14 +32,14 @@ export interface Written {
 }
 
 /** The name of a Vite plugin whose `api` starbind hands what the templates write, after each check. */
-export const RECEIVER = "vite-plugin-starbindcheck";
+export const RECEIVER = "vite-plugin-starbinddata";
 export interface Receiver {
 	checked(written: Written[]): void;
 	/** Whether a change of a file may change what it finds, where no template is read again. */
 	reads(file: string): boolean;
 }
 
-/** What starbindcheck reports, at a line of a file, by its path from the root. */
+/** What starbinddata reports, at a line of a file, by its path from the root. */
 export interface Problem {
 	name: string;
 	line: number;

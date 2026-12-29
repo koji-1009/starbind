@@ -1,4 +1,4 @@
-// What a template writes for the scripts of the page: what starbind hands to starbindcheck.
+// What a template writes for the scripts of the page: what starbind hands to starbinddata.
 
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
 import type { WrittenData } from "../src/check.ts";
