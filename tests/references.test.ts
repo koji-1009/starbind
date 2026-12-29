@@ -398,6 +398,25 @@ test("the content of a <template> is not what an element outside it names, but i
 	]);
 });
 
+test("one in a <template> names one in it, or in the page, but none of another <template>, which may not be cloned", async () => {
+	const IN_ONE = `<template><button form="f" popovertarget="p">x</button></template>`;
+	const OTHERS = `<form id="f"></form><p id="p"></p>`;
+	const NO_POPOVER_ON = `popovertarget="p" does nothing: <p id="p"> at page.astro:2 has no popover attribute. Add popover to it.`;
+	expect(await reported(`${IN_ONE}\n${OTHERS}`)).toEqual([
+		`1: ${IN_FORM("popovertarget")}`,
+		`1: ${NO_POPOVER_ON}`,
+	]);
+	expect(await reported(`${IN_ONE}\n<template>${OTHERS}</template>`)).toEqual(
+		[],
+	);
+	// Which one it names is not known, where another <template> has one of the right kind.
+	expect(
+		await reported(
+			`${IN_ONE}\n${OTHERS}<template><p id="p" popover></p></template>`,
+		),
+	).toEqual([`1: ${IN_FORM("popovertarget")}`]);
+});
+
 describe("components", () => {
 	const OPEN = `---
 const { target, type } = Astro.props;

@@ -450,7 +450,7 @@ function read(rendered: Rendered, isPage: boolean, found?: FoundElements) {
 
 	/**
 	 * An element as it is first read; each state that reads it then settles `isInForm`,
-	 * `isInTemplate` and `isCertain`.
+	 * `template` and `isCertain`.
 	 */
 	const element = (
 		tag: Tag,
@@ -475,7 +475,7 @@ function read(rendered: Rendered, isPage: boolean, found?: FoundElements) {
 			// Of a tag that a value names, `s` marks a spread, and `a` that Astro is not given all.
 			mayHaveMore: marks.some((m) => isSpread(m) || "sa".includes(m.kind)),
 			isInForm: true,
-			isInTemplate: false,
+			template: undefined,
 			isCertain: !ctx.maybe && ctx.forks.length === 0,
 			isRaw: ctx.raw,
 			...writtenAt(site, ctx.hole),
@@ -541,8 +541,11 @@ function read(rendered: Rendered, isPage: boolean, found?: FoundElements) {
 		const part = clean.slice(0, item.to);
 		const cdataIn = (elements: OpenElements) =>
 			(elements.at(-1)?.ns ?? "html") !== "html";
-		/** Reads a tag: the elements open after it, and the element whose content is text it opens. */
-		const place = (tag: Tag, marks: Mark[]): Placed | null => {
+		/**
+		 * Reads a tag, which starts at `from`: the elements open after it, and the element whose
+		 * content is text it opens.
+		 */
+		const place = (tag: Tag, marks: Mark[], from: number): Placed | null => {
 			if (tag.isEnd) {
 				const left = end(open, tag.name);
 				// Where it closes none of the elements opened since HTML not known, it may close one
@@ -560,6 +563,7 @@ function read(rendered: Rendered, isPage: boolean, found?: FoundElements) {
 				tag.name,
 				attributesOf(tag, marks),
 				tag.selfClosing,
+				found && from,
 			);
 			open = placed.open;
 			if (holdsText(placed)) text = placed.tag;
@@ -587,6 +591,7 @@ function read(rendered: Rendered, isPage: boolean, found?: FoundElements) {
 					place(
 						markup,
 						covered.flatMap(([from, to]) => marksIn(from, to)),
+						(covered[0] as [number, number])[0],
 					);
 				}
 			}
@@ -613,18 +618,18 @@ function read(rendered: Rendered, isPage: boolean, found?: FoundElements) {
 				return { open, text, tail: [[tag, item.to]], lost };
 			at = tag.next;
 			const marks = marksIn(tag.start, tag.next);
-			const inTemplate = open.some(isTemplate);
-			const placed = place(tag, marks);
+			const template = open.findLast(isTemplate);
+			const placed = place(tag, marks, tag.start);
 			if (placed === null) continue;
 			if (found && placed.ns === "html" && placed.refusedIn === null) {
 				const e = found.get(tag.start) ?? element(tag, placed, marks, ctx);
 				found.set(tag.start, e);
 				count(read.elements, e);
 				e.isInForm &&= isInForm(open);
-				e.isInTemplate ||= inTemplate;
+				e.template ??= template?.at;
 				e.isCertain &&= !lost;
 			}
-			if (inTemplate || ctx.raw) continue;
+			if (template !== undefined || ctx.raw) continue;
 			let o = occurrences.get(tag.start);
 			const domType = resolveDomType(placed.tag, placed.ns);
 			if (o === undefined) {

@@ -129,6 +129,8 @@ interface OpenElement {
 	 * (`<mi>`); `annotation`, as MathML but `<svg>` (`<annotation-xml>`).
 	 */
 	takes: "html" | "text" | "annotation" | null;
+	/** Where its tag starts, for starbindpage. */
+	at?: number | undefined;
 }
 
 /** The open elements, outermost first. Below them is the HTML element the template is in. */
@@ -328,12 +330,14 @@ function takesHtml(element: OpenElement | undefined, tag: string): boolean {
 /**
  * The element a start tag makes. `written`, its name, is in lower case, and `attrs` maps the
  * names of its attributes, in lower case, to their values as written (null when set at run time).
+ * `start` is kept with an HTML element it opens.
  */
 export function start(
 	open: OpenElements,
 	written: string,
 	attrs: ReadonlyMap<string, string | null>,
 	selfClosing: boolean,
+	start?: number,
 ): Placed {
 	let tag = written;
 	let rest = open;
@@ -371,7 +375,7 @@ export function start(
 			droppable: true,
 		};
 	const closed = ns === "html" ? VOID_ELEMENTS.has(tag) : selfClosing;
-	const element = { tag, ns, takes: null };
+	const element = { tag, ns, takes: null, at: start };
 	return {
 		tag,
 		ns,
