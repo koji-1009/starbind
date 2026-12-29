@@ -168,7 +168,7 @@ Each tag is typed by your project's `lib.dom`, in the namespace the browser pars
 Of some tags in others, the browser makes no element, wherever the component is placed, and `bind` would find none for the reference their `id` has. An `id` on one, bound as any other, is a diagnostic at its tag, as HTML elements:
 
 - a `<form>` in a `<form>`, however deep;
-- a `<select>` in a `<select>`, but in an `<applet>`, `<marquee>`, `<object>` or `<table>` in that one, SVG's `<foreignObject>`, `<desc>` or `<title>`, or MathML's `<mi>`, `<mo>`, `<mn>`, `<ms>`, `<mtext>` or `<annotation-xml>`;
+- a `<select>` in a `<select>`, but in an `<applet>`, `<marquee>`, `<object>`, `<table>` or part of a table in that one, SVG's `<foreignObject>`, `<desc>` or `<title>`, or MathML's `<mi>`, `<mo>`, `<mn>`, `<ms>`, `<mtext>` or `<annotation-xml>`;
 - a `<head>` in any element but `<html>`;
 - a `<frame>` in any element but `<html>`, unless it is in a `<frameset>`;
 - a `<frameset>` in an `<applet>`, `<body>`, `<button>`, `<dd>`, `<dt>`, `<li>`, `<listing>`, `<marquee>`, `<object>`, `<pre>`, `<select>` or `<table>`.

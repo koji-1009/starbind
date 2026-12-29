@@ -80,7 +80,12 @@ export function refusing(open: OpenElements, tag: string): number {
 		}
 		case "select": {
 			const select = last((t) => t === tag);
-			const end = open.findLastIndex((e) => SCOPE_ENDS[e.ns].has(e.tag));
+			// In a table, which may be the page's, a part of it closes the `<select>` it is in.
+			const end = open.findLastIndex(
+				(e) =>
+					SCOPE_ENDS[e.ns].has(e.tag) ||
+					(e.ns === "html" && TABLE_PARTS.includes(e.tag)),
+			);
 			return select > end ? select : -1;
 		}
 		case "head":

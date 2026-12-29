@@ -246,6 +246,17 @@ describe("an element is where it is written, or not, as Chromium has it", () => 
 		);
 		expect(await unlike(chains)).toEqual([]);
 	});
+
+	test("each in a part of a table that ends the <select> it is written in", async () => {
+		const chains = ["caption", "colgroup", "tbody", "td", "tr"].flatMap(
+			(part) =>
+				HOLDING.flatMap((tag) => [
+					["table", "select", part, tag],
+					["select", part, tag],
+				]),
+		);
+		expect(await unlike(chains)).toEqual([]);
+	});
 });
 
 /** What is reported of a page alone, `line: message`, the page's path as `page.astro`. */
