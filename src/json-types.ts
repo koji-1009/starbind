@@ -98,6 +98,19 @@ export function jsonTypes(
 		has(type, TypeFlags.Undefined | TypeFlags.Void | TypeFlags.ESSymbolLike) ||
 		isFunction(type);
 
+	/** The primitive that JSON is written of, of an object that holds one; undefined for others. */
+	const heldBy = (type: Type): Type | undefined => {
+		switch (libraryName(type)) {
+			case "String":
+				return checker.getStringType();
+			case "Number":
+				return checker.getNumberType();
+			case "Boolean":
+				return checker.getBooleanType();
+			default:
+				return undefined;
+		}
+	};
 	/**
 	 * What JSON is written of: what `toJSON` returns, of a type that has it, as a project may declare
 	 * of `BigInt`. JSON.stringify calls that of no other primitive.
@@ -107,17 +120,20 @@ export function jsonTypes(
 			isStruct(type) || has(type, TypeFlags.BigIntLike)
 				? checker.getTypeOfPropertyOfType(type, "toJSON")
 				: undefined;
-		if (toJSON === undefined) return type;
+		if (toJSON === undefined) return heldBy(type) ?? type;
 		const [signature] = checker.getSignaturesOfType(toJSON, SignatureKind.Call);
 		return signature === undefined
 			? type
 			: checker.getReturnTypeOfSignature(signature);
 	};
 
-	/** The types of a list's items; null for a type that is none. */
+	/**
+	 * The types of a list's items; null for a type that is none. JSON has no other property of a
+	 * list: `string[] & { brand: true }` is `string[]`.
+	 */
 	const itemsOf = (type: Type): readonly Type[] | null => {
 		if (type.isTupleType()) return checker.getTypeArguments(type);
-		if (!type.isObjectType() || !checker.isArrayLikeType(type)) return null;
+		if (!isStruct(type) || !checker.isArrayLikeType(type)) return null;
 		return [checker.getIndexTypeOfType(type, IndexKind.Number) as Type];
 	};
 	/** The same, of a type a list is read as: `new Set(…)` takes an `Iterable`. */

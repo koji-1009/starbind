@@ -69,7 +69,7 @@ Ids, as the browser reads them, become camelCase identifiers:
 
 ## Required and nullable references
 
-- **Required** (looked up once when `bind(root)` runs; throws if missing): an element that always renders, with no unknown HTML before it. An element always renders when it is in the markup, in what a `{…}` is known to give (`{<p id="x" />}`, `{[<p id="x" />, <b id="y" />]}`, each item of an array it writes being as a `{…}` of its own, also where `.filter(Boolean)` filters the array), or in every branch of a ternary (`{a ? <input id="x" /> : <textarea id="x" />}` is `HTMLInputElement | HTMLTextAreaElement`), even if it also appears elsewhere where it may not. `<Fragment>`, by any name, always renders its default slot: its children but those with a `slot` ([Slots](#slots) says which children pass which slot).
+- **Required** (looked up once when `bind(root)` runs; throws if missing): an element that always renders, with no unknown HTML before it. An element always renders when it is in the markup, in what a `{…}` is known to give (`{<p id="x" />}`, `{[<p id="x" />, <b id="y" />]}`, each item of an array it writes being as a `{…}` of its own, also where `.filter(Boolean)` filters the array, unless an item with a test in it may change what another reads: it assigns, or calls what is not known to change nothing, such as a function of the template or a method of what another call gives), or in every branch of a ternary (`{a ? <input id="x" /> : <textarea id="x" />}` is `HTMLInputElement | HTMLTextAreaElement`), even if it also appears elsewhere where it may not. `<Fragment>`, by any name, always renders its default slot: its children but those with a `slot` ([Slots](#slots) says which children pass which slot).
 - **Nullable** (looked up on every access via a live getter; `T | null`): an element that may be absent. That is an element:
   - in an expression that may not give it (`{a && …}`, `{a ?? …}`), or whose value is not known (such as what a function written in the source, or one that is not known, is passed or returns);
   - among a component's children, which the component renders only through a `<slot>`;
@@ -188,7 +188,7 @@ HTML requires an id to be unique. An id that is a build-time constant and render
   - a part of a table, in a `<table>`;
   - a `<select>`, in an `<applet>`, `<marquee>`, `<object>` or `<table>`, SVG's `<foreignObject>`, `<desc>` or `<title>`, or MathML's `<mi>`, `<mo>`, `<mn>`, `<ms>`, `<mtext>` or `<annotation-xml>`, nearer than any `<select>` it opens: a `<select>` the page opens is not reached.
 - Content whose condition is a build-time constant, on the side it renders, as if written alone.
-- Of a ternary whose test is not a build-time constant, the ids each of its branches renders for certain, counted once however many of its elements have them.
+- Of a ternary whose test is not a build-time constant, the ids each of its branches renders for certain, as many times as the branch that renders them the fewest times: once where each branch has one element with the id, twice where each has two.
 
 Diagnostics:
 

@@ -3418,6 +3418,35 @@ const { items } = Astro.props;
 			).toEqual(['`id="--"` on <p> has no letter or digit to name it by.']);
 		});
 
+		test("an id that each branch of a ternary renders twice is a diagnostic; one that a branch renders once is none", async () => {
+			expect(
+				await errors(
+					`{a ? <><i id="x" /><s id="x" /></> : <><b id="x" /><u id="x" /></>}`,
+				),
+			).toEqual([
+				'`id="x"` on <s> repeats the id of <i> on line 1: both always render, and an id must be unique.',
+			]);
+			expect(
+				await errors(`{a ? <><i id="x" /><s id="x" /></> : <b id="x" />}`),
+			).toEqual([]);
+		});
+
+		test("a diagnostic of an id is at the line its source writes the id on, whatever is before it in its tag", async () => {
+			const lineOf = async (tag: string) =>
+				(await parse(`<p id="x"></p>\n${tag}`)).diagnostics.map((d) => d.line);
+			expect(await lineOf(`<b title={"1\\n2\\n3"} id="x"></b>`)).toEqual([2]);
+			expect(await lineOf(`<x-b title={"1\\n2"} id="x"></x-b>`)).toEqual([2]);
+			expect(await lineOf(`<b title="1\n2" id="x"></b>`)).toEqual([3]);
+			expect(await lineOf(`<b\n\ttitle="1"\n\tid="x"\n></b>`)).toEqual([4]);
+			expect(await lineOf(`<b\r\n\ttitle="1"\r\tID={"x"}></b>`)).toEqual([4]);
+			expect(await lineOf(`<b {...{ title: "1\\n2", id: "x" }}></b>`)).toEqual([
+				2,
+			]);
+			expect(
+				await lineOf(`<i is:raw><b title="1\n2"\nid="x"></b></i>`),
+			).toEqual([4]);
+		});
+
 		test("each diagnostic gives the line of the element it is about", async () => {
 			const parsed = await parse(`<div>
 	<p id="--"></p>
@@ -4231,6 +4260,15 @@ const order = () => 0;
 					`[[a && Object.assign(globalThis, { y: 1 })].join(), globalThis.y === 1 && <p id="x"></p>]`,
 					[["x", true]],
 				],
+				// What an object made may change.
+				[
+					`[a && new Set([1]).forEach((x) => Object.assign(globalThis, { i: x })), globalThis.i === 1 && <p id="x"></p>]`,
+					[["x", true]],
+				],
+				[
+					`[a && new Set([1]).forEach((x) => { globalThis.j = x; }), globalThis.j === 1 && <p id="x"></p>]`,
+					[["x", true]],
+				],
 				// What changes nothing leaves the items apart.
 				[
 					`[a && [${each}].filter(Boolean).join(" ").trim(), f && Math.max(1, 2), f(a), a ? <p id="x"></p> : <p id="x"></p>]`,
@@ -4269,6 +4307,48 @@ const { f } = Astro.props;
 					parsed.bindings.map((b) => [b.propName, b.isNullable]),
 					call,
 				).toEqual([["x", false]]);
+			}
+		});
+
+		test("an object an item makes, of a class known to change nothing or not known, leaves the items apart; one of another does not", async () => {
+			for (const [item, isNullable] of [
+				[`new Date(f).getFullYear()`, false],
+				[`new URL("http://a/").host`, false],
+				[`new Set([1]).size`, false],
+				[`new f(1).name`, false],
+				[`new f.C(1).name`, false],
+				[`new Array(1).length`, true],
+				[`new (pick(1))().name`, true],
+			] as const) {
+				const parsed = await parse(`---
+const { a, f } = Astro.props;
+const pick = () => Array;
+---
+{[<p id="x"></p>, a && ${item}, f(1)]}`);
+				expect(
+					parsed.bindings.map((b) => [b.propName, b.isNullable]),
+					item,
+				).toEqual([["x", isNullable]]);
+			}
+		});
+
+		test("an array it writes, joined, is text whatever its items call", async () => {
+			for (const joined of [
+				`[new Date(f).getFullYear(), f].join(" ")`,
+				`[a && new Date(f).getFullYear(), f].join(" ")`,
+				`[new Counter(), f].join(" ")`,
+				`[count(), f].filter(Boolean).join(" ")`,
+			]) {
+				const parsed = await parse(`---
+const { a, f } = Astro.props;
+const count = () => (globalThis.count = 1);
+class Counter { constructor() { count(); } }
+---
+{${joined}}<b id="after"></b>`);
+				expect(
+					parsed.bindings.map((b) => [b.propName, b.isNullable]),
+					joined,
+				).toEqual([["after", false]]);
 			}
 		});
 

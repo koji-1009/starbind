@@ -26,6 +26,7 @@ import {
 	type Hole,
 	hasUnknown,
 	type Instance,
+	linesToId,
 	MARK,
 	PARAM,
 	type Rendered,
@@ -391,7 +392,8 @@ function read(rendered: Rendered, isPage: boolean, found?: FoundElements) {
 		const lines =
 			site === undefined
 				? 0
-				: clean.slice(tag.start, id.start).split("\n").length - 1;
+				: (linesToId(module, at) ??
+					clean.slice(tag.start, id.start).split("\n").length - 1);
 		const written = unquote(id.text);
 		// An id written in HTML: `&` may start a character reference, which this does not read.
 		if (value === null && written.includes("&")) {
