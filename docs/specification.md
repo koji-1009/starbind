@@ -163,6 +163,23 @@ Each tag is typed by your project's `lib.dom`, in the namespace the browser pars
 - A function is typed by every element whose id its values may make, since `bind` finds the first: `row-${id}` also by the element of `id="row-head"`, and `${slug}` by every element of the template. An id that is a build-time constant is typed by its own elements only.
 - Otherwise an `id` is one reference however many times it renders (in elements that may be absent, or inside `.map`): it is typed by all its elements, and `bind` finds the first. To reach elements that render many times, give the element that holds them an `id` and reach them through it (`ui.photoCards.children`), or give each its own id from its item, set at run time (``id={`photo-${photo.id}`}`` → `ui.photo(photoId)`).
 
+## Ids on no element
+
+Of some tags in others, the browser makes no element, wherever the component is placed, and `bind` would find none for the reference their `id` has. An `id` on one, bound as any other, is a diagnostic at its tag, as HTML elements:
+
+- a `<form>` in a `<form>`, however deep;
+- a `<select>` in a `<select>`, but in an `<applet>`, `<marquee>`, `<object>` or `<table>` in that one, SVG's `<foreignObject>`, `<desc>` or `<title>`, or MathML's `<mi>`, `<mo>`, `<mn>`, `<ms>`, `<mtext>` or `<annotation-xml>`;
+- a `<head>` in any element but `<html>`;
+- a `<frame>` in any element but `<html>`, unless it is in a `<frameset>`;
+- a `<frameset>` in an `<applet>`, `<body>`, `<button>`, `<dd>`, `<dt>`, `<li>`, `<listing>`, `<marquee>`, `<object>`, `<pre>`, `<select>` or `<table>`.
+
+The elements are those the template itself opens. The inner `<form>`'s end tag, and the inner `<select>`'s start tag, end the outer one: the browser makes an element of the next `<form>` or `<select>` in it, whose `id` is no diagnostic.
+
+Not diagnostics:
+
+- An `id` whose tag the browser makes an element of in some render: where the outer element may not render (`{open && <Fragment set:html="<form>" />}<form id="x" />`), or [unknown HTML](#unknown-html) between the two may end it.
+- One on a tag that the elements a page or another component opens around the component have the browser drop.
+
 ## Ids rendered twice
 
 HTML requires an id to be unique. An id that is a build-time constant and renders twice for certain is a diagnostic, at the second. Each time its owner renders, these render for certain:

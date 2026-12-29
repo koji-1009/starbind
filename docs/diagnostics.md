@@ -1,6 +1,6 @@
 # Diagnostics
 
-starbind reports a diagnostic where a template's types would not match what it renders, or where a template, on its own or with the components it renders, renders the same id twice for certain. For the exact rules, see the [specification](specification.md#ids-rendered-twice). The exception is a template that reads [shared state written as a template renders](specification.md#shared-state-written-as-a-template-renders), such as a property of `globalThis`: an id may be reported there that does not render twice.
+starbind reports a diagnostic where a template's types would not match what it renders, such as an id on a tag the browser makes no element of, or where a template, on its own or with the components it renders, renders the same id twice for certain. For the exact rules, see the [specification](specification.md#ids-rendered-twice). The exception is a template that reads [shared state written as a template renders](specification.md#shared-state-written-as-a-template-renders), such as a property of `globalThis`: an id may be reported there that does not render twice.
 
 Each diagnostic names its file and line:
 
@@ -23,6 +23,7 @@ A check may also fail on an error that is no diagnostic, such as a Vite plugin t
 - A [bound](specification.md#which-elements-are-bound) `id` with no letter or digit. An empty one without a value (`<p id>`) or from an expression (`id={""}`) is not bound.
 - A bound `id` written on an element in HTML with `&` (`id="a&amp;b"`). Write it as `id={"…"}`.
 - Two ids that become the same name (`plan-type` and `plan_type`, or `row` and `` `row-${id}` ``).
+- A bound `id` on a tag the browser makes no element of, for certain: a `<form>` in a `<form>`, a `<select>` in a `<select>`, and [others](specification.md#ids-on-no-element). `bind` would find no element for it. Move the inner one out.
 - An id that is a [build-time constant](guide.md#build-time-constants) and that the template renders twice for certain (`<p id="x"></p><b id="x"></b>`): HTML requires an id to be unique.
   - Content under a build-time condition counts on the side that renders. An id in both branches of a ternary counts once.
 
