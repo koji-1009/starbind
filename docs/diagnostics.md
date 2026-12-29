@@ -193,7 +193,7 @@ An id that no element has is not reported: a script may add the element.
 - An element that may not render is reported where it is wrong whenever it does: `{open && <form><button popovertarget="menu">…</button></form>}`.
 - An attribute whose value is not a [build-time constant](guide.md#build-time-constants), or that a spread not known may set, is not reported on. Nor is what is written in HTML (`set:html`), or by a package's component; both count as elements that others name.
 - An element named that may not render is reported only where no other can have its id instead: on a page with no [unknown HTML](guide.md#elements-after-unknown-html), id or attributes, and no `server:defer`.
-- In a `<template>`, an element is of no form outside it, and nothing outside it names one inside.
+- In a `<template>`, an element is of no form outside it, and nothing outside it names one inside. What one in it names is in the same `<template>`, or in the page, where a script puts its content; nothing is reported by an element of another `<template>`, which a script may not put there.
 
 ## Reported by Astro
 

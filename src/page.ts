@@ -12,7 +12,8 @@ export interface RenderedElement {
 	mayHaveMore: boolean;
 	/** Whether it is in a `<form>`, wherever it renders. */
 	isInForm: boolean;
-	isInTemplate: boolean;
+	/** The innermost `<template>` it is in, told from others by a number; undefined for none. */
+	template: number | undefined;
 	/** Whether it always renders. */
 	isCertain: boolean;
 	/** Whether a template of the project writes it as an element: not what `set:html` renders. */
@@ -152,15 +153,19 @@ export function misreferenced(
 	for (const page of pages) {
 		const byId = Map.groupBy(page.elements, (e) => e.attributes.get("id"));
 		for (const element of page.elements) {
-			const { name, line, isInTemplate } = element;
+			const { name, line, template } = element;
 			if (!element.isReported || element.mayHaveMore) continue;
+			/** Whether an element is there where this one is: a script may clone no other `<template>`. */
+			const isThere = (e: RenderedElement) =>
+				e.template === undefined || e.template === template;
 			const wrong = wrongIn(element, (id, isKind) => {
+				// One in a `<template>` may be cloned beside what another holds.
 				const named = (byId.get(id) ?? []).filter(
-					(e) => isInTemplate || !e.isInTemplate,
+					(e) => template !== undefined || isThere(e),
 				);
 				// One that always renders, or that no other element of the page can stand in for.
 				return named.every(isKind)
-					? named.find(({ isCertain }) => isCertain || page.isWhole)
+					? named.find((e) => isThere(e) && (e.isCertain || page.isWhole))
 					: undefined;
 			});
 			for (const [check, message] of wrong) {
