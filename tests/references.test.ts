@@ -406,9 +406,10 @@ test("one in a <template> names one in it, or in the page, but none of another <
 	const IN_ONE = `<template><button form="f" popovertarget="p">x</button></template>`;
 	const OTHERS = `<form id="f"></form><p id="p"></p>`;
 	const NO_POPOVER_ON = `popovertarget="p" does nothing: <p id="p"> at page.astro:2 has no popover attribute. Add popover to it.`;
+	// The form is made for certain only once the page is read: it is in no other.
 	expect(await reported(`${IN_ONE}\n${OTHERS}`)).toEqual([
-		`1: ${IN_FORM("popovertarget")}`,
 		`1: ${NO_POPOVER_ON}`,
+		`1: ${IN_FORM("popovertarget")}`,
 	]);
 	expect(await reported(`${IN_ONE}\n<template>${OTHERS}</template>`)).toEqual(
 		[],
@@ -514,6 +515,26 @@ describe("an element that names another", () => {
 		expect(await reported(`${LABEL}<svg {...Astro.props.icon} />`)).toEqual([]);
 		expect(await astro.references({ "A.astro": LABEL })).toEqual([]);
 	});
+});
+
+test("a <form> of a component is made or not as the page it is placed in decides", async () => {
+	const files = (page: string) => ({
+		"Owned.astro": `<form id="f"></form><button form="f" popovertarget="p">x</button>`,
+		"page.astro": `---
+import Owned from "./Owned.astro";
+---
+<p id="p" popover></p>
+${page}`,
+	});
+	expect(await astro.references(files("<Owned />"))).toEqual([
+		`Owned.astro:1: ${IN_FORM("popovertarget")} (in page.astro)`,
+	]);
+	expect(
+		await astro.references(files("<form><Owned /></form>"), {
+			nesting: false,
+			missing: false,
+		}),
+	).toEqual([]);
 });
 
 describe("components", () => {

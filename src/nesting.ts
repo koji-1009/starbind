@@ -3,21 +3,25 @@
 
 import {
 	BREAKOUT_TAGS,
+	isTemplate,
+	leave,
 	type OpenElement,
 	type OpenElements,
 	refusing,
 	SCOPE_ENDS,
+	type StrayHow,
 	TABLE_PARTS,
 	takesHtml,
 } from "./html.ts";
 
 /** Why an element is not in the one it is written in. */
 export interface Stray {
-	/** What the browser does: `ends` that one, `moves` it before the table, or makes none of it. */
-	how: "ends" | "moves" | "drops";
-	/** The element it is not in; null for a part of a table with nothing around it. */
+	how: StrayHow;
+	/** The element it is not in; null for a part of a table outside one, which is dropped. */
 	from: OpenElement | null;
 }
+
+const HEADINGS = ["h1", "h2", "h3", "h4", "h5", "h6"];
 
 /** Elements whose start tag ends a `<p>`. */
 const ENDS_P: ReadonlySet<string> = new Set([
@@ -38,12 +42,7 @@ const ENDS_P: ReadonlySet<string> = new Set([
 	"figure",
 	"footer",
 	"form",
-	"h1",
-	"h2",
-	"h3",
-	"h4",
-	"h5",
-	"h6",
+	...HEADINGS,
 	"header",
 	"hgroup",
 	"hr",
@@ -63,7 +62,8 @@ const ENDS_P: ReadonlySet<string> = new Set([
 
 /** Elements around which no `<li>`, `<dt>` or `<dd>` is ended by one in them. */
 const HOLDS_ITEMS: ReadonlySet<string> = new Set([
-	"applet",
+	...SCOPE_ENDS.html,
+	...HEADINGS,
 	"article",
 	"aside",
 	"blockquote",
@@ -80,34 +80,23 @@ const HOLDS_ITEMS: ReadonlySet<string> = new Set([
 	"figure",
 	"footer",
 	"form",
-	"h1",
-	"h2",
-	"h3",
-	"h4",
-	"h5",
-	"h6",
 	"header",
 	"hgroup",
 	"li",
 	"main",
-	"marquee",
 	"menu",
 	"nav",
-	"object",
 	"ol",
 	"pre",
 	"search",
 	"section",
 	"select",
 	"summary",
-	"table",
 	"td",
-	"template",
 	"th",
 	"ul",
 ]);
 
-const HEADINGS = ["h1", "h2", "h3", "h4", "h5", "h6"];
 /** What a `<select>` holds side by side: each ends the one before it, and what that leaves open. */
 const CHOICES = ["option", "optgroup", "hr"];
 
@@ -129,20 +118,11 @@ const endsScope = (e: OpenElement) =>
 
 /**
  * The elements a next one is in as the browser has them, of those open as the templates write them:
- * without those one of them is not in, those it makes none of, and a `<form>` in a table, which it
- * makes, and ends at once.
+ * without those that one of them has ended, those it makes none of, and a `<form>` in a table, which
+ * it makes, and ends at once. A table stays open around what is moved before it.
  */
 function around(open: OpenElements): OpenElement[] {
-	const inside: OpenElement[] = [];
-	/** Where the tag of the element starts up to which the last one ends those around it. */
-	let leaves: number | undefined;
-	for (const e of open.toReversed()) {
-		if (leaves !== undefined && (e.at as number) >= leaves) continue;
-		if (e.stray?.how === "drops") continue;
-		inside.unshift(e);
-		// The table stays open around one moved before it.
-		if (e.stray?.how === "ends") leaves = e.stray.leaves;
-	}
+	const inside = open.filter((e) => !e.isEnded && e.stray !== "drops");
 	return inside.filter(
 		(e, i) =>
 			!(
@@ -153,13 +133,32 @@ function around(open: OpenElements): OpenElement[] {
 }
 
 /**
- * Why the browser does not leave an element where it is written; null where it does, or may. `attrs`
- * as for `start`.
+ * Why the browser does not leave an element where it is written; null where it does, or may. `type`
+ * is its attribute, null where that is not known. `unknown` is where among the open elements others
+ * that are not known may be: before all of them, for what a component may be placed in; null for
+ * nowhere.
  */
 export function strays(
 	open: OpenElements,
 	tag: string,
-	attrs: ReadonlyMap<string, string | null>,
+	type: string | null | undefined,
+	unknown: number | null = null,
+): Stray | null {
+	const stray = strayIn(open, tag, type);
+	if (stray === null || unknown === null) return stray;
+	// With a table anywhere around it, but outside a `<template>`, the browser makes a part of one.
+	const isSure =
+		stray.from === null
+			? open.slice(unknown).some(isTemplate)
+			: open.indexOf(stray.from) >= unknown;
+	return isSure ? stray : null;
+}
+
+/** The same, where all the elements around it are known. */
+function strayIn(
+	open: OpenElements,
+	tag: string,
+	type: string | null | undefined,
 ): Stray | null {
 	const inside = around(open);
 	const current = inside.at(-1);
@@ -174,14 +173,10 @@ export function strays(
 	};
 
 	if (!takesHtml(current, tag))
-		return BREAKOUT_TAGS.has(tag)
-			? ends(
-					inside.findLastIndex(
-						(e) => e.ns === "html" || e.takes === "html" || e.takes === "text",
-					) + 1,
-				)
-			: null;
+		return BREAKOUT_TAGS.has(tag) ? ends(leave(inside).length) : null;
 	const isPart = TABLE_PARTS.includes(tag);
+	// What ended the table it is written in is reported.
+	if (isPart && open.some((e) => e.isEnded && isHtml(e, "table"))) return null;
 	// In one that is not where it is written either, the parser may read these as in a table still.
 	if (
 		(isPart || ["form", "input", "select", "table"].includes(tag)) &&
@@ -198,7 +193,7 @@ export function strays(
 		refused !== -1 &&
 		(tag === "select" ||
 			// In a `<template>`, the browser makes a form in a form.
-			(tag === "form" && !inside.some((e) => isHtml(e, "template"))))
+			(tag === "form" && !inside.some(isTemplate)))
 	)
 		return { how: "drops", from: open[refused] as OpenElement };
 
@@ -206,26 +201,23 @@ export function strays(
 	if (current !== undefined && parts !== undefined) {
 		if (parts.includes(tag)) return null;
 		if (["script", "style", "template", "form"].includes(tag)) return null;
-		const type = attrs.get("type");
 		if (tag === "input" && (type === null || type?.toLowerCase() === "hidden"))
 			return null;
 		if (!isPart && tag !== "table") return { how: "moves", from: current };
 		if (tag === "tr") return ends(inside.length - 1);
 		// A table ends the one it is in, and another part the part of it that is outermost.
 		const table = inside.findLastIndex((e) => isHtml(e, "table", "template"));
-		const isTable =
-			table !== -1 && isHtml(inside[table] as OpenElement, "table");
-		return ends(tag === "table" && isTable ? table : table + 1);
+		const isTable = tag === "table" && inside[table]?.tag === "table";
+		return ends(isTable ? table : table + 1);
 	}
 	if (current !== undefined && isHtml(current, "colgroup"))
 		return tag === "col" || tag === "template" ? null : ends(inside.length - 1);
 	if (isPart) {
-		if (current === undefined) return { how: "drops", from: null };
-		if (isHtml(current, "template")) return null;
+		if (current !== undefined && isTemplate(current)) return null;
 		const cell = last(["caption", "td", "th"], (e) =>
 			isHtml(e, "table", "template"),
 		);
-		return cell === -1 ? { how: "drops", from: current } : ends(cell);
+		return cell === -1 ? { how: "drops", from: null } : ends(cell);
 	}
 
 	/** The elements that the tag ends, by where they are. */

@@ -383,7 +383,7 @@ export async function project(
 						null,
 					)) as Rendered;
 					const found: FoundElements = {
-						isPage: page === true,
+						isPage: page === true && !rendered.isPartial,
 						elements: new Map(),
 					};
 					if (page) combine(rendered, found);

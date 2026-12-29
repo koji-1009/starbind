@@ -3,7 +3,13 @@
 
 import { type Browser, chromium, type Page } from "playwright";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
-import { type OpenElements, start } from "../src/html.ts";
+import {
+	end,
+	ended,
+	type OpenElement,
+	type OpenElements,
+	start,
+} from "../src/html.ts";
 import { strays } from "../src/nesting.ts";
 import { project } from "./project.ts";
 
@@ -138,11 +144,12 @@ const IN_TABLE = ["table", "tbody", "tfoot", "thead", "tr"];
 /**
  * What Chromium makes of the last tag of each chain, each in the one before it: the one it is in,
  * all it is in, by their places in the chain, and whether it makes the one before it. The parts of
- * a table that the parser adds are left out. An `<input>` is of this `type`.
+ * a table that the parser adds are left out. An `<input>` is of this `type`. `isBeside`: the last
+ * tag comes after the end of the one before it, and not in it.
  */
-const chromiumMakes = (chains: string[][], type: string) =>
+const chromiumMakes = (chains: string[][], type: string, isBeside: boolean) =>
 	page.evaluate(
-		([chains, VOID, type]) => {
+		([chains, VOID, type, isBeside]) => {
 			const parser = new DOMParser();
 			const all = (root: ParentNode): Element[] =>
 				[...root.querySelectorAll("*")].flatMap((e) => [
@@ -150,13 +157,13 @@ const chromiumMakes = (chains: string[][], type: string) =>
 					...(e instanceof HTMLTemplateElement ? all(e.content) : []),
 				]);
 			return chains.map((chain) => {
+				const endOf = (tag: string) => (VOID.includes(tag) ? "" : `</${tag}>`);
+				const isClosed = (i: number) => isBeside && i === chain.length - 2;
 				const html = chain.map(
 					(tag, i) =>
-						`<${tag} id=${i}${tag === "input" ? ` type=${type}` : ""}>`,
+						`<${tag} id=${i}${tag === "input" ? ` type=${type}` : ""}>${isClosed(i) ? endOf(tag) : ""}`,
 				);
-				const ends = chain
-					.filter((tag) => !VOID.includes(tag))
-					.map((tag) => `</${tag}>`);
+				const ends = chain.map((tag, i) => (isClosed(i) ? "" : endOf(tag)));
 				const made = all(
 					parser.parseFromString(
 						`<!DOCTYPE html><body>${html.join("")}${ends.reverse().join("")}`,
@@ -183,38 +190,51 @@ const chromiumMakes = (chains: string[][], type: string) =>
 				}
 				return {
 					around,
-					isInOne: made.some(({ id }) => id === `${chain.length - 2}`),
+					isInOne: made.some(
+						({ id }) => id === `${chain.length - (isBeside ? 3 : 2)}`,
+					),
 				};
 			});
 		},
-		[chains, VOID, type] as const,
+		[chains, VOID, type, isBeside] as const,
 	);
 
-/** Those of the chains of which `strays` says otherwise than Chromium does of the last tag. */
-async function unlike(chains: string[][], type = "text"): Promise<string[]> {
-	const made = await chromiumMakes(chains, type);
+/**
+ * Those of the chains of which `strays` says otherwise than Chromium does of the last tag, or where
+ * `start` finds it refused otherwise than without starbindpage.
+ */
+async function unlike(
+	chains: string[][],
+	{ type = "text", isBeside = false } = {},
+): Promise<string[]> {
+	const made = await chromiumMakes(chains, type, isBeside);
 	return chains.flatMap((chain, n) => {
 		const attrs = new Map([["type", type]]);
 		let open: OpenElements = [];
 		let stray: ReturnType<typeof strays> = null;
 		let isInStray = false;
+		let plain: OpenElements = [];
+		let isSame = true;
 		for (const [at, written] of chain.entries()) {
 			const tag = written.toLowerCase();
 			isInStray ||= stray !== null;
-			stray = strays(open, tag, attrs);
-			open = start(open, tag, attrs, false, {
-				at,
-				...(stray && {
-					stray: { how: stray.how, leaves: stray.from?.at },
-				}),
-			}).open;
+			stray = strays(open, tag, type);
+			if (stray?.how === "ends")
+				open = ended(open, open.indexOf(stray.from as OpenElement));
+			const placed = start(open, tag, attrs, false, { at, stray: stray?.how });
+			const alone = start(plain, tag, attrs, false);
+			isSame = placed.refusedIn === alone.refusedIn;
+			const isClosed =
+				isBeside && at === chain.length - 2 && !VOID.includes(tag);
+			open = isClosed ? end(placed.open, tag) : placed.open;
+			plain = isClosed ? end(alone.open, tag) : alone.open;
 		}
 		const real = made[n];
-		const [parent, before] = [chain.at(-2) as string, chain.at(-3)];
+		const within = chain.length - (isBeside ? 3 : 2);
+		const [parent, before] = [chain[within] as string, chain[within - 1]];
 		// The browser ends a <form> in a table at once: what is written in it is in the table.
 		const isFree = parent === "form" && IN_TABLE.includes(before as string);
-		const isLeft =
-			isFree || (real?.isInOne && real.around[0] === `${chain.length - 2}`);
+		const isLeft = isFree || (real?.isInOne && real.around[0] === `${within}`);
 		const isTrue =
 			stray === null
 				? // In one not where it is written, which is reported, it may be missed.
@@ -222,7 +242,9 @@ async function unlike(chains: string[][], type = "text"): Promise<string[]> {
 				: real == null
 					? true
 					: stray.how !== "drops" && !real.around.includes(`${stray.from?.at}`);
-		return isTrue ? [] : [`${chain.join(" > ")}: ${stray?.how ?? "left"}`];
+		return isTrue && isSame
+			? []
+			: [`${chain.join(" > ")}: ${stray?.how ?? "left"}`];
 	});
 }
 
@@ -236,7 +258,7 @@ describe("an element is where it is written, or not, as Chromium has it", () => 
 					(tag) => !VOID.includes(tag) && !TEXT.includes(tag),
 				).flatMap((outer) => TAGS.map((inner) => [...home, outer, inner])),
 			);
-			expect(await unlike(chains, type)).toEqual([]);
+			expect(await unlike(chains, { type })).toEqual([]);
 		},
 	);
 
@@ -245,6 +267,23 @@ describe("an element is where it is written, or not, as Chromium has it", () => 
 			HOLDING.flatMap((b) => [...HOLDING, "hr", "input"].map((c) => [a, b, c])),
 		);
 		expect(await unlike(chains)).toEqual([]);
+	});
+
+	test("each of a few after each other, in one", async () => {
+		const chains = [[], ["table"], ["table", "tr"], ["select"]].flatMap(
+			(home) =>
+				// In SVG and MathML, `<input>` is no void element.
+				HOLDING.flatMap((a) =>
+					[...HOLDING, "hr", ...(/svg|math/.test(a) ? [] : ["input"])].flatMap(
+						(b) => [...HOLDING, "hr", "input"].map((c) => [...home, a, b, c]),
+					),
+				),
+		);
+		const wrong = await unlike(chains, { isBeside: true });
+		// Of a part of a table it may be missed: once a `<template>` has another element, it has none.
+		expect(wrong.filter((w) => !/template > \S+ > \S+: left$/.test(w))).toEqual(
+			[],
+		);
 	});
 
 	test("each in a part of a table that ends the <select> it is written in", async () => {
@@ -324,6 +363,143 @@ describe("what is reported", () => {
 		],
 	])("%s", async (html, problems) => {
 		expect(await reported(html)).toEqual(problems);
+	});
+
+	test.each<[html: string, problems: string[]]>([
+		// What HTML not known, or a component not known, may have around it.
+		["<T><tr><td></td></tr></T>", []],
+		["<div><T><tr><td></td></tr></T></div>", []],
+		["<table><tr><T><div></div></T></tr></table>", []],
+		["<p><T><div></div></T></p>", []],
+		["<form><T><form></form></T></form>", []],
+		["<p>{Astro.props.wrap(<div></div>)}</p>", []],
+		["<div>{Astro.props.wrap(<tr></tr>)}</div>", []],
+		["<Fragment set:html={Astro.props.html} /><tr><td></td></tr>", []],
+		["<div><Fragment set:html={Astro.props.html} /><tr></tr></div>", []],
+		[
+			"<div><Fragment set:html={Astro.props.html} /><Fragment set:html={Astro.props.html} /><tr></tr></div>",
+			[],
+		],
+		["<svg><Fragment set:html={Astro.props.html} /><p></p></svg>", []],
+		// Only in the way that renders it.
+		...[
+			"{Astro.props.a ? <tr></tr> : <Fragment set:html={Astro.props.html} />}",
+			"{Astro.props.a ? <Fragment set:html={Astro.props.html} /> : <tr></tr>}",
+		].map((html): [string, string[]] => [
+			`<div>${html}</div>`,
+			["4: the browser makes no <tr> outside a <table>. Put it in one."],
+		]),
+		// What is around it in that, or once the element that has it has ended.
+		["<T><p><div></div></p></T>", [`4: ${ENDS("div", "p", "page.astro:4")}`]],
+		["<p><T /><div></div></p>", [`4: ${ENDS("div", "p", "page.astro:4")}`]],
+		[
+			"<div><Fragment set:html={Astro.props.html} /></div><tr></tr>",
+			["4: the browser makes no <tr> outside a <table>. Put it in one."],
+		],
+		[
+			"<T><template><div><tr></tr></div></template></T>",
+			["4: the browser makes no <tr> outside a <table>. Put it in one."],
+		],
+	])("beside a component not known: %s", async (html, problems) => {
+		expect(
+			await reported(`---
+const { T } = Astro.props;
+---
+${html}`),
+		).toEqual(problems);
+	});
+
+	test.each<[html: string, problems: string[]]>([
+		// One that ends it is reported, not each after that.
+		[
+			"<p><div></div><section></section><ul></ul></p>",
+			[`1: ${ENDS("div", "p")}`],
+		],
+		[
+			"<ul>{Astro.props.a.map(() => <li><p>x<b><div></div></b><div></div></p></li>)}</ul>",
+			[`1: ${ENDS("div", "p")}`],
+		],
+		[
+			"<p>{Astro.props.a}{Astro.props.b && <div></div>}<ul></ul></p>",
+			["div", "ul"].map((tag) => `1: ${ENDS(tag, "p")}`),
+		],
+		[
+			`<select><input><select id="a"></select></select><label for="a">x</label>`,
+			[`1: ${ENDS("input", "select")}`],
+		],
+		[
+			"<table><tr><table></table><div></div><td></td></tr></table>",
+			[`1: ${ENDS("table", "table")}`],
+		],
+		// In whichever way it renders, and in whichever order these are written.
+		...["<div></div> : <b></b>", "<b></b> : <div></div>"].map(
+			(ways): [string, string[]] => [
+				`<p>{Astro.props.a ? ${ways}}<ul></ul></p>`,
+				["div", "ul"].map((tag) => `1: ${ENDS(tag, "p")}`),
+			],
+		),
+		// The outer one is ended in one of the ways it may render.
+		[
+			"<select>{Astro.props.a && <input>}<select></select></select>",
+			[`1: ${ENDS("input", "select")}`],
+		],
+		// Where the one before it does not end it, both are.
+		[
+			"<table>\n<tr>\n<div></div>\n<div></div></tr></table>",
+			[3, 4].map(
+				(line) =>
+					`${line}: <div> is not in the <tr> at page.astro:2: the browser moves it before the table. Move it out, or into a <td>.`,
+			),
+		],
+	])(
+		"after one that is not where it is written: %s",
+		async (html, problems) => {
+			expect(await reported(html)).toEqual(problems);
+		},
+	);
+
+	test("not of one that ends an element `set:html` leaves open, as HTML may leave out its end tag", async () => {
+		expect(
+			await reported(`<Fragment set:html={"<p>a"} /><div></div>
+<ul><Fragment set:html={"<li>a"} /><li></li></ul>`),
+		).toEqual([]);
+		expect(
+			await reported(`<Fragment set:html={"<form>"} /><form></form>`),
+		).toEqual([
+			"1: the browser makes no <form> in the <form> at page.astro:1. Move it out.",
+		]);
+	});
+
+	test("of a component's part of a table only in a page, as a page's table may be around it", async () => {
+		const ROW = `<form method="post"><tr><td></td></tr></form>`;
+		const of = (page: string) =>
+			astro.references({
+				"Row.astro": ROW,
+				"page.astro": `---\nimport Row from "./Row.astro";\n---\n${page}`,
+			});
+		expect(await of("<table><tbody><Row /></tbody></table>")).toEqual([]);
+		expect(await of("<Row />")).toEqual([
+			"Row.astro:1: the browser makes no <tr> outside a <table>. Put it in one. (in page.astro)",
+		]);
+	});
+
+	test("of a page that is a partial, as of a component: a script puts it in another", async () => {
+		const partial = (value: string) =>
+			reported(`---
+export const partial = ${value};
+---
+<tr><td><label for="none">x</label></td></tr>
+<p><div></div></p>`);
+		const IN_P = `5: ${ENDS("div", "p", "page.astro:5")}`;
+		expect(await partial("true")).toEqual([IN_P]);
+		expect(await partial("import.meta.glob('./*.none') && f()")).toEqual([
+			IN_P,
+		]);
+		expect(await partial("false")).toEqual([
+			IN_P,
+			"4: the browser makes no <tr> outside a <table>. Put it in one.",
+			'warning 4: for on <label> names "none", an id that no element of the page has.',
+		]);
 	});
 
 	test("of a component is in it where it alone decides, else with the page it is placed in", async () => {

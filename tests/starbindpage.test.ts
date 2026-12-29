@@ -171,6 +171,25 @@ describe("what it reports", () => {
 		expect(log).toEqual([]);
 	});
 
+	test("is nothing of a page that is a partial which the page it is put in may make right", async () => {
+		const row = `<tr><td><label for="none">x</label></td></tr>`;
+		await write({
+			"src/pages/index.astro": `---\nexport const partial = true;\n---\n${row}`,
+			"src/components/Form.astro": "",
+		});
+		const log: string[] = [];
+		const reports = () =>
+			build(configOf([starbind(), logging(log, starbindpage())]));
+		await reports();
+		expect(log).toEqual([]);
+		await write({ "src/pages/index.astro": row });
+		await expect(reports()).rejects.toThrow(
+			errorOf([
+				"src/pages/index.astro:1: the browser makes no <tr> outside a <table>. Put it in one.",
+			]),
+		);
+	});
+
 	test("comes beside what starbinddata reports", async () => {
 		await expect(
 			build(

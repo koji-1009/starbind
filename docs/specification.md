@@ -173,7 +173,7 @@ Of some tags in others, the browser makes no element, wherever the component is 
 - a `<frame>` in any element but `<html>`, unless it is in a `<frameset>`;
 - a `<frameset>` in an `<applet>`, `<body>`, `<button>`, `<dd>`, `<dt>`, `<li>`, `<listing>`, `<marquee>`, `<object>`, `<pre>`, `<select>` or `<table>`.
 
-The elements are those the template itself opens. The inner `<form>`'s end tag, and the inner `<select>`'s start tag, end the outer one: the browser makes an element of the next `<form>` or `<select>` in it, whose `id` is no diagnostic.
+The elements are those the template itself opens. The inner `<form>`'s end tag, and the start tag of the inner `<select>`, or of an `<input>` or a part of a table in a `<select>`, end the outer one: the browser makes an element of the next `<form>` or `<select>` in it, whose `id` is no diagnostic.
 
 Not diagnostics:
 

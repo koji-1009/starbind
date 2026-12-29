@@ -28,7 +28,7 @@ export interface RenderedElement extends Place {
 	isCertain: boolean;
 	/**
 	 * What the browser does where it does not leave it in the element it is written in, `from`,
-	 * wherever it renders; null where it may. `from` is null for a part of a table in nothing.
+	 * wherever it renders; null where it may. `from` is null for a part of a table outside one.
 	 */
 	stray: { how: "ends" | "moves" | "drops"; from: Place | null } | null;
 	/** Whether a template of the project writes it as an element: not what `set:html` renders. */
@@ -258,7 +258,7 @@ function strayed(
 	tag: string,
 	{ how, from }: NonNullable<RenderedElement["stray"]>,
 ): string {
-	if (from === null || (how === "drops" && tag !== "form" && tag !== "select"))
+	if (from === null)
 		return `the browser makes no <${tag}> outside a <table>. Put it in one.`;
 	const at = `the <${from.tag}> at ${from.name}:${from.line}`;
 	switch (how) {

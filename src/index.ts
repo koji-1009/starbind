@@ -504,7 +504,8 @@ export default function starbind(): AstroIntegration {
 				elements.delete(of);
 				let diagnostics: BindingDiagnostic[] = [];
 				if (rendered.html !== null) {
-					const inIt = finding(true);
+					// A script puts a partial in another page.
+					const inIt = finding(!rendered.isPartial);
 					const combined = combine(rendered, inIt);
 					keep(of, rendered, inIt);
 					diagnostics = repeatedIds(combined, "page", counted, relFromRoot);

@@ -79,14 +79,8 @@ export function refusing(open: OpenElements, tag: string): number {
 			return form > last((t) => t === "template") ? form : -1;
 		}
 		case "select": {
-			const select = last((t) => t === tag);
-			// In a table, which may be the page's, a part of it closes the `<select>` it is in.
-			const end = open.findLastIndex(
-				(e) =>
-					SCOPE_ENDS[e.ns].has(e.tag) ||
-					(e.ns === "html" && TABLE_PARTS.includes(e.tag)),
-			);
-			return select > end ? select : -1;
+			const select = selectIn(open);
+			return open[select]?.isEnded ? -1 : select;
 		}
 		case "head":
 		case "frame":
@@ -98,6 +92,15 @@ export function refusing(open: OpenElements, tag: string): number {
 		default:
 			return -1;
 	}
+}
+
+/** Where among the open elements the `<select>` is that the parser finds in scope; -1 for none. */
+function selectIn(open: OpenElements): number {
+	const select = open.findLastIndex(
+		(e) => e.ns === "html" && e.tag === "select",
+	);
+	const end = open.findLastIndex((e) => SCOPE_ENDS[e.ns].has(e.tag));
+	return select > end ? select : -1;
 }
 
 /** Whether an element after the open ones is of a `<form>` they have open, as its button is. */
@@ -123,12 +126,18 @@ export function asRead(text: string): string {
 	return text.replace(/\r\n?/g, "\n").replaceAll("\0", "\uFFFD");
 }
 
+/**
+ * What the browser does where it does not leave an element in the one it is written in: it `ends`
+ * that one, `moves` the element before the table, or makes none of it.
+ */
+export type StrayHow = "ends" | "moves" | "drops";
+
 /** Where an element is written, for starbindpage. */
 export interface Written {
 	/** Where its tag starts. */
-	at?: number;
-	/** Where the browser does not leave it there (`strays`): how, and the tag of what it leaves. */
-	stray?: { how: "ends" | "moves" | "drops"; leaves: number | undefined };
+	at?: number | undefined;
+	/** Where the browser does not leave it there (`strays`). */
+	stray?: StrayHow | undefined;
 }
 
 /** An element the parser has open. */
@@ -142,10 +151,16 @@ export interface OpenElement extends Written {
 	 * (`<mi>`); `annotation`, as MathML but `<svg>` (`<annotation-xml>`).
 	 */
 	takes: "html" | "text" | "annotation" | null;
+	/** Whether a tag in it has ended it: it is kept for its end tag, and holds nothing more. */
+	isEnded?: true;
 }
 
 /** The open elements, outermost first. Below them is the HTML element the template is in. */
 export type OpenElements = readonly OpenElement[];
+
+/** The open elements once a tag has ended the one at `from`, and with it those in it. */
+export const ended = (open: OpenElements, from: number): OpenElements =>
+	open.map((e, i) => (i < from ? e : { ...e, isEnded: true }));
 
 /**
  * What a start tag makes: the element's tag name and namespace, the open elements after it, the
@@ -253,7 +268,7 @@ export const BREAKOUT_TAGS: ReadonlySet<string> = new Set([
 const FONT_BREAKOUT_ATTRS = ["color", "face", "size"];
 
 /** The open elements once a tag has closed the SVG and MathML ones up to one whose content is HTML. */
-function leave(open: OpenElements): OpenElements {
+export function leave(open: OpenElements): OpenElements {
 	const kept = open.findLastIndex(
 		(e) => e.ns === "html" || e.takes === "html" || e.takes === "text",
 	);
@@ -344,14 +359,14 @@ export function takesHtml(
 /**
  * The element a start tag makes. `written`, its name, is in lower case, and `attrs` maps the
  * names of its attributes, in lower case, to their values as written (null when set at run time).
- * `place` is kept with the element it opens.
+ * `at` and `stray` are kept with the element it opens.
  */
 export function start(
 	open: OpenElements,
 	written: string,
 	attrs: ReadonlyMap<string, string | null>,
 	selfClosing: boolean,
-	place: Written = {},
+	{ at, stray }: Written = {},
 ): Placed {
 	let tag = written;
 	let rest = open;
@@ -367,7 +382,8 @@ export function start(
 				tag: name,
 				ns,
 				takes: takes(name, ns, attrs),
-				...place,
+				at,
+				stray,
 			};
 			return {
 				tag: name,
@@ -381,20 +397,26 @@ export function start(
 	}
 	// The parser reads `<image>` as `<img>`, but in SVG and MathML.
 	if (tag === "image") tag = "img";
+	// An `<input>` ends the `<select>` it is in, and so does a part of a table in a table, which may
+	// be the page's.
+	if (tag === "input" || TABLE_PARTS.includes(tag)) {
+		const select = refusing(rest, "select");
+		if (select !== -1) rest = ended(rest, select);
+	}
 	const ns: Namespace =
 		tag === "svg" ? "svg" : tag === "math" ? "mathml" : "html";
-	const at = refusing(open, tag);
-	if (at !== -1)
+	const refused = refusing(open, tag);
+	if (refused !== -1)
 		return {
 			tag,
 			ns,
 			// A second `<select>` closes the first.
-			open: tag === "select" ? open.slice(0, at) : rest,
-			refusedIn: (open[at] as OpenElement).tag,
+			open: tag === "select" ? open.slice(0, refused) : rest,
+			refusedIn: (open[refused] as OpenElement).tag,
 			droppable: true,
 		};
 	const closed = ns === "html" ? VOID_ELEMENTS.has(tag) : selfClosing;
-	const element = { tag, ns, takes: null, ...place };
+	const element = { tag, ns, takes: null, at, stray };
 	return {
 		tag,
 		ns,
@@ -419,9 +441,11 @@ export function end(before: OpenElements, tag: string): OpenElements {
 		if (element.tag.toLowerCase() === tag) return open.slice(0, i);
 	}
 	const i =
-		tag === "form" || tag === "select"
+		tag === "form"
 			? refusing(open, tag)
-			: open.findLastIndex((e) => e.ns === "html" && e.tag === tag);
+			: tag === "select"
+				? selectIn(open)
+				: open.findLastIndex((e) => e.ns === "html" && e.tag === tag);
 	if (i === -1) return open;
 	return tag === "form" ? open.toSpliced(i, 1) : open.slice(0, i);
 }

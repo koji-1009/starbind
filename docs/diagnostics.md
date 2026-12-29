@@ -206,13 +206,19 @@ The browser's HTML parser does not let every element be in every other. It says 
 - `the browser makes no <form> in the <form> at src/pages/index.astro:7. Move it out.` The same for a `<select>` in a `<select>`.
 - `the browser makes no <tr> outside a <table>. Put it in one.` The same for the other parts of a table. A component that is one is not reported on its own, only on a page that places it outside a table.
 
-What is in an element the browser makes none of is not reported again. Nor is one that the parser may read otherwise: an `<input>` in a table whose `type` is not known, which may be `hidden`, or what comes after [unknown HTML](guide.md#elements-after-unknown-html) that may have opened an element around it.
+What is in an element the browser makes none of is not reported again, nor is what comes after an element that has ended the one both are written in: of `<p><div></div><ul></ul></p>`, the `<div>` is reported. Nor is one that the parser may read otherwise:
+
+- an `<input>` in a table whose `type` is not known, which may be `hidden`;
+- what is given to a component or a function that is not known (`{items.map((item) => <tr>…</tr>)}`), of what is around that: it may put it in another element;
+- what comes after a `set:html` that is not known, of what is around it: it may leave another element open;
+- one that ends an element `set:html` renders, as HTML may leave out its end tag.
 
 ### What is not certain
 
 - An element that may not render is reported where it is wrong whenever it does: `{open && <form><button popovertarget="menu">…</button></form>}`.
 - An attribute whose value is not a [build-time constant](guide.md#build-time-constants), or that a spread not known may set, is not reported on. Nor is what is written in HTML (`set:html`), or by a package's component; both count as elements that others name.
 - An element named that may not render is reported only where no other can have its id instead: on a page with no [unknown HTML](guide.md#elements-after-unknown-html), id or attributes, and no `server:defer`.
+- A page that exports `partial`, unless as `false`, is checked as a component is: a script puts it in another page, whose elements may be around it and have the ids it names.
 - In a `<template>`, an element is of no form outside it, and nothing outside it names one inside. What one in it names is in the same `<template>`, or in the page, where a script puts its content; nothing is reported by an element of another `<template>`, which a script may not put there.
 
 ## Reported by Astro

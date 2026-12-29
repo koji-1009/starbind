@@ -6,6 +6,7 @@ import { resolveDomType, toCamelCaseIdentifier } from "./dom-types.ts";
 import {
 	asRead,
 	end,
+	ended,
 	endTagStart,
 	holdsText,
 	isBoundary,
@@ -99,6 +100,17 @@ const UNKNOWN: State[] = [
 	[{ tag: "", ns: "mathml" as const, takes: null }],
 ].map((open) => ({ open, text: null, tail: [], lost: true }));
 
+/** Whether an open element stands for any, as in `UNKNOWN`. */
+const isAny = (e: OpenElement | undefined) => e?.tag === "";
+
+/** The open elements with one that stands for those that HTML not known may leave open in them. */
+function withAny(open: OpenElements): OpenElements {
+	const last = open.at(-1);
+	if (isAny(last)) return open;
+	const { ns, takes } = last ?? { ns: "html" as const, takes: null };
+	return [...open, { tag: "", ns, takes }];
+}
+
 function distinct(states: State[]): State[] {
 	return [
 		...new Map(states.map((state) => [JSON.stringify(state), state])).values(),
@@ -174,6 +186,11 @@ interface Walking {
 	forks: Region[];
 	hole: number;
 	instances: number[];
+	/**
+	 * Where the tags start of the elements in which it may be in others that are not known: what a
+	 * component or a function not known puts it in; undefined for in none.
+	 */
+	within: ReadonlySet<number | undefined>;
 }
 
 /** One element with an id, before elements with the same id are merged. */
@@ -210,21 +227,26 @@ interface Occurrence {
 	made: boolean;
 }
 
-/** Where an element is written: its module, and where its tag, or its `{…}`, starts in the source. */
-interface Source {
-	tag: string;
-	module: Module;
-	at: number;
-}
-
 /** An element, with an id or without, for what is checked of a page (`pageOf`). */
 interface Found
-	extends Source,
-		Omit<RenderedElement, "stray" | "isReported" | "name" | "line"> {
+	extends Omit<RenderedElement, "stray" | "isReported" | "name" | "line"> {
+	/** The module that writes it, and where its tag, or the `{…}` it is of, starts in the source. */
+	module: Module;
+	at: number;
 	/** Whether `set:html` renders it. */
 	isRaw: boolean;
-	stray: { how: Stray["how"]; from: Source | null } | null;
+	/** Why it is not where it is written, in the first state that has it elsewhere. */
+	stray: { how: Stray["how"]; from: Found | null } | null;
+	/** What others have ended around it in each state that has no such reason; null for no state. */
+	ended: (Found | undefined)[] | null;
 }
+
+/** Why an element is not where it is written, in every state; null where it may be. */
+const strayOf = ({ stray, ended }: Found): Found["stray"] =>
+	ended === null ||
+	(stray?.how === "ends" && ended.includes(stray.from as Found))
+		? stray
+		: null;
 
 /** The elements a check reads besides those it binds. */
 export interface FoundElements {
@@ -359,8 +381,8 @@ function read(rendered: Rendered, isPage: boolean, found?: FoundElements) {
 		inline.slice(firstAfter(from), firstAfter(to - 1));
 
 	/** The mark of an element written in a template. */
-	const siteOf = (start: number) =>
-		marksIn(start - 1, start + 1).find((m) => m.kind === "e");
+	const siteOf = (tag: Tag) =>
+		marksIn(tag.start - 1, tag.start + 1).find((m) => m.kind === "e");
 	/** Whether a mark in a tag is of a spread not known. */
 	const isSpread = (m: Mark) =>
 		m.kind === "u" && renderer.holes[m.n]?.attribute === null;
@@ -396,7 +418,7 @@ function read(rendered: Rendered, isPage: boolean, found?: FoundElements) {
 	): Occurrence | null => {
 		const id = tag.attrs.find((a) => a.name === "id");
 		if (id === undefined || id.text === null) return null;
-		const site = siteOf(tag.start);
+		const site = siteOf(tag);
 		// An element written in the template: a spread before its id may set the id the
 		// browser keeps.
 		if (site !== undefined && marks.some((m) => isSpread(m) && m.at < id.start))
@@ -477,16 +499,15 @@ function read(rendered: Rendered, isPage: boolean, found?: FoundElements) {
 
 	/**
 	 * An element as it is first read; each state that reads it then settles `isInForm`,
-	 * `template`, `isCertain`, and whether it is a `stray`.
+	 * `template`, `isCertain`, `stray` and `ended`.
 	 */
 	const element = (
 		tag: Tag,
 		placed: Placed,
 		marks: Mark[],
 		ctx: Walking,
-		stray: Stray | null,
 	): Found => {
-		const site = siteOf(tag.start);
+		const site = siteOf(tag);
 		const id = idOf(tag, marks);
 		const attributes = new Map(
 			[...attributesOf(tag, marks)].map(([name, text]) => [
@@ -506,10 +527,8 @@ function read(rendered: Rendered, isPage: boolean, found?: FoundElements) {
 			template: undefined,
 			isCertain: !ctx.maybe && ctx.forks.length === 0,
 			isRaw: ctx.raw,
-			stray: stray && {
-				how: stray.how,
-				from: stray.from && (foundOf(stray.from) as Found),
-			},
+			stray: null,
+			ended: null,
 			...writtenAt(site, ctx.hole),
 		};
 	};
@@ -574,7 +593,7 @@ function read(rendered: Rendered, isPage: boolean, found?: FoundElements) {
 		const cdataIn = (elements: OpenElements) =>
 			(elements.at(-1)?.ns ?? "html") !== "html";
 		/** What the browser does of the tag last read, where it does not leave it where it is written. */
-		let stray: Stray | null = null;
+		let stray: Found["stray"] = null;
 		/**
 		 * Reads a tag, which starts at `from`: the elements open after it, and the element whose
 		 * content is text it opens.
@@ -595,14 +614,27 @@ function read(rendered: Rendered, isPage: boolean, found?: FoundElements) {
 			const attrs = attributesOf(tag, marks);
 			let written: Written | undefined;
 			if (found) {
-				// One not known may be hidden, which the browser leaves in a table.
-				if (!attrs.has("type") && mayHaveMore(marks)) attrs.set("type", null);
-				stray = strays(open, tag.name, attrs);
-				// Nor is it decided what a component is placed in, or what HTML not known leaves open.
-				if (stray?.from ? !foundOf(stray.from) : !found.isPage) stray = null;
+				const { within } = ctx;
+				const last = open.findLastIndex((e) => isAny(e) || within.has(e.at));
+				const isKnown = last === -1 && !lost && !within.has(undefined);
+				const strayed = strays(
+					open,
+					tag.name,
+					attrs.has("type") || !mayHaveMore(marks) ? attrs.get("type") : null,
+					isKnown ? null : last + 1,
+				);
+				const left = strayed?.from && foundOf(strayed.from);
 				written = { at: from };
-				if (stray !== null)
-					written.stray = { how: stray.how, leaves: stray.from?.at };
+				stray = null;
+				if (strayed !== null && left !== undefined) {
+					const { how } = strayed;
+					written.stray = how;
+					if (how === "ends")
+						open = ended(open, open.indexOf(strayed.from as OpenElement));
+					// HTML may leave out the end tag of the last element `set:html` renders.
+					if (how !== "ends" || !(left as Found).isRaw)
+						stray = { how, from: left };
+				}
 			}
 			const placed = start(open, tag.name, attrs, tag.selfClosing, written);
 			open = placed.open;
@@ -663,14 +695,18 @@ function read(rendered: Rendered, isPage: boolean, found?: FoundElements) {
 			if (placed === null) continue;
 			if (found && (stray !== null || placed.refusedIn === null)) {
 				const e =
-					found.elements.get(tag.start) ??
-					element(tag, placed, marks, ctx, stray);
+					found.elements.get(tag.start) ?? element(tag, placed, marks, ctx);
 				found.elements.set(tag.start, e);
 				count(read.elements, e);
-				if (stray === null) e.stray = null;
+				e.stray ??= stray;
+				if (stray === null) {
+					const now = open.filter((o) => o.isEnded).map(foundOf);
+					e.ended = e.ended?.filter((o) => now.includes(o)) ?? now;
+				}
 				e.isInForm &&= isInForm(open);
 				e.template ??= template?.at;
-				e.isCertain &&= !lost;
+				// What a component is placed in may have the browser make none of it.
+				e.isCertain &&= !lost && (found.isPage || !placed.droppable);
 			}
 			if (template !== undefined || ctx.raw) continue;
 			let o = occurrences.get(tag.start);
@@ -716,6 +752,9 @@ function read(rendered: Rendered, isPage: boolean, found?: FoundElements) {
 			}
 			if (item.kind === "x") {
 				if (!isPage || states.some((s) => s.tail.length > 0)) states = UNKNOWN;
+				// Of elements not where they are written, what `set:html` renders may leave some open.
+				else if (found && (renderer.holes[ctx.hole] as Hole).isHtml)
+					states = states.map((s) => ({ ...s, open: withAny(s.open) }));
 				continue;
 			}
 			// Text not known, which Astro escapes, makes no markup, but may finish what is not.
@@ -729,7 +768,9 @@ function read(rendered: Rendered, isPage: boolean, found?: FoundElements) {
 				// each time open again. Each time it may close one more of the elements open
 				// before it; past that, what it leaves open keeps changing, and where the browser
 				// is after it the build does not decide.
-				const maybe = { ...ctx, maybe: true };
+				const innermost = states.map((s) => s.open.at(-1)?.at);
+				const within = new Set([...ctx.within, ...innermost]);
+				const maybe = { ...ctx, maybe: true, within };
 				const passes = Math.max(...states.map((s) => s.open.length)) + 1;
 				let entering = states;
 				for (let pass = 1; ; pass++) {
@@ -789,6 +830,8 @@ function read(rendered: Rendered, isPage: boolean, found?: FoundElements) {
 			forks: [],
 			hole: -1,
 			instances: [],
+			// Nor is it known what a component is placed in.
+			within: new Set(found?.isPage ? [] : [undefined]),
 		},
 	);
 	// In the order of the template: states read its parts in other orders.
@@ -812,25 +855,38 @@ export function pageOf(
 	{ isPage, elements }: FoundElements,
 	fileOf: (module: Module) => { name: string; isOwn: boolean },
 ): RenderedPage {
-	const placeOf = ({ tag, module, at }: Source) => ({
+	// Of the many elements of a page, few are of another module.
+	const files = new Map<Module, ReturnType<typeof fileOf>>();
+	const fileIn = (module: Module) => {
+		const file = files.get(module) ?? fileOf(module);
+		files.set(module, file);
+		return file;
+	};
+	const placeOf = ({ tag, module, at }: Found) => ({
 		tag,
-		name: fileOf(module).name,
+		name: fileIn(module).name,
 		line: line({ module, at, lines: 0 }),
 	});
 	return {
-		name: fileOf(own).name,
+		name: fileIn(own).name,
 		elements: [...elements]
-			.filter(([, element]) => isRead(element))
 			.sort(([a], [b]) => a - b)
-			.map(([, { isRaw, module, at, stray, ...element }]) => ({
-				...element,
-				...placeOf({ tag: element.tag, module, at }),
-				stray: stray && {
-					how: stray.how,
-					from: stray.from && placeOf(stray.from),
-				},
-				isReported: fileOf(module).isOwn && !isRaw,
-			})),
+			.map(([, found]) => ({ found, stray: strayOf(found) }))
+			.filter(({ found: { attributes }, stray }) =>
+				isRead({ attributes, stray }),
+			)
+			.map(({ found, stray }) => {
+				const { isRaw, module, at, ended, ...element } = found;
+				return {
+					...element,
+					...placeOf(found),
+					stray: stray && {
+						how: stray.how,
+						from: stray.from && placeOf(stray.from),
+					},
+					isReported: fileIn(module).isOwn && !isRaw,
+				};
+			}),
 		isWhole:
 			isPage &&
 			!hasUnknown(html) &&
