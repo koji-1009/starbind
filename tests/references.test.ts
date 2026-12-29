@@ -52,6 +52,8 @@ async function clicked(html: string): Promise<string[]> {
 
 const IN_FORM = (attribute: string, tag = "button") =>
 	`${attribute} on <${tag}> has no effect in a form, where only a button of type="button" acts on what it names. Write type="button".`;
+const NONE = (attribute: string, tag: string, id: string) =>
+	`${attribute} on <${tag}> names "${id}", an id that no element of the page has.`;
 const NO_POPOVER =
 	'<div id="plain"> at page.astro:5 has no popover attribute. Add popover to it.';
 const NO_DIALOG = (tag: string, line: number) =>
@@ -133,7 +135,9 @@ describe("a button that names another element", () => {
 		[
 			`<form><button id="b" form="plain" popovertarget="popover">x</button></form>`,
 			["popover popover"],
-			[],
+			[
+				'1: form="plain" leaves <button> in no form: <div id="plain"> at page.astro:5 is no <form>. Name one.',
+			],
 		],
 		[
 			`<form></form><button id="b" popovertarget="popover">x</button>`,
@@ -277,11 +281,10 @@ const Box = "div";
 		]);
 	});
 
-	test("an id no element has, or that one of the right kind may have", async () => {
+	test("no id, or one that an element of the right kind may have", async () => {
 		expect(
 			await reported(`<button popovertarget="b">x</button>
 {Astro.props.b ? <div id="b"></div> : <div id="b" popover></div>}
-<button popovertarget="none">x</button>
 <button popovertarget="">x</button>`),
 		).toEqual([]);
 	});
@@ -395,6 +398,7 @@ test("the content of a <template> is not what an element outside it names, but i
 	).toEqual([
 		'2: popovertarget="row" does nothing: <p id="row"> at page.astro:2 has no popover attribute. Add popover to it.',
 		`2: ${IN_FORM("popovertarget")}`,
+		`warning 3: ${NONE("popovertarget", "button", "p")}`,
 	]);
 });
 
@@ -415,6 +419,101 @@ test("one in a <template> names one in it, or in the page, but none of another <
 			`${IN_ONE}\n${OTHERS}<template><p id="p" popover></p></template>`,
 		),
 	).toEqual([`1: ${IN_FORM("popovertarget")}`]);
+});
+
+describe("an element that names another", () => {
+	/** What Chromium makes of the element `#b`: its label's control, its form and its list. */
+	const made = async (html: string) => {
+		await page.setContent(`<!DOCTYPE html><body>${html}`);
+		return page.evaluate(() => {
+			const b = document.querySelector("#b") as HTMLInputElement &
+				HTMLLabelElement;
+			return [b.control, b.form, b.list].map((e) => e?.id).filter(Boolean);
+		});
+	};
+
+	test.each<[html: string, names: string[], problems: string[]]>([
+		[`<label id="b" for="a">x</label><input id="a">`, ["a"], []],
+		[`<label id="b" for="a">x</label><select id="a"></select>`, ["a"], []],
+		[
+			`<label id="b" for="a">x</label><div id="a"></div>`,
+			[],
+			[
+				'1: for="a" on <label> labels nothing: <div id="a"> at page.astro:1 takes no label. Name a control, such as an <input>.',
+			],
+		],
+		[
+			`<label id="b" for="a">x</label><input id="a" type="HIDDEN">`,
+			[],
+			[
+				'1: for="a" on <label> labels nothing: <input id="a"> at page.astro:1 takes no label. Name a control, such as an <input>.',
+			],
+		],
+		[
+			`<label id="b" for="a">x</label><svg><input id="a" /></svg>`,
+			[],
+			[
+				'1: for="a" on <label> labels nothing: <input id="a"> at page.astro:1 takes no label. Name a control, such as an <input>.',
+			],
+		],
+		// It may be one a script defines as a control.
+		[`<label id="b" for="a">x</label><x-field id="a"></x-field>`, [], []],
+		[`<form id="f"></form><input id="b" form="f">`, ["f"], []],
+		[
+			`<div id="f"></div><form id="g"><input id="b" form="f"></form>`,
+			[],
+			[
+				'1: form="f" leaves <input> in no form: <div id="f"> at page.astro:1 is no <form>. Name one.',
+			],
+		],
+		[`<input id="b" list="l"><datalist id="l"></datalist>`, ["l"], []],
+		[
+			`<input id="b" list="l"><ul id="l"></ul>`,
+			[],
+			[
+				'1: list="l" on <input> suggests nothing: <ul id="l"> at page.astro:1 is no <datalist>. Name one.',
+			],
+		],
+		// An attribute that names nothing on this element.
+		[`<div id="b" form="p" list="p" for="p"></div><p id="p"></p>`, [], []],
+	])("%s", async (html, names, problems) => {
+		expect(await made(html)).toEqual(names);
+		expect(await reported(html)).toEqual(problems);
+	});
+
+	test("by an id that no element of the page has is warned of", async () => {
+		expect(
+			await reported(`<button popovertarget="a">x</button>
+<button commandfor="a" command="--b">x</button>
+<label for="a">x</label>
+<input form="a" list="b">
+<p aria-labelledby=" a  p " aria-describedby="b" id="p"></p>
+<table><tr><td headers="a">x</td></tr></table>
+<svg aria-labelledby="a"></svg>`),
+		).toEqual([
+			`warning 1: ${NONE("popovertarget", "button", "a")}`,
+			`warning 2: ${NONE("commandfor", "button", "a")}`,
+			`warning 3: ${NONE("for", "label", "a")}`,
+			`warning 4: ${NONE("form", "input", "a")}`,
+			`warning 4: ${NONE("list", "input", "b")}`,
+			`warning 5: ${NONE("aria-labelledby", "p", "a")}`,
+			`warning 5: ${NONE("aria-describedby", "p", "b")}`,
+			`warning 6: ${NONE("headers", "td", "a")}`,
+			`warning 7: ${NONE("aria-labelledby", "svg", "a")}`,
+		]);
+	});
+
+	test("but not where an element in SVG or in a <template> has it, or one not known may", async () => {
+		const LABEL = `<p aria-labelledby="a"></p>`;
+		expect(
+			await reported(`${LABEL}<svg><title id="a">t</title></svg>`),
+		).toEqual([]);
+		expect(
+			await reported(`${LABEL}<template><p id="a"></p></template>`),
+		).toEqual([]);
+		expect(await reported(`${LABEL}<svg {...Astro.props.icon} />`)).toEqual([]);
+		expect(await astro.references({ "A.astro": LABEL })).toEqual([]);
+	});
 });
 
 describe("components", () => {
@@ -454,7 +553,7 @@ import Form from "./Form.astro";
 				"page.astro": `---
 import Both from "./Both.astro";
 ---
-<Both /><Both />`,
+<Both /><Both /><p id="menu" popover></p>`,
 			}),
 		).toEqual([`Form.astro:1: ${IN_FORM("popovertarget")}`]);
 	});
@@ -467,7 +566,8 @@ import Both from "./Both.astro";
 				"page.astro": `---
 import C from "./${name}.astro";
 ---
-<form><C><button popovertarget="popover">x</button></C></form>`,
+<form><C><button popovertarget="popover">x</button></C></form>
+<p id="popover" popover></p>`,
 			});
 		expect(await passedTo("Row")).toEqual([]);
 		expect(await passedTo("Box")).toEqual([
@@ -494,13 +594,18 @@ test("each kind of report is turned off alone", async () => {
 <button popovertarget="plain">x</button>
 <button commandfor="dialog" command="open">x</button>
 <button commandfor="dialog">x</button>
+<label for="none">x</label>
+<p><div></div></p>
 ${TARGETS}`,
 	};
 	const lines = async (checks: Parameters<typeof astro.references>[1]) =>
-		(await astro.references(files, checks)).map((p) => p.split(":")[0]);
-	const ALL = { buttonType: true, target: true, command: true };
-	expect(await lines(ALL)).toEqual(["1", "2", "3", "4"]);
-	expect(await lines({ ...ALL, buttonType: false })).toEqual(["2", "3", "4"]);
-	expect(await lines({ ...ALL, target: false })).toEqual(["1", "3", "4"]);
-	expect(await lines({ ...ALL, command: false })).toEqual(["1", "2"]);
+		(await astro.references(files, checks))
+			.map((p) => p.split(":")[0]?.replace("warning ", ""))
+			.sort();
+	expect(await lines({})).toEqual(["1", "2", "3", "4", "5", "6"]);
+	expect(await lines({ buttonType: false })).toEqual(["2", "3", "4", "5", "6"]);
+	expect(await lines({ target: false })).toEqual(["1", "3", "4", "5", "6"]);
+	expect(await lines({ command: false })).toEqual(["1", "2", "5", "6"]);
+	expect(await lines({ missing: false })).toEqual(["1", "2", "3", "4", "6"]);
+	expect(await lines({ nesting: false })).toEqual(["1", "2", "3", "4", "5"]);
 });

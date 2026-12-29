@@ -4,7 +4,7 @@
 import type { Namespace } from "./dom-types.ts";
 
 /** The parts of a table, which the parser ignores outside one. */
-const TABLE_PARTS = [
+export const TABLE_PARTS: readonly string[] = [
 	"caption",
 	"col",
 	"colgroup",
@@ -43,7 +43,7 @@ const DROPPABLE: ReadonlySet<string> = new Set([
  * standard's "has an element in scope"), but those in a table and `<html>`: a `<select>` opened
  * around one is not found in it.
  */
-const SCOPE_ENDS: Readonly<Record<Namespace, ReadonlySet<string>>> = {
+export const SCOPE_ENDS: Readonly<Record<Namespace, ReadonlySet<string>>> = {
 	html: new Set(["applet", "marquee", "object", "table", "template"]),
 	mathml: new Set(["mi", "mo", "mn", "ms", "mtext", "annotation-xml"]),
 	svg: new Set(["foreignObject", "desc", "title"]),
@@ -70,7 +70,7 @@ const BODY_ONLY: ReadonlySet<string> = new Set([
  * wherever the component is placed; -1 when there is none. An end tag of a `<form>` or `<select>`
  * closes that one. A `<template>`'s content has forms of its own.
  */
-function refusing(open: OpenElements, tag: string): number {
+export function refusing(open: OpenElements, tag: string): number {
 	const last = (is: (tag: string) => boolean) =>
 		open.findLastIndex((e) => e.ns === "html" && is(e.tag));
 	switch (tag) {
@@ -118,8 +118,16 @@ export function asRead(text: string): string {
 	return text.replace(/\r\n?/g, "\n").replaceAll("\0", "\uFFFD");
 }
 
+/** Where an element is written, for starbindpage. */
+export interface Written {
+	/** Where its tag starts. */
+	at?: number;
+	/** Where the browser does not leave it there (`strays`): how, and the tag of what it leaves. */
+	stray?: { how: "ends" | "moves" | "drops"; leaves: number | undefined };
+}
+
 /** An element the parser has open. */
-interface OpenElement {
+export interface OpenElement extends Written {
 	/** The tag name the element has: `div`, `foreignObject`. */
 	tag: string;
 	ns: Namespace;
@@ -129,8 +137,6 @@ interface OpenElement {
 	 * (`<mi>`); `annotation`, as MathML but `<svg>` (`<annotation-xml>`).
 	 */
 	takes: "html" | "text" | "annotation" | null;
-	/** Where its tag starts, for starbindpage. */
-	at?: number | undefined;
 }
 
 /** The open elements, outermost first. Below them is the HTML element the template is in. */
@@ -193,7 +199,7 @@ const SVG_TAG_NAMES = new Map(
 );
 
 /** HTML tags that end SVG and MathML (`<font>` with these attributes). */
-const BREAKOUT_TAGS = new Set([
+export const BREAKOUT_TAGS: ReadonlySet<string> = new Set([
 	"b",
 	"big",
 	"blockquote",
@@ -313,7 +319,10 @@ function takes(
 }
 
 /** Whether a start tag in this element is parsed as HTML. */
-function takesHtml(element: OpenElement | undefined, tag: string): boolean {
+export function takesHtml(
+	element: OpenElement | undefined,
+	tag: string,
+): boolean {
 	if (element === undefined || element.ns === "html") return true;
 	switch (element.takes) {
 		case "html":
@@ -330,14 +339,14 @@ function takesHtml(element: OpenElement | undefined, tag: string): boolean {
 /**
  * The element a start tag makes. `written`, its name, is in lower case, and `attrs` maps the
  * names of its attributes, in lower case, to their values as written (null when set at run time).
- * `start` is kept with an HTML element it opens.
+ * `place` is kept with the element it opens.
  */
 export function start(
 	open: OpenElements,
 	written: string,
 	attrs: ReadonlyMap<string, string | null>,
 	selfClosing: boolean,
-	start?: number,
+	place: Written = {},
 ): Placed {
 	let tag = written;
 	let rest = open;
@@ -349,7 +358,12 @@ export function start(
 			!(tag === "font" && FONT_BREAKOUT_ATTRS.some((a) => attrs.has(a)))
 		) {
 			const name = ns === "svg" ? (SVG_TAG_NAMES.get(tag) ?? tag) : tag;
-			const element = { tag: name, ns, takes: takes(name, ns, attrs) };
+			const element = {
+				tag: name,
+				ns,
+				takes: takes(name, ns, attrs),
+				...place,
+			};
 			return {
 				tag: name,
 				ns,
@@ -375,7 +389,7 @@ export function start(
 			droppable: true,
 		};
 	const closed = ns === "html" ? VOID_ELEMENTS.has(tag) : selfClosing;
-	const element = { tag, ns, takes: null, at: start };
+	const element = { tag, ns, takes: null, ...place };
 	return {
 		tag,
 		ns,

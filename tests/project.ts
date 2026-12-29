@@ -21,11 +21,7 @@ import {
 import * as vite from "vite";
 import { type Written, writtenOf } from "../src/check.ts";
 import { generateTypeDeclarationBlock } from "../src/codegen.ts";
-import {
-	misreferenced,
-	type ReferenceChecks,
-	type RenderedPage,
-} from "../src/page.ts";
+import { type PageChecks, problemsOf, type RenderedPage } from "../src/page.ts";
 import {
 	type Combined,
 	type Counted,
@@ -82,13 +78,13 @@ export interface Project {
 	 */
 	repeated(files: Record<string, string>): Promise<string[]>;
 	/**
-	 * What starbindpage reports of references by an id, as the integration finds them: of each
-	 * template of `files` on its own, each component with those it renders, then the page
-	 * `page.astro`. Of the page alone, `line: message`; else `file:line: message`.
+	 * What starbindpage reports, as the integration finds it: of each template of `files` on its own,
+	 * each component with those it renders, then the page `page.astro`. Of the page alone, `line:
+	 * message`; else `file:line: message`; after `warning ` where it is one. `checks` turns some off.
 	 */
 	references(
 		files: Record<string, string>,
-		checks?: ReferenceChecks,
+		checks?: Partial<PageChecks>,
 	): Promise<string[]>;
 	/** A template's HTML, as Astro's container renders it in the server with `props`. */
 	html(source: string, props?: Record<string, unknown>): Promise<string>;
@@ -375,10 +371,7 @@ export async function project(
 				);
 			});
 		},
-		references: async (
-			files,
-			checks = { buttonType: true, target: true, command: true },
-		) => {
+		references: async (files, checks) => {
 			const folder = await write(files);
 			const names = Object.keys(files).filter((f) => f.endsWith(".astro"));
 			return withTemplates(async (templates) => {
@@ -389,11 +382,14 @@ export async function project(
 						page,
 						null,
 					)) as Rendered;
-					const found: FoundElements = new Map();
+					const found: FoundElements = {
+						isPage: page === true,
+						elements: new Map(),
+					};
 					if (page) combine(rendered, found);
 					else parseAstroBindings(rendered, found);
 					pages.push(
-						pageOf(rendered, found, page === true, ({ file }) => {
+						pageOf(rendered, found, ({ file }) => {
 							const of = path.posix.relative(folder, file);
 							return { name: of, isOwn: !of.startsWith("node_modules/") };
 						}),
@@ -402,9 +398,16 @@ export async function project(
 				for (const name of names) await add(name, false);
 				for (const name of names)
 					await add(name, name === "page.astro" ? true : "component");
-				return misreferenced(pages, checks).map(
-					({ name, line, message }) =>
-						`${names.length > 1 ? `${name}:` : ""}${line}: ${message}`,
+				const all = {
+					buttonType: true,
+					target: true,
+					command: true,
+					missing: true,
+					nesting: true,
+				};
+				return problemsOf(pages, { ...all, ...checks }).map(
+					({ name, line, message, isError }) =>
+						`${isError ? "" : "warning "}${names.length > 1 ? `${name}:` : ""}${line}: ${message}`,
 				);
 			});
 		},

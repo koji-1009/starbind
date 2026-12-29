@@ -13,12 +13,15 @@ import {
 	isTemplate,
 	markupAt,
 	nextTag,
+	type OpenElement,
 	type OpenElements,
 	type Placed,
 	start,
 	type Tag,
 	textEnd,
+	type Written,
 } from "./html.ts";
+import { type Stray, strays } from "./nesting.ts";
 import { isRead, type RenderedElement, type RenderedPage } from "./page.ts";
 import { type Module, type Node, strip } from "./realm.ts";
 import {
@@ -207,17 +210,29 @@ interface Occurrence {
 	made: boolean;
 }
 
-/** An HTML element, with an id or without, for what is checked of a page (`pageOf`). */
-interface Found extends Omit<RenderedElement, "isReported" | "name" | "line"> {
-	/** Whether `set:html` renders it. */
-	isRaw: boolean;
-	/** The module that writes it, and where its tag, or the `{…}` it is of, starts in the source. */
+/** Where an element is written: its module, and where its tag, or its `{…}`, starts in the source. */
+interface Source {
+	tag: string;
 	module: Module;
 	at: number;
 }
 
-/** The HTML elements a check reads besides those it binds, by where the tag of each starts. */
-export type FoundElements = Map<number, Found>;
+/** An element, with an id or without, for what is checked of a page (`pageOf`). */
+interface Found
+	extends Source,
+		Omit<RenderedElement, "stray" | "isReported" | "name" | "line"> {
+	/** Whether `set:html` renders it. */
+	isRaw: boolean;
+	stray: { how: Stray["how"]; from: Source | null } | null;
+}
+
+/** The elements a check reads besides those it binds. */
+export interface FoundElements {
+	/** Whether they are of a page, around which there is no other element. */
+	isPage: boolean;
+	/** By where the tag of each starts. */
+	elements: Map<number, Found>;
+}
 
 /** What a part of the HTML has, each with how many of the states before it read it. */
 interface Reads {
@@ -344,8 +359,8 @@ function read(rendered: Rendered, isPage: boolean, found?: FoundElements) {
 		inline.slice(firstAfter(from), firstAfter(to - 1));
 
 	/** The mark of an element written in a template. */
-	const siteOf = (tag: Tag) =>
-		marksIn(tag.start - 1, tag.start + 1).find((m) => m.kind === "e");
+	const siteOf = (start: number) =>
+		marksIn(start - 1, start + 1).find((m) => m.kind === "e");
 	/** Whether a mark in a tag is of a spread not known. */
 	const isSpread = (m: Mark) =>
 		m.kind === "u" && renderer.holes[m.n]?.attribute === null;
@@ -381,7 +396,7 @@ function read(rendered: Rendered, isPage: boolean, found?: FoundElements) {
 	): Occurrence | null => {
 		const id = tag.attrs.find((a) => a.name === "id");
 		if (id === undefined || id.text === null) return null;
-		const site = siteOf(tag);
+		const site = siteOf(tag.start);
 		// An element written in the template: a spread before its id may set the id the
 		// browser keeps.
 		if (site !== undefined && marks.some((m) => isSpread(m) && m.at < id.start))
@@ -451,16 +466,27 @@ function read(rendered: Rendered, isPage: boolean, found?: FoundElements) {
 	};
 
 	/**
+	 * Whether a tag may have attributes not known: of one that a value names, `s` marks a spread,
+	 * and `a` that Astro is not given all.
+	 */
+	const mayHaveMore = (marks: Mark[]) =>
+		marks.some((m) => isSpread(m) || "sa".includes(m.kind));
+
+	/** An open element, as it was read; undefined for one of HTML not known, or in several parts. */
+	const foundOf = (e: OpenElement) => found?.elements.get(e.at as number);
+
+	/**
 	 * An element as it is first read; each state that reads it then settles `isInForm`,
-	 * `template` and `isCertain`.
+	 * `template`, `isCertain`, and whether it is a `stray`.
 	 */
 	const element = (
 		tag: Tag,
 		placed: Placed,
 		marks: Mark[],
 		ctx: Walking,
+		stray: Stray | null,
 	): Found => {
-		const site = siteOf(tag);
+		const site = siteOf(tag.start);
 		const id = idOf(tag, marks);
 		const attributes = new Map(
 			[...attributesOf(tag, marks)].map(([name, text]) => [
@@ -473,13 +499,17 @@ function read(rendered: Rendered, isPage: boolean, found?: FoundElements) {
 			attributes.set("id", PARAM.test(id.value) ? null : asRead(id.value));
 		return {
 			tag: placed.tag,
+			isHtml: placed.ns === "html",
 			attributes,
-			// Of a tag that a value names, `s` marks a spread, and `a` that Astro is not given all.
-			mayHaveMore: marks.some((m) => isSpread(m) || "sa".includes(m.kind)),
+			mayHaveMore: mayHaveMore(marks),
 			isInForm: true,
 			template: undefined,
 			isCertain: !ctx.maybe && ctx.forks.length === 0,
 			isRaw: ctx.raw,
+			stray: stray && {
+				how: stray.how,
+				from: stray.from && (foundOf(stray.from) as Found),
+			},
 			...writtenAt(site, ctx.hole),
 		};
 	};
@@ -543,6 +573,8 @@ function read(rendered: Rendered, isPage: boolean, found?: FoundElements) {
 		const part = clean.slice(0, item.to);
 		const cdataIn = (elements: OpenElements) =>
 			(elements.at(-1)?.ns ?? "html") !== "html";
+		/** What the browser does of the tag last read, where it does not leave it where it is written. */
+		let stray: Stray | null = null;
 		/**
 		 * Reads a tag, which starts at `from`: the elements open after it, and the element whose
 		 * content is text it opens.
@@ -560,13 +592,19 @@ function read(rendered: Rendered, isPage: boolean, found?: FoundElements) {
 				open = left;
 				return null;
 			}
-			const placed = start(
-				open,
-				tag.name,
-				attributesOf(tag, marks),
-				tag.selfClosing,
-				found && from,
-			);
+			const attrs = attributesOf(tag, marks);
+			let written: Written | undefined;
+			if (found) {
+				// One not known may be hidden, which the browser leaves in a table.
+				if (!attrs.has("type") && mayHaveMore(marks)) attrs.set("type", null);
+				stray = strays(open, tag.name, attrs);
+				// Nor is it decided what a component is placed in, or what HTML not known leaves open.
+				if (stray?.from ? !foundOf(stray.from) : !found.isPage) stray = null;
+				written = { at: from };
+				if (stray !== null)
+					written.stray = { how: stray.how, leaves: stray.from?.at };
+			}
+			const placed = start(open, tag.name, attrs, tag.selfClosing, written);
 			open = placed.open;
 			if (holdsText(placed)) text = placed.tag;
 			return placed;
@@ -623,10 +661,13 @@ function read(rendered: Rendered, isPage: boolean, found?: FoundElements) {
 			const template = open.findLast(isTemplate);
 			const placed = place(tag, marks, tag.start);
 			if (placed === null) continue;
-			if (found && placed.ns === "html" && placed.refusedIn === null) {
-				const e = found.get(tag.start) ?? element(tag, placed, marks, ctx);
-				found.set(tag.start, e);
+			if (found && (stray !== null || placed.refusedIn === null)) {
+				const e =
+					found.elements.get(tag.start) ??
+					element(tag, placed, marks, ctx, stray);
+				found.elements.set(tag.start, e);
 				count(read.elements, e);
+				if (stray === null) e.stray = null;
 				e.isInForm &&= isInForm(open);
 				e.template ??= template?.at;
 				e.isCertain &&= !lost;
@@ -768,28 +809,32 @@ function read(rendered: Rendered, isPage: boolean, found?: FoundElements) {
  */
 export function pageOf(
 	{ html, module: own }: Rendered,
-	found: FoundElements,
-	isPage: boolean,
+	{ isPage, elements }: FoundElements,
 	fileOf: (module: Module) => { name: string; isOwn: boolean },
 ): RenderedPage {
+	const placeOf = ({ tag, module, at }: Source) => ({
+		tag,
+		name: fileOf(module).name,
+		line: line({ module, at, lines: 0 }),
+	});
 	return {
 		name: fileOf(own).name,
-		elements: [...found]
+		elements: [...elements]
 			.filter(([, element]) => isRead(element))
 			.sort(([a], [b]) => a - b)
-			.map(([, { isRaw, module, at, ...element }]) => {
-				const { name, isOwn } = fileOf(module);
-				return {
-					...element,
-					isReported: isOwn && !isRaw,
-					name,
-					line: line({ module, at, lines: 0 }),
-				};
-			}),
+			.map(([, { isRaw, module, at, stray, ...element }]) => ({
+				...element,
+				...placeOf({ tag: element.tag, module, at }),
+				stray: stray && {
+					how: stray.how,
+					from: stray.from && placeOf(stray.from),
+				},
+				isReported: fileOf(module).isOwn && !isRaw,
+			})),
 		isWhole:
 			isPage &&
 			!hasUnknown(html) &&
-			[...found.values()].every(
+			[...elements.values()].every(
 				(e) => !e.mayHaveMore && e.attributes.get("id") !== null,
 			),
 	};

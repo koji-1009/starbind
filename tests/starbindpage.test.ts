@@ -147,6 +147,30 @@ describe("what it reports", () => {
 		);
 	});
 
+	test("only warns of an id no element has; nesting is turned off beside the references", async () => {
+		await write({
+			"src/pages/index.astro": `<label for="none">x</label>\n<p><div></div></p>`,
+			"src/components/Form.astro": "",
+		});
+		const NESTED =
+			"src/pages/index.astro:2: <div> is not in the <p> at src/pages/index.astro:2: the browser ends the <p> before it. Move it out.";
+		const MISSING =
+			'warn src/pages/index.astro:1: for on <label> names "none", an id that no element of the page has.';
+		const log: string[] = [];
+		const reports = (options?: Parameters<typeof starbindpage>[0]) =>
+			build(configOf([starbind(), logging(log, starbindpage(options))]));
+		await expect(reports()).rejects.toThrow(errorOf([NESTED]));
+		expect(log.splice(0)).toEqual([MISSING]);
+		await expect(reports({ references: false })).rejects.toThrow(
+			errorOf([NESTED]),
+		);
+		expect(log).toEqual([]);
+		await reports({ nesting: false });
+		expect(log.splice(0)).toEqual([MISSING]);
+		await reports({ nesting: false, references: { missing: false } });
+		expect(log).toEqual([]);
+	});
+
 	test("comes beside what starbinddata reports", async () => {
 		await expect(
 			build(
