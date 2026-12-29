@@ -219,7 +219,11 @@ export function jsonTypes(
 		return within(type, "", data === null ? null : jsonOf(data), 0);
 	}
 
-	const collection = (type: Type) => COLLECTION.exec(libraryName(type))?.[1];
+	/** One of the library that JSON writes as {}. Not an `Error`, which may have properties of its own. */
+	const emptied = (type: Type) => {
+		const name = libraryName(type);
+		return name === "RegExp" ? name : COLLECTION.exec(name)?.[1];
+	};
 	const bigint = (type: Type) =>
 		has(type, TypeFlags.BigIntLike) ? "bigint" : undefined;
 
@@ -371,14 +375,14 @@ export function jsonTypes(
 
 	return {
 		isLibrary,
-		lost: (type) => find(type, (t) => bigint(t) ?? collection(t)),
+		lost: (type) => find(type, (t) => bigint(t) ?? emptied(t)),
 		neverRead: (type, data) =>
 			find(
 				type,
 				(t) =>
 					bigint(t) ??
-					collection(t) ??
-					/^(?:Date|RegExp|URL)$/.exec(libraryName(t))?.[0] ??
+					emptied(t) ??
+					/^(?:Date|URL)$/.exec(libraryName(t))?.[0] ??
 					(has(t, TypeFlags.ESSymbolLike)
 						? "symbol"
 						: isFunction(t)

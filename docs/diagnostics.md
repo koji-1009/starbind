@@ -120,7 +120,7 @@ A string is any that may hold a `<`: `string`, `any`, `unknown`, a literal type 
 
 ### Data JSON does not carry
 
-- `"tags" is a Map, which JSON writes as {}.` An error, for a value written in a `<script>` whose type has a `Map`, `Set`, `WeakMap` or `WeakSet`. Write its entries: `[...tags]`.
+- `"tags" is a Map, which JSON writes as {}.` An error, for a value written in a `<script>` whose type has a `Map`, `Set`, `WeakMap`, `WeakSet` or `RegExp`. Write its entries, `[...tags]`, or the `source` of a `RegExp`. An `Error` is not reported: JSON has the properties of its own that it may have, such as `code`, and not its `message`.
 - `"id" is a bigint, which JSON.stringify throws on.` The same, for a `bigint`. Write `String(id)`.
 - `"[].since" is a Date in the script's type, which JSON.parse never gives back: write what JSON has for it on the server.` An error, where the type a script gives the data has a `Date`, `RegExp`, `URL`, `Map`, `Set`, `WeakMap`, `WeakSet`, `bigint`, `symbol` or function. JSON of a `Date` is a string: give it the type `string`, and make the `Date` of it in the script. A property that may be absent (`since?: Date`) is reported only where the template writes it.
 

@@ -929,6 +929,51 @@ console.log(prices);
 		}
 	});
 
+	test("leave no process of TypeScript where the check throws", async () => {
+		await write({ ...TSCONFIG });
+		/** Has the check throw once it has started TypeScript. */
+		const throwing: AstroIntegration = {
+			name: "throwing",
+			hooks: {
+				"astro:config:setup": ({ updateConfig }) => {
+					const plugin: Plugin = {
+						name: "throwing",
+						configResolved({ plugins }) {
+							const { api } = plugins.find(
+								({ name }) => name === "vite-plugin-starbindcheck",
+							) as Plugin<{ checked(written: Written[]): void }>;
+							if (api === undefined || vi.isMockFunction(api.checked)) return;
+							const { checked } = api;
+							vi.spyOn(api, "checked").mockImplementation((written) =>
+								checked(
+									written.map((w) => ({
+										...w,
+										get file(): string {
+											throw new Error("the check throws");
+										},
+									})),
+								),
+							);
+						},
+					};
+					updateConfig({ vite: { plugins: [plugin] } });
+				},
+			},
+		};
+		const config = () => configOf([starbind(), starbindcheck(), throwing]);
+		const started = processes();
+		await expect(build(config())).rejects.toThrow("the check throws");
+		expect(started.length).toBeGreaterThan(0);
+		expect(run(started)).toBe(0);
+		await sync(config());
+		const before = started.length;
+		expect(() => {
+			for (const listener of addedExits()) listener(0);
+		}).toThrow("the check throws");
+		expect(started.length).toBeGreaterThan(before);
+		expect(run(started)).toBe(0);
+	});
+
 	test("are so in `astro sync`", async () => {
 		await write({ ...TSCONFIG, ...prices("{ price: string }[]") });
 		await expect(

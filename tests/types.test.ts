@@ -211,8 +211,10 @@ interface Deep<T> { next: Deep<T[]> }`;
 				"Lost",
 				"Tree",
 				"[number, ReadonlySet<number>]",
+				"{ match: RegExp }",
 			]),
 		).toEqual({
+			"{ match: RegExp }": ['"match" is a RegExp, which JSON writes as {}.'],
 			"{ id: number; tags: Map<string, number> }[]": [
 				'"[].tags" is a Map, which JSON writes as {}.',
 			],

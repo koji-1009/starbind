@@ -100,6 +100,15 @@ export function starbindcheck({
 				Number(a.name > b.name) - Number(a.name < b.name) || a.line - b.line,
 		);
 
+	/** The same, of a command that checks once: TypeScript's process ends, also where it throws. */
+	const problemsOnce = () => {
+		try {
+			return problems();
+		} finally {
+			types.close();
+		}
+	};
+
 	const log = (problem: Problem) =>
 		logger[problem.isError ? "error" : "warn"](format(problem));
 
@@ -130,8 +139,7 @@ export function starbindcheck({
 	function checkAtExit(code: number): void {
 		// A sync that failed has not written them.
 		if (code !== 0) return;
-		const found = problems();
-		types.close();
+		const found = problemsOnce();
 		for (const problem of found)
 			fs.writeSync(
 				process.stderr.fd,
@@ -206,8 +214,7 @@ export function starbindcheck({
 			},
 			// Astro has written the types, and starbind handed over what it read, before it.
 			"astro:build:start": () => {
-				const found = problems();
-				types.close();
+				const found = problemsOnce();
 				for (const problem of found) if (!problem.isError) log(problem);
 				const errors = found.filter(({ isError }) => isError);
 				if (errors.length > 0)
