@@ -1116,8 +1116,10 @@ export class Renderer {
 				preserveParens: false,
 			},
 		).program as unknown as Node;
-		// Its first statement imports the runtime.
-		const runtimeImport = (compiled.body as Node[])[0] as Node;
+		// Not always its first statement: another plugin may put an import before it.
+		const runtimeImport = (compiled.body as Node[]).find(
+			(s) => (s.source as Node | null)?.value === "astro/compiler-runtime",
+		) as Node;
 		const render = (
 			(runtimeImport.specifiers as Node[]).find(
 				(x) => (x.imported as Node).name === "render",
