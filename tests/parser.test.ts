@@ -1597,6 +1597,21 @@ const R = Astro.extra;
 				).toEqual({ bindings: [], diagnostics: [], counted: new Map() });
 		});
 
+		test("so is one with an invalid regular expression, wherever it is: JavaScript does not run its module", async () => {
+			const INVALID = '"a".replace(/(/g, "")';
+			for (const source of [
+				`<p id="ok" set:html={${INVALID}} />`,
+				`<p id="ok">{${INVALID}}</p>`,
+				`---\nconst text = ${INVALID};\n---\n<p id="ok"></p>`,
+				`---\nconst uncalled = () => ${INVALID};\n---\n<p id="ok"></p>`,
+			])
+				expect(await parse(source), source).toEqual({
+					bindings: [],
+					diagnostics: [],
+					counted: new Map(),
+				});
+		});
+
 		describe("imported from modules", () => {
 			const MODULES: Record<string, string> = {
 				"ids.ts": `
@@ -1979,9 +1994,10 @@ export namespace Ids { export const again = card; }
 				]);
 			});
 
-			test("a template that imports a module Vite cannot find or parse, or Astro cannot build, is Astro's to report", async () => {
+			test("a template that imports a module Vite cannot find or parse, or with an invalid regular expression, or that Astro cannot build, is Astro's to report", async () => {
 				const modules = {
 					...MODULES,
+					"regex.ts": "export const REGEX = /(/;",
 					"bad.json": `{`,
 					"C.astro": `---\nexport const MARKUP = <i></i>;\n---\n<p></p>`,
 				};
@@ -1989,6 +2005,7 @@ export namespace Ids { export const again = card; }
 					["NOPE", "./nowhere"],
 					["BROKEN", "./broken"],
 					["bad", "./bad.json"],
+					["REGEX", "./regex"],
 					["MARKUP", "./C.astro"],
 				])
 					expect(
