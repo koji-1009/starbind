@@ -1,0 +1,9 @@
+{
+	"name": "starbind-fixture-mpa-app",
+	"private": true,
+	"type": "module",
+	"dependencies": {
+		"astro": "^7.5.2",
+		"starbind": "workspace:*"
+	}
+}

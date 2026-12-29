@@ -95,6 +95,11 @@ function refusing(open: OpenElements, tag: string): number {
 	}
 }
 
+/** Whether an element after the open ones is of a `<form>` they have open, as its button is. */
+export function isInForm(open: OpenElements): boolean {
+	return refusing(open, "form") !== -1;
+}
+
 /**
  * Whether the elements the template opens around a droppable element keep it wherever the
  * component is placed: a part of a table, a `<table>` (which the parser always makes); a

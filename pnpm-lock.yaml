@@ -248,6 +248,15 @@ importers:
         specifier: ^7.1.2
         version: 7.1.2
 
+  tests/fixtures/mpa-app:
+    dependencies:
+      astro:
+        specifier: ^7.5.2
+        version: 7.5.2(@types/node@24.19.5)(yaml@2.9.1)
+      starbind:
+        specifier: workspace:*
+        version: link:../../..
+
 packages:
 
   '@astrojs/astro2tsx@0.1.6':

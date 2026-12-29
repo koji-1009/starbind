@@ -4,16 +4,15 @@
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import type { AstroIntegration, AstroIntegrationLogger } from "astro";
-import type { Plugin } from "vite";
+import type { AstroIntegration } from "astro";
 import {
 	misplaced,
 	type PlaceChecks,
-	type Problem,
 	RECEIVER,
 	type Receiver,
 	type Written,
 } from "./check.ts";
+import { reporter } from "./reporter.ts";
 import {
 	mappedExtensions,
 	openTypes,
@@ -21,10 +20,6 @@ import {
 	type Types,
 	typescriptOf,
 } from "./types.ts";
-
-/** `src/components/OrderForm.astro:17: …` */
-const format = ({ name, line, message }: Problem) =>
-	`${name}:${line}: ${message}`;
 
 /** What it reports: each is on unless it is `false`. */
 export interface StarbinddataOptions extends Partial<PlaceChecks> {
@@ -66,158 +61,60 @@ export function starbinddata({
 	types: typesOption,
 }: StarbinddataOptions = {}): AstroIntegration {
 	const checks = typeChecksOf(typesOption);
-	/** `astro preview`, which renders nothing, checks nothing. */
-	let isPreview: boolean;
-	let logger: AstroIntegrationLogger;
-	/** Whether the pages have a Content Security Policy. Set by astro:config:done. */
+	/** Whether the pages have a Content Security Policy. Set by `configured`. */
 	let csp: boolean;
-	/** The types of the project. Set by astro:config:done. */
+	/** The types of the project. Set by `configured`. */
 	let types: Types;
-	/** The extensions of the other files TypeScript reads. Set by astro:config:done. */
+	/** The extensions of the other files TypeScript reads. Set by `configured`. */
 	let extensions: string[];
 	/** What the templates write, as last handed over. */
 	let written: Written[] = [];
-	/** Whether `astro dev` has started, and with it written the types Astro makes. */
-	let isStarted: boolean;
-	/** The dev server's check that waits for its turn, if one does. */
-	let next: NodeJS.Immediate | undefined;
-	/** What the dev server's last check found: what is there still is not logged again. */
-	let reported: string[] = [];
 
-	/** What is wrong, by file and line. */
-	const problems = () =>
-		[
-			...misplaced(written, csp, { dataAttributes, defineVars }),
-			...types.check(written),
-		].sort(
-			(a, b) =>
-				Number(a.name > b.name) - Number(a.name < b.name) || a.line - b.line,
-		);
-
-	/** The same, of a command that checks once: TypeScript's process ends, also where it throws. */
-	const problemsOnce = () => {
-		try {
-			return problems();
-		} finally {
-			types.close();
-		}
-	};
-
-	const log = (problem: Problem) =>
-		logger[problem.isError ? "error" : "warn"](format(problem));
-
-	/** Has the dev server check what was handed over, once it has done what goes on. */
-	function checkInDev(): void {
-		if (!isStarted) return;
-		clearImmediate(next);
-		next = setImmediate(() => {
-			let found: Problem[];
-			try {
-				found = problems();
-			} catch (err) {
-				// The process of TypeScript's API ended: the next check starts another.
-				types.close();
-				logger.error(`TypeScript failed: ${(err as Error).message}`);
+	return reporter<Receiver>({
+		name: "starbinddata",
+		receiver: RECEIVER,
+		receive: (check) => ({
+			checked(handed) {
+				written = handed;
+				check();
+			},
+			reads: (file) =>
+				checks !== null &&
+				(SOURCE.test(file) || extensions.some((e) => file.endsWith(e))),
+		}),
+		async configured(config) {
+			csp = Boolean(config.security.csp);
+			if (checks === null) {
+				types = UNCHECKED;
 				return;
 			}
-			for (const problem of found)
-				if (!reported.includes(format(problem))) log(problem);
-			reported = found.map(format);
-		});
-	}
-
-	/**
-	 * Checks as `astro sync` ends: Astro writes the types after its last hook. The process waits
-	 * for nothing then, so what is found is written at once.
-	 */
-	function checkAtExit(code: number): void {
-		// A sync that failed has not written them.
-		if (code !== 0) return;
-		const found = problemsOnce();
-		for (const problem of found)
-			fs.writeSync(
-				process.stderr.fd,
-				`[${problem.isError ? "ERROR" : "WARN"}] [starbinddata] ${format(problem)}\n`,
-			);
-		if (found.some(({ isError }) => isError)) process.exitCode = 1;
-	}
-
-	const receiver: Receiver = {
-		checked(handed) {
-			written = handed;
-			checkInDev();
+			// Where a link leads, as starbind names the templates' files.
+			const root = await fs.promises.realpath(fileURLToPath(config.root));
+			const typescript = await typescriptOf(root);
+			if (typescript === null)
+				throw lacking(
+					"install typescript 7.1 or later and @astrojs/ts-content-mapper in the project.",
+				);
+			const tsconfig = path.join(root, "tsconfig.json");
+			const mapped = mappedExtensions(typescript, root, tsconfig);
+			if (mapped === null)
+				throw lacking(
+					'add { "package": "@astrojs/ts-content-mapper", "extensions": [".astro"] } to "contentMappers" in tsconfig.json.',
+				);
+			extensions = mapped;
+			types = openTypes(typescript, root, tsconfig, checks);
 		},
-		reads: (file) =>
-			checks !== null &&
-			(SOURCE.test(file) || extensions.some((e) => file.endsWith(e))),
-	};
-	return {
-		name: "starbinddata",
-		hooks: {
-			"astro:config:setup": ({
-				command,
-				isRestart,
-				updateConfig,
-				logger: own,
-			}) => {
-				isPreview = command === "preview";
-				logger = own;
-				// Astro tells of the start once, not as it sets up its config again.
-				isStarted = isRestart;
-				if (command === "sync") process.once("exit", checkAtExit);
-				const plugin: Plugin<Receiver> = {
-					name: RECEIVER,
-					api: receiver,
-					// Vite calls it as a server closes, for each of its environments.
-					buildEnd() {
-						if (this.environment.name !== "client") return;
-						clearImmediate(next);
-						types.close();
-					},
-				};
-				updateConfig({ vite: { plugins: [plugin] } });
-			},
-			"astro:config:done": async ({ config }) => {
-				if (isPreview) return;
-				csp = Boolean(config.security.csp);
-				if (!config.integrations.some(({ name }) => name === "starbind"))
-					throw lacking(
-						"add starbind() to integrations: it reads the templates starbinddata checks.",
-					);
-				if (checks === null) {
-					types = UNCHECKED;
-					return;
-				}
-				// Where a link leads, as starbind names the templates' files.
-				const root = await fs.promises.realpath(fileURLToPath(config.root));
-				const typescript = await typescriptOf(root);
-				if (typescript === null)
-					throw lacking(
-						"install typescript 7.1 or later and @astrojs/ts-content-mapper in the project.",
-					);
-				const tsconfig = path.join(root, "tsconfig.json");
-				const mapped = mappedExtensions(typescript, root, tsconfig);
-				if (mapped === null)
-					throw lacking(
-						'add { "package": "@astrojs/ts-content-mapper", "extensions": [".astro"] } to "contentMappers" in tsconfig.json.',
-					);
-				extensions = mapped;
-				types = openTypes(typescript, root, tsconfig, checks);
-			},
-			"astro:server:start": () => {
-				isStarted = true;
-				checkInDev();
-			},
-			// Astro has written the types, and starbind handed over what it read, before it.
-			"astro:build:start": () => {
-				const found = problemsOnce();
-				for (const problem of found) if (!problem.isError) log(problem);
-				const errors = found.filter(({ isError }) => isError);
-				if (errors.length > 0)
-					throw new Error(
-						errors.map((e) => `[starbinddata] ${format(e)}`).join("\n"),
-					);
-			},
+		problems() {
+			const places = misplaced(written, csp, { dataAttributes, defineVars });
+			try {
+				return [...places, ...types.check(written)];
+			} catch (err) {
+				// The process of TypeScript's API ended.
+				throw new Error(`TypeScript failed: ${(err as Error).message}`, {
+					cause: err,
+				});
+			}
 		},
-	};
+		close: () => types.close(),
+	});
 }

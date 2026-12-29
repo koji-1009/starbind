@@ -28,10 +28,11 @@ test("the package ships the entry points", () => {
 		);
 });
 
-test("the main entry exports the two integrations only: parser and codegen are internal", async () => {
+test("the main entry exports the three integrations only: parser and codegen are internal", async () => {
 	assert.deepEqual(Object.keys(await import("../src/index.ts")).sort(), [
 		"default",
 		"starbinddata",
+		"starbindpage",
 	]);
 });
 

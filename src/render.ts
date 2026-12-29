@@ -439,6 +439,11 @@ export class Renderer {
 	readonly instances: Instance[] = [];
 	/** Whether the template last rendered on its own has a component in it. */
 	nests = false;
+	/**
+	 * Whether the page last rendered has a component whose elements it renders without: one that
+	 * renders in a request of its own (`server:defer`), or in itself.
+	 */
+	leavesOut = false;
 	readonly #bodies: Body[] = [];
 	readonly #scopes = new Map<Module, object>();
 	readonly #components = new WeakMap<object, string>();
@@ -495,6 +500,7 @@ export class Renderer {
 	/** Renders a component: its HTML, marked. */
 	async render(component: unknown, page: Context["page"], route: Route | null) {
 		this.nests = false;
+		this.leavesOut = false;
 		return context.run({ page, ancestry: [], route }, () =>
 			this.#toString(component),
 		);
@@ -1070,10 +1076,15 @@ export class Renderer {
 				if (
 					"server:component-directive" in (props as object) &&
 					this.#components.has(component as object)
-				)
+				) {
+					this.leavesOut = true;
 					return slots.fallback?.(result);
+				}
 				const file = this.#components.get(component as object);
-				if (file !== undefined && ctx.ancestry.includes(file)) return "";
+				if (file !== undefined && ctx.ancestry.includes(file)) {
+					this.leavesOut = true;
+					return "";
+				}
 				const n =
 					this.instances.push({
 						file: file as string,
@@ -1821,6 +1832,8 @@ export interface Rendered {
 	html: string;
 	/** Whether it has a component in it. */
 	nests: boolean;
+	/** Whether it has one whose elements the HTML is without (`Renderer`). */
+	leavesOut: boolean;
 	renderer: Renderer;
 	module: Module;
 	/** The files it reads, as the module runner ran it: its own, and its imports'. */
@@ -2008,8 +2021,9 @@ export async function openTemplates(
 			const module = renderer.realm.byExports.get(exports) as Module;
 			// What a `{…}` renders that fails is not known (`#renderValue`).
 			const html = await renderer.render(exports.default, page, route);
-			const { nests } = renderer;
-			return { html, nests, renderer, module, files: filesOf(module.id) };
+			const { nests, leavesOut } = renderer;
+			const files = filesOf(module.id);
+			return { html, nests, leavesOut, renderer, module, files };
 		},
 		close: () => {
 			process.off("beforeExit", waits.onExit);

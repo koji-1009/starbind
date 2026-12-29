@@ -1,0 +1,10 @@
+---
+// Right or wrong by where a page places it, and what it passes.
+interface Props {
+	target: string;
+	type?: "button";
+}
+const { target, type } = Astro.props;
+---
+
+<button type={type} popovertarget={target}><slot /></button>

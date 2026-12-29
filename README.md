@@ -135,16 +135,38 @@ astro sync && tsc --noEmit --runExternalCode
 
 Each kind of report can be turned off, such as `starbinddata({ dataAttributes: false })` ([the options](https://github.com/koji-1009/starbind/blob/main/docs/diagnostics.md#options)). With `types: false`, as for a project on an older TypeScript, it needs neither of the two packages nor the change to `tsconfig.json`, and reports only data in `data-…` attributes and `define:vars`.
 
+## Elements that name each other
+
+HTML has elements that act on another by its `id`, with no script: `<button popovertarget="menu">`, `<button commandfor="confirm" command="show-modal">`. Where one is wrong, the browser says nothing, and the button does nothing or submits a form. Often no file shows it: the button is in one component, the `<form>` around it in a page, and the element it names in another component.
+
+A third integration, `starbindpage()`, renders each page with the components it renders, as `starbind()` does, and reports the buttons that cannot work: one in a `<form>` without `type="button"`, one that names an element that is no popover or no `<dialog>`, and one with a `command` the browser does not have. It reports only what is certain.
+
+```js
+// astro.config.mjs
+import { defineConfig } from "astro/config";
+import starbind, { starbindpage } from "starbind";
+
+export default defineConfig({
+	integrations: [starbind(), starbindpage()],
+});
+```
+
+```
+src/components/Open.astro:4: popovertarget on <button> has no effect in a form, where only a button of type="button" acts on what it names. Write type="button". (in src/pages/index.astro)
+```
+
+`astro build` and `astro sync` then fail where it finds an error, and `astro dev` logs it ([what it reports, and the options](https://github.com/koji-1009/starbind/blob/main/docs/diagnostics.md#from-starbindpage)). It needs no other package, and works with or without `starbinddata()`.
+
 ## Documentation
 
 - [Guide](https://github.com/koji-1009/starbind/blob/main/docs/guide.md): what each reference is, when it is `| null` or a function, `bind`, and where the types are written.
-- [Diagnostics](https://github.com/koji-1009/starbind/blob/main/docs/diagnostics.md): what fails `astro build`, and `astro check`, `astro sync` and `astro dev` log, such as an id that a page, or a component, renders twice with the components it renders; and what `starbinddata()` reports.
+- [Diagnostics](https://github.com/koji-1009/starbind/blob/main/docs/diagnostics.md): what fails `astro build`, and `astro check`, `astro sync` and `astro dev` log, such as an id that a page, or a component, renders twice with the components it renders; and what `starbinddata()` and `starbindpage()` report.
 - [Specification](https://github.com/koji-1009/starbind/blob/main/docs/specification.md): the exact rules for how a template is read and typed.
 
 ## Not supported
 
 - Reaching another component's elements: a parent's, or those a child renders. Share an element by passing its reference in code.
-- Checking how pages and components combine components beyond ids rendered twice for certain: components chosen by values that are not [build-time constants](https://github.com/koji-1009/starbind/blob/main/docs/guide.md#build-time-constants) or rendered by a framework, and ids that only some renders repeat.
+- Checking how pages and components combine components beyond ids rendered twice for certain and what `starbindpage()` [reports](https://github.com/koji-1009/starbind/blob/main/docs/diagnostics.md#from-starbindpage): components chosen by values that are not [build-time constants](https://github.com/koji-1009/starbind/blob/main/docs/guide.md#build-time-constants) or rendered by a framework, and ids that only some renders repeat.
 - Files other than `.astro` under `srcDir`: framework components (`.jsx`, `.vue`, `.svelte`, …), Markdown and MDX. Nor a package's components, where `srcDir` holds `node_modules`.
 - Following `<ClientRouter />` navigations: `bind` has to be called again for each page, and only on pages that render the component ([`bind`](https://github.com/koji-1009/starbind/blob/main/docs/guide.md#bind)).
 - Templates that read shared state that rendering writes, such as a property of `globalThis` a frontmatter assigns: their types and diagnostics may be wrong ([Shared state](https://github.com/koji-1009/starbind/blob/main/docs/specification.md#shared-state-written-as-a-template-renders)).

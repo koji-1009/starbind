@@ -14,6 +14,8 @@ import { cliEnv } from "./app.ts";
 const app = fileURLToPath(new URL("fixtures/astro-app/", import.meta.url));
 /** Another, with starbinddata and the TypeScript it needs, which `astro check` does not run on. */
 const checked = fileURLToPath(new URL("fixtures/check-app/", import.meta.url));
+/** Another, with starbindpage: a page whose elements it reports, and one whose it does not. */
+const paged = fileURLToPath(new URL("fixtures/mpa-app/", import.meta.url));
 /** Astro's CLI, run by Node: `.bin/astro` is a shell script, which Windows does not run. */
 const ASTRO = "node_modules/astro/bin/astro.mjs";
 const env = cliEnv();
@@ -243,6 +245,90 @@ describe("an Astro project using starbind", { timeout: 120_000 }, () => {
 				await rm(later, { force: true });
 			}
 		});
+	});
+});
+
+describe("an Astro project using starbindpage", { timeout: 120_000 }, () => {
+	const IN_FORM = (attribute: string) =>
+		`${attribute} on <button> has no effect in a form, where only a button of type="button" acts on what it names. Write type="button".`;
+	/** All it reports: of `index.astro`, whose elements all do what they say, nothing. */
+	const REPORTS = [
+		`src/components/Filter.astro:6: ${IN_FORM("popovertarget")}`,
+		`src/components/Filter.astro:8: ${IN_FORM("commandfor")}`,
+		`src/components/Open.astro:10: ${IN_FORM("popovertarget")} (in src/pages/broken.astro)`,
+		'src/components/Open.astro:10: popovertarget="plain" does nothing: <div id="plain"> at src/components/Panel.astro:9 has no popover attribute. Add popover to it. (in src/pages/broken.astro)',
+		'src/pages/broken.astro:16: command="show-modal" does nothing: <div id="plain"> at src/components/Panel.astro:9 is no <dialog>. Make it one.',
+		'src/pages/broken.astro:17: command="open" is no command the browser has: write show-modal, close, request-close, show-popover, hide-popover or toggle-popover, or a name of your own that starts with --.',
+		'src/pages/broken.astro:18: commandfor on <button> does nothing without a command. Add one, such as command="show-modal".',
+		"src/pages/broken.astro:19: command on <button> does nothing without a commandfor. Add one, with the id of the element the command is for.",
+	];
+	/** The reports in what a command writes, which may be JSON. */
+	const reportsIn = (output: string) =>
+		output
+			.replaceAll('\\"', '"')
+			.split(/\\n|\n/)
+			.flatMap((line) => /src\/.*\.astro:\d+: .*(?:\.|\))/.exec(line) ?? []);
+
+	/** What each button of a page opens, by the button's text, in Chromium. */
+	async function opened(url: string) {
+		const browser = await chromium.launch();
+		try {
+			const page = await browser.newPage();
+			const found: [string, string][] = [];
+			await page.goto(url);
+			// Not those of Astro's toolbar, which a locator finds in its shadow root.
+			const count = await page.evaluate(
+				() => document.querySelectorAll("button, input").length,
+			);
+			for (let i = 0; i < count; i++) {
+				await page.goto(url);
+				found.push(
+					await page.evaluate(async (at) => {
+						document.addEventListener("submit", (e) => e.preventDefault());
+						const button = document.querySelectorAll<
+							HTMLButtonElement | HTMLInputElement
+						>("button, input")[at] as HTMLButtonElement;
+						button.click();
+						await new Promise((done) => setTimeout(done, 20));
+						const open = document.querySelector(
+							":modal, :popover-open, [data-opened]",
+						);
+						return [
+							button.textContent.trim() || button.value,
+							open?.id ?? "",
+						] as [string, string];
+					}, i),
+				);
+			}
+			return found;
+		} finally {
+			await browser.close();
+		}
+	}
+
+	test("astro sync and astro build fail with all that is wrong, and nothing else", async () => {
+		expect(reportsIn(await runs(paged, ASTRO, "sync"))).toEqual(REPORTS);
+		expect(
+			reportsIn(await runs(paged, ASTRO, "build")).filter((r) =>
+				REPORTS.includes(r),
+			),
+		).toEqual(REPORTS);
+	});
+
+	test("astro dev logs the same; in Chromium, nothing it reports opens anything, and all else does", async () => {
+		await serve(
+			"dev",
+			async (url, output) => {
+				await expect
+					.poll(() => reportsIn(output()), { timeout: 30_000 })
+					.toEqual(REPORTS);
+				for (const [text, id] of await opened(url)) expect(id).toBe(text);
+				expect(
+					(await opened(`${url}/broken`)).map(([, id]) => id).join(""),
+				).toBe("");
+			},
+			paged,
+		);
 	});
 });
 

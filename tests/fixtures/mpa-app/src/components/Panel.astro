@@ -1,0 +1,9 @@
+---
+interface Props {
+	id: string;
+	popover?: boolean;
+}
+const { id, popover = false } = Astro.props;
+---
+
+<div id={id} popover={popover}><slot /></div>

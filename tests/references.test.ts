@@ -1,0 +1,477 @@
+// What starbindpage reports of the elements that name others by their ids, and what Chromium does
+// with the same HTML.
+
+import { type Browser, chromium, type Page } from "playwright";
+import { afterAll, beforeAll, describe, expect, test } from "vitest";
+import { project } from "./project.ts";
+
+const astro = await project();
+afterAll(() => astro.close());
+
+/** What is reported of a page alone, `line: message`, the page's path as `page.astro`. */
+const reported = (source: string) => astro.references({ "page.astro": source });
+
+const TARGETS = `<dialog id="dialog">d</dialog>
+<div id="popover" popover>p</div>
+<dialog id="both" popover>b</dialog>
+<div id="plain">n</div>`;
+
+let browser: Browser;
+let page: Page;
+beforeAll(async () => {
+	browser = await chromium.launch();
+	page = await browser.newPage();
+});
+afterAll(() => browser.close());
+
+/** What a click on the element `#b` does in Chromium. */
+async function clicked(html: string): Promise<string[]> {
+	await page.setContent(`<!DOCTYPE html><body>${html}`);
+	return page.evaluate(async () => {
+		const seen: string[] = [];
+		document.addEventListener("submit", (e) => {
+			seen.push("submit");
+			e.preventDefault();
+		});
+		document.addEventListener("reset", () => seen.push("reset"));
+		document
+			.querySelector("#plain")
+			?.addEventListener("command", (e) =>
+				seen.push((e as CommandEvent).command),
+			);
+		(document.querySelector("#b") as HTMLElement).click();
+		await new Promise((done) => setTimeout(done, 20));
+		for (const id of ["dialog", "popover", "both"]) {
+			const element = document.getElementById(id);
+			if (element?.matches(":modal")) seen.push(`${id} modal`);
+			if (element?.matches(":popover-open")) seen.push(`${id} popover`);
+		}
+		return seen;
+	});
+}
+
+const IN_FORM = (attribute: string, tag = "button") =>
+	`${attribute} on <${tag}> has no effect in a form, where only a button of type="button" acts on what it names. Write type="button".`;
+const NO_POPOVER =
+	'<div id="plain"> at page.astro:5 has no popover attribute. Add popover to it.';
+const NO_DIALOG = (tag: string, line: number) =>
+	`<div id="${tag}"> at page.astro:${line} is no <dialog>. Make it one.`;
+
+describe("a button that names another element", () => {
+	test.each<[html: string, does: string[], problems: string[]]>([
+		// In a form.
+		[
+			`<form><button id="b" popovertarget="popover">x</button></form>`,
+			["submit"],
+			[`1: ${IN_FORM("popovertarget")}`],
+		],
+		[
+			`<form><button id="b" type="submit" popovertarget="popover">x</button></form>`,
+			["submit"],
+			[`1: ${IN_FORM("popovertarget")}`],
+		],
+		[
+			`<form><button id="b" type="reset" popovertarget="popover">x</button></form>`,
+			["reset"],
+			[`1: ${IN_FORM("popovertarget")}`],
+		],
+		[
+			`<form><input id="b" type="submit" popovertarget="popover"></form>`,
+			["submit"],
+			[`1: ${IN_FORM("popovertarget", "input")}`],
+		],
+		[
+			`<form><input id="b" type="image" alt="x" popovertarget="popover"></form>`,
+			["submit"],
+			[`1: ${IN_FORM("popovertarget", "input")}`],
+		],
+		[
+			`<form><button id="b" commandfor="dialog" command="show-modal">x</button></form>`,
+			[],
+			[`1: ${IN_FORM("commandfor")}`],
+		],
+		[
+			`<form><button id="b" type="menu" commandfor="dialog" command="show-modal">x</button></form>`,
+			[],
+			[`1: ${IN_FORM("commandfor")}`],
+		],
+		[
+			`<form><button id="b" type="submit" commandfor="dialog" command="show-modal">x</button></form>`,
+			["submit"],
+			[`1: ${IN_FORM("commandfor")}`],
+		],
+		[
+			`<form><button id="b" commandfor="" popovertarget="popover">x</button></form>`,
+			[],
+			[`1: ${IN_FORM("popovertarget")}`],
+		],
+		[
+			`<form id="f"></form><button id="b" form="f" popovertarget="popover">x</button>`,
+			["submit"],
+			[`1: ${IN_FORM("popovertarget")}`],
+		],
+		[
+			`<form><button id="b" type="BUTTON" popovertarget="popover">x</button></form>`,
+			["popover popover"],
+			[],
+		],
+		[
+			`<form><button id="b" type="button" commandfor="dialog" command="show-modal">x</button></form>`,
+			["dialog modal"],
+			[],
+		],
+		[
+			`<form><input id="b" type="button" popovertarget="popover"></form>`,
+			["popover popover"],
+			[],
+		],
+		[
+			`<form><button id="b" form="" popovertarget="popover">x</button></form>`,
+			["popover popover"],
+			[],
+		],
+		[
+			`<form><button id="b" form="plain" popovertarget="popover">x</button></form>`,
+			["popover popover"],
+			[],
+		],
+		[
+			`<form></form><button id="b" popovertarget="popover">x</button>`,
+			["popover popover"],
+			[],
+		],
+		// The kind of the element it names.
+		[
+			`<button id="b" popovertarget="plain">x</button>`,
+			[],
+			[`1: popovertarget="plain" does nothing: ${NO_POPOVER}`],
+		],
+		[
+			// Chromium tells the element of the command all the same.
+			`<button id="b" commandfor="plain" command="show-popover">x</button>`,
+			["show-popover"],
+			[`1: command="show-popover" has no popover to act on: ${NO_POPOVER}`],
+		],
+		[
+			`<button id="b" commandfor="plain" command="close">x</button>`,
+			[],
+			[`1: command="close" does nothing: ${NO_DIALOG("plain", 5)}`],
+		],
+		[
+			`<button id="b" commandfor="popover" command="show-modal">x</button>`,
+			[],
+			[`1: command="show-modal" does nothing: ${NO_DIALOG("popover", 3)}`],
+		],
+		[
+			`<button id="b" commandfor="both" command="show-modal">x</button>`,
+			["both modal"],
+			[],
+		],
+		[
+			`<button id="b" commandfor="both" command="show-popover">x</button>`,
+			["both popover"],
+			[],
+		],
+		[
+			`<button id="b" commandfor="dialog" command="SHOW-MODAL">x</button>`,
+			["dialog modal"],
+			[],
+		],
+		// The command.
+		[
+			`<button id="b" commandfor="plain" command="--spin">x</button>`,
+			["--spin"],
+			[],
+		],
+		[
+			`<button id="b" commandfor="dialog" command="open">x</button>`,
+			[],
+			[
+				'1: command="open" is no command the browser has: write show-modal, close, request-close, show-popover, hide-popover or toggle-popover, or a name of your own that starts with --.',
+			],
+		],
+		[
+			`<button id="b" commandfor="dialog">x</button>`,
+			[],
+			[
+				'1: commandfor on <button> does nothing without a command. Add one, such as command="show-modal".',
+			],
+		],
+		[
+			`<button id="b" command="show-modal">x</button>`,
+			[],
+			[
+				"1: command on <button> does nothing without a commandfor. Add one, with the id of the element the command is for.",
+			],
+		],
+		// The command goes before the popover.
+		[
+			`<button id="b" popovertarget="plain" commandfor="dialog" command="show-modal">x</button>`,
+			["dialog modal"],
+			[],
+		],
+	])("%s", async (html, does, problems) => {
+		const source = `${html}\n${TARGETS}`;
+		expect(await clicked(source)).toEqual(does);
+		expect(await reported(source)).toEqual(problems);
+	});
+
+	test("an <input> of text is no button, nor is an element in SVG", async () => {
+		expect(
+			await reported(
+				`<form><input popovertarget="plain"><input type={Astro.props.t} popovertarget="plain"><svg><button popovertarget="plain" /></svg></form>${TARGETS}`,
+			),
+		).toEqual([]);
+	});
+});
+
+describe("what is not certain is not reported", () => {
+	test("an attribute whose value is not known, or that a spread may set", async () => {
+		expect(
+			await reported(`---
+const { type, id, form, popover, rest } = Astro.props;
+---
+<form>
+	<button type={type} popovertarget="popover">x</button>
+	<button popovertarget={id}>x</button>
+	<button form={form} popovertarget="popover">x</button>
+	<button {...rest} popovertarget="popover">x</button>
+	<button type="button" popovertarget="maybe">x</button>
+	<button type="button" popovertarget="spread">x</button>
+	<button type="button" commandfor={id} command="show-modal">x</button>
+	<button type="button" commandfor="popover" command={id}>x</button>
+	<button type="button" popovertarget="a&amp;b">x</button>
+</form>
+<div id="maybe" popover={popover}></div>
+<div id="spread" {...rest}></div>
+<div id={id}></div>
+${TARGETS}`),
+		).toEqual([]);
+	});
+
+	test("an element whose tag a value names, whose attributes not known Astro's runtime is not given", async () => {
+		expect(
+			await reported(`---
+const Tag = "button";
+const Box = "div";
+---
+<form><Tag type={Astro.props.type} popovertarget="popover">x</Tag></form>
+<button popovertarget="box">x</button>
+<Box id="box" popover={Astro.props.popover} />
+${TARGETS}`),
+		).toEqual([]);
+	});
+
+	test("an id no element has, or that one of the right kind may have", async () => {
+		expect(
+			await reported(`<button popovertarget="b">x</button>
+{Astro.props.b ? <div id="b"></div> : <div id="b" popover></div>}
+<button popovertarget="none">x</button>
+<button popovertarget="">x</button>`),
+		).toEqual([]);
+	});
+
+	describe("an element that may not render, where another may have its id instead", () => {
+		const MAYBE = `<button popovertarget="a">x</button>
+{Astro.props.a && <div id="a"></div>}`;
+		const WRONG =
+			'popovertarget="a" does nothing: <div id="a"> at page.astro:2 has no popover attribute. Add popover to it.';
+
+		test("which none may in a page whose elements are all known", async () => {
+			expect(await reported(MAYBE)).toEqual([`1: ${WRONG}`]);
+			expect(
+				await reported(`${MAYBE}<p {...{ id: "p" }}>{"text"}</p>`),
+			).toEqual([`1: ${WRONG}`]);
+		});
+
+		test.each([
+			["HTML not known", "<Fragment set:html={Astro.props.html} />"],
+			["a value not known, which may be HTML", "<p>{Astro.props.t}</p>"],
+			["an id not known", "<p id={Astro.props.id}></p>"],
+			["attributes not known", "<p {...Astro.props.rest}></p>"],
+			["a component not known", "<Astro.props.C />"],
+		])("which one may in a page with %s", async (_, unknown) => {
+			expect(await reported(`${MAYBE}\n${unknown}`)).toEqual([]);
+		});
+
+		/** A page with a component whose elements are not read where its tag is. */
+		const without = (component: string, tag: string) => ({
+			"C.astro": component,
+			"page.astro": `---
+import C from "./C.astro";
+---
+${MAYBE}
+${tag}`,
+		});
+
+		test("which one may in a page with a component that renders in itself", async () => {
+			expect(
+				await astro.references(
+					without(
+						"<p>{Astro.props.n && <Astro.self n={1} />}</p>",
+						"<C n={1} />",
+					),
+				),
+			).toEqual([]);
+		});
+
+		test("which one may in a page with a component that renders in a request of its own", async () => {
+			// Astro renders an island only with an adapter.
+			const served = await project({
+				adapter: {
+					name: "adapter",
+					hooks: {
+						"astro:config:done": ({ setAdapter }) => {
+							setAdapter({ name: "adapter", supportedAstroFeatures: {} });
+						},
+					},
+				},
+			});
+			try {
+				expect(
+					await served.references(without("<p></p>", "<C server:defer />")),
+				).toEqual([]);
+			} finally {
+				await served.close();
+			}
+		});
+
+		test("which one may in the page that renders the component", async () => {
+			expect(await astro.references({ "A.astro": MAYBE })).toEqual([]);
+			expect(
+				await astro.references({
+					"A.astro": MAYBE,
+					"page.astro": `---
+import A from "./A.astro";
+---
+<A a={Astro.props.a} />`,
+				}),
+			).toEqual([
+				`A.astro:1: ${WRONG.replace("page.astro", "A.astro")} (in page.astro)`,
+			]);
+		});
+	});
+
+	test("a button that may be in no form", async () => {
+		expect(
+			await reported(`<Fragment set:html={Astro.props.html} />
+{Astro.props.a ? <p><button popovertarget="popover">x</button></p> : <form><button type="button" popovertarget="popover">x</button></form>}
+${TARGETS}`),
+		).toEqual([]);
+	});
+
+	test("what `set:html` renders, but as an element another names", async () => {
+		expect(
+			await reported(`<Fragment set:html={'<form><button popovertarget="html">x</button></form><p id="html"></p>'} />
+<button popovertarget="html">x</button>`),
+		).toEqual([
+			'2: popovertarget="html" does nothing: <p id="html"> at page.astro:1 has no popover attribute. Add popover to it.',
+		]);
+	});
+});
+
+test("a button that may not render is reported: where it does, it is wrong", async () => {
+	expect(
+		await reported(`{Astro.props.a && <form><button popovertarget="popover">x</button></form>}
+${TARGETS}`),
+	).toEqual([`1: ${IN_FORM("popovertarget")}`]);
+});
+
+test("the content of a <template> is not what an element outside it names, but is what one in it does", async () => {
+	expect(
+		await reported(`<button popovertarget="row">x</button>
+<template><p id="row"></p><button popovertarget="row">x</button><form><button popovertarget="row">x</button></form></template>
+<form><template><button type="submit" popovertarget="p">x</button></template></form>`),
+	).toEqual([
+		'2: popovertarget="row" does nothing: <p id="row"> at page.astro:2 has no popover attribute. Add popover to it.',
+		`2: ${IN_FORM("popovertarget")}`,
+	]);
+});
+
+describe("components", () => {
+	const OPEN = `---
+const { target, type } = Astro.props;
+---
+<p></p>
+<button type={type} popovertarget={target}><slot /></button>`;
+
+	test("what the page passes a component decides: reported in the component, with the page", async () => {
+		expect(
+			await astro.references({
+				"Open.astro": OPEN,
+				"page.astro": `---
+import Open from "./Open.astro";
+---
+<form><Open target="menu">x</Open></form>
+<Open target="menu">x</Open>
+<Open target="other">x</Open>
+<div id="menu" popover></div>
+<div id="other"></div>`,
+			}),
+		).toEqual([
+			`Open.astro:5: ${IN_FORM("popovertarget")} (in page.astro)`,
+			'Open.astro:5: popovertarget="other" does nothing: <div id="other"> at page.astro:8 has no popover attribute. Add popover to it. (in page.astro)',
+		]);
+	});
+
+	test("what is wrong in a component alone is reported once, however many render it", async () => {
+		expect(
+			await astro.references({
+				"Form.astro": `<form><button popovertarget="menu">x</button></form>`,
+				"Both.astro": `---
+import Form from "./Form.astro";
+---
+<Form /><Form />`,
+				"page.astro": `---
+import Both from "./Both.astro";
+---
+<Both /><Both />`,
+			}),
+		).toEqual([`Form.astro:1: ${IN_FORM("popovertarget")}`]);
+	});
+
+	test("where a component renders what it is passed decides whether that is in the form", async () => {
+		const passedTo = (name: string) =>
+			astro.references({
+				"Row.astro": "<template><slot /></template>",
+				"Box.astro": "<div><slot /></div>",
+				"page.astro": `---
+import C from "./${name}.astro";
+---
+<form><C><button popovertarget="popover">x</button></C></form>`,
+			});
+		expect(await passedTo("Row")).toEqual([]);
+		expect(await passedTo("Box")).toEqual([
+			`page.astro:4: ${IN_FORM("popovertarget")}`,
+		]);
+	});
+
+	test("one of a package is not reported, as its author alone can mend it", async () => {
+		expect(
+			await astro.references({
+				"node_modules/ui/Form.astro": `<form><button popovertarget="menu">x</button></form>`,
+				"page.astro": `---
+import Form from "./node_modules/ui/Form.astro";
+---
+<Form />`,
+			}),
+		).toEqual([]);
+	});
+});
+
+test("each kind of report is turned off alone", async () => {
+	const files = {
+		"page.astro": `<form><button popovertarget="popover">x</button></form>
+<button popovertarget="plain">x</button>
+<button commandfor="dialog" command="open">x</button>
+<button commandfor="dialog">x</button>
+${TARGETS}`,
+	};
+	const lines = async (checks: Parameters<typeof astro.references>[1]) =>
+		(await astro.references(files, checks)).map((p) => p.split(":")[0]);
+	const ALL = { buttonType: true, target: true, command: true };
+	expect(await lines(ALL)).toEqual(["1", "2", "3", "4"]);
+	expect(await lines({ ...ALL, buttonType: false })).toEqual(["2", "3", "4"]);
+	expect(await lines({ ...ALL, target: false })).toEqual(["1", "3", "4"]);
+	expect(await lines({ ...ALL, command: false })).toEqual(["1", "2"]);
+});

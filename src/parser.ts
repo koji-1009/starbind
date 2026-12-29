@@ -9,6 +9,7 @@ import {
 	endTagStart,
 	holdsText,
 	isBoundary,
+	isInForm,
 	isTemplate,
 	markupAt,
 	nextTag,
@@ -18,6 +19,7 @@ import {
 	type Tag,
 	textEnd,
 } from "./html.ts";
+import type { RenderedElement, RenderedPage } from "./page.ts";
 import { type Module, type Node, strip } from "./realm.ts";
 import {
 	compiledOf,
@@ -203,6 +205,33 @@ interface Occurrence {
 	made: boolean;
 }
 
+/** An HTML element, with an id or without, for what is checked of a page (`pageOf`). */
+interface Found extends Omit<RenderedElement, "isReported" | "name" | "line"> {
+	/** Whether `set:html` renders it. */
+	isRaw: boolean;
+	/** The module that writes it, and where its tag, or the `{…}` it is of, starts in the source. */
+	module: Module;
+	at: number;
+}
+
+/** What is found of a page besides its ids. */
+interface FoundIn {
+	/** Its HTML elements, by where the tag of each starts. */
+	elements: Map<number, Found>;
+	/** Whether some of its HTML is not known. */
+	hasUnknown: boolean;
+}
+
+/** What a part of the HTML has, each with how many of the states before it read it. */
+interface Reads {
+	ids: Map<Occurrence, number>;
+	elements: Map<Found, number>;
+}
+
+function count<T>(counts: Map<T, number>, item: T): void {
+	counts.set(item, (counts.get(item) ?? 0) + 1);
+}
+
 /** The HTML without its marks, the marks in it, and the regions they make. */
 function regions(html: string) {
 	let clean = "";
@@ -290,9 +319,10 @@ function isBindable(name: string, renderer: Renderer): boolean {
 
 /**
  * Reads what a template rendered: its elements, in each state the browser may be in. In a page's
- * check, HTML not known is taken to leave nothing open.
+ * check, HTML not known is taken to leave nothing open. `found` takes all its elements, where they
+ * are asked for.
  */
-function read(rendered: Rendered, isPage = false) {
+function read(rendered: Rendered, isPage = false, found?: FoundIn) {
 	const { renderer } = rendered;
 	const { clean, inline, root } = regions(rendered.html);
 	const occurrences = new Map<number, Occurrence>();
@@ -316,6 +346,38 @@ function read(rendered: Rendered, isPage = false) {
 	const marksIn = (from: number, to: number) =>
 		inline.slice(firstAfter(from), firstAfter(to - 1));
 
+	/** The mark of an element written in a template. */
+	const siteOf = (tag: Tag) =>
+		marksIn(tag.start - 1, tag.start + 1).find((m) => m.kind === "e");
+	/** Whether a mark in a tag is of a spread not known. */
+	const isSpread = (m: Mark) =>
+		m.kind === "u" && renderer.holes[m.n]?.attribute === null;
+	/** The id of a tag that is rendered from a value; null for one written in HTML. */
+	const idOf = (tag: Tag, marks: Mark[]): RenderedId | null => {
+		const id = tag.attrs.find((a) => a.name === "id");
+		const v = marks.find(
+			(m) =>
+				m.kind === "v" &&
+				id?.text != null &&
+				m.at >= id.start &&
+				m.at <= id.start + id.text.length,
+		);
+		return v === undefined ? null : (renderer.ids[v.n] as RenderedId);
+	};
+	/** The module that writes an element, and where in its source; `hole`: for one not at a site. */
+	const writtenAt = (site: Mark | undefined, hole: number) => {
+		const origin = (
+			site === undefined ? renderer.holes[hole] : renderer.sites[site.n]
+		) as Site;
+		const { module } = origin;
+		const at = (
+			site === undefined
+				? compiledOf(module).positions.sourceOf(origin.at)
+				: sourceElement(origin)
+		) as number;
+		return { module, at };
+	};
+
 	/** The occurrence of an element with an id, if it is bound. */
 	const occurrence = (
 		tag: Tag,
@@ -325,32 +387,14 @@ function read(rendered: Rendered, isPage = false) {
 	): Occurrence | null => {
 		const id = tag.attrs.find((a) => a.name === "id");
 		if (id === undefined || id.text === null) return null;
-		const site = marksIn(tag.start - 1, tag.start + 1).find(
-			(m) => m.kind === "e",
-		);
+		const site = siteOf(tag);
 		// An element written in the template: a spread before its id may set the id the
 		// browser keeps.
-		const spread = (m: Mark) =>
-			m.kind === "u" && renderer.holes[m.n]?.attribute === null;
-		if (site !== undefined && marks.some((m) => spread(m) && m.at < id.start))
+		if (site !== undefined && marks.some((m) => isSpread(m) && m.at < id.start))
 			return null;
-		const v = marks.find(
-			(m) =>
-				m.kind === "v" &&
-				m.at >= id.start &&
-				m.at <= id.start + (id.text as string).length,
-		);
-		const value = v === undefined ? null : (renderer.ids[v.n] as RenderedId);
-		const origin = (
-			site === undefined
-				? renderer.holes[value?.hole ?? ctx.hole]
-				: renderer.sites[site.n]
-		) as Site;
-		const { module } = origin;
+		const value = idOf(tag, marks);
+		const { module, at } = writtenAt(site, value?.hole ?? ctx.hole);
 		const { positions } = compiledOf(module);
-		const at = (
-			site === undefined ? positions.sourceOf(origin.at) : sourceElement(origin)
-		) as number;
 		const lines =
 			site === undefined
 				? 0
@@ -411,15 +455,46 @@ function read(rendered: Rendered, isPage = false) {
 		return attrs;
 	};
 
+	/** An element as it is first read, whether it is one of a form aside. */
+	const element = (
+		tag: Tag,
+		placed: Placed,
+		marks: Mark[],
+		ctx: Walking,
+	): Found => {
+		const site = siteOf(tag);
+		const id = idOf(tag, marks);
+		const attributes = new Map(
+			[...attributesOf(tag, marks)].map(([name, text]) => [
+				name.toLowerCase(),
+				// `&` may start a character reference, which this does not read.
+				text?.includes("&") ? null : text,
+			]),
+		);
+		if (id !== null)
+			attributes.set("id", PARAM.test(id.value) ? null : asRead(id.value));
+		return {
+			tag: placed.tag,
+			attributes,
+			// Astro's runtime leaves out an attribute not known of a tag that a value names.
+			mayHaveMore: marks.some(isSpread) || (site === undefined && !ctx.raw),
+			isInForm: true,
+			isInTemplate: false,
+			isCertain: !ctx.maybe && ctx.forks.length === 0,
+			isRaw: ctx.raw,
+			...writtenAt(site, ctx.hole),
+		};
+	};
+
 	/**
 	 * Reads the tags of a part of the HTML in each state the browser may be in before it, and
-	 * counts the states that read each element with an id: the states it may be in after it.
+	 * counts the states that read each element: the states it may be in after it.
 	 */
 	const tokenize = (
 		item: { from: number; to: number },
 		before: State[],
 		ctx: Walking,
-		read: Map<Occurrence, number>,
+		read: Reads,
 	): State[] => {
 		// Markup not finished spans this part again: all of what renders any number of times.
 		const again = ({ tail }: State) =>
@@ -460,7 +535,7 @@ function read(rendered: Rendered, isPage = false) {
 		item: { from: number; to: number },
 		state: State,
 		ctx: Walking,
-		read: Map<Occurrence, number>,
+		read: Reads,
 	): State | [State[], number] => {
 		let { open, text } = state;
 		const { lost } = state;
@@ -544,7 +619,17 @@ function read(rendered: Rendered, isPage = false) {
 			const marks = marksIn(tag.start, tag.next);
 			const inTemplate = open.some(isTemplate);
 			const placed = place(tag, marks);
-			if (placed === null || inTemplate || ctx.raw) continue;
+			if (placed === null) continue;
+			if (found && placed.ns === "html" && placed.refusedIn === null) {
+				const e =
+					found.elements.get(tag.start) ?? element(tag, placed, marks, ctx);
+				found.elements.set(tag.start, e);
+				count(read.elements, e);
+				e.isInForm &&= isInForm(open);
+				e.isInTemplate ||= inTemplate;
+				e.isCertain &&= !lost;
+			}
+			if (inTemplate || ctx.raw) continue;
 			let o = occurrences.get(tag.start);
 			const domType = resolveDomType(placed.tag, placed.ns);
 			if (o === undefined) {
@@ -553,7 +638,7 @@ function read(rendered: Rendered, isPage = false) {
 				o = made;
 				occurrences.set(tag.start, o);
 			}
-			read.set(o, (read.get(o) ?? 0) + 1);
+			count(read.ids, o);
 			o.partial ||= lost;
 			o.droppable ||= placed.droppable;
 			o.refusedIn ??= placed.refusedIn;
@@ -573,11 +658,12 @@ function read(rendered: Rendered, isPage = false) {
 		const list: Occurrence[] = [];
 		for (const item of items) {
 			if (!("kind" in item)) {
-				const read = new Map<Occurrence, number>();
+				const read: Reads = { ids: new Map(), elements: new Map() };
 				const before = states.length;
 				states = tokenize(item, states, ctx, read);
-				for (const [o, count] of read) {
-					o.partial ||= count < before;
+				for (const [e, times] of read.elements) e.isCertain &&= times >= before;
+				for (const [o, times] of read.ids) {
+					o.partial ||= times < before;
 					if (!o.spread && !o.partial) {
 						keys.add(o.key);
 						if (o.params.length === 0 && !o.droppable) list.push(o);
@@ -586,6 +672,7 @@ function read(rendered: Rendered, isPage = false) {
 				continue;
 			}
 			if (item.kind === "x") {
+				if (found) found.hasUnknown = true;
 				if (!isPage || states.some((s) => s.tail.length > 0)) states = UNKNOWN;
 				continue;
 			}
@@ -671,6 +758,40 @@ function read(rendered: Rendered, isPage = false) {
 			o.maybe ||
 			o.forks.some((f) => !(f.certain as Set<string>).has(o.key));
 	return { all, list, pending };
+}
+
+/**
+ * The HTML elements a template rendered, in the order of the HTML: on its own, or, as a page or as a
+ * `component`, with the components it renders. `fileOf` names the file of a module by its path from
+ * the root, and says whether it is a template of the project.
+ */
+export function pageOf(
+	rendered: Rendered,
+	page: boolean | "component",
+	fileOf: (module: Module) => { name: string; isOwn: boolean },
+): RenderedPage {
+	const found: FoundIn = { elements: new Map(), hasUnknown: false };
+	read(rendered, page !== false, found);
+	const elements = [...found.elements]
+		.sort(([a], [b]) => a - b)
+		.map(([, { isRaw, module, at, ...element }]) => {
+			const { name, isOwn } = fileOf(module);
+			return {
+				...element,
+				isReported: isOwn && !isRaw,
+				name,
+				line: line({ module, at, lines: 0 }),
+			};
+		});
+	return {
+		name: fileOf(rendered.module).name,
+		elements,
+		isWhole:
+			page === true &&
+			!found.hasUnknown &&
+			!rendered.leavesOut &&
+			elements.every((e) => !e.mayHaveMore && e.attributes.get("id") !== null),
+	};
 }
 
 /** Of the elements each way a fork may go renders, those every way renders, in the first. */
