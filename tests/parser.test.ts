@@ -3284,6 +3284,97 @@ const { items } = Astro.props;
 			expect(parsed.diagnostics).toEqual([]);
 		});
 
+		describe("an id on a tag the browser makes no element of, wherever the component is placed", () => {
+			const none = (id: string, tag: string, within: string) =>
+				`\`id=${id}\` on <${tag}> is on no element: the browser makes none of a <${tag}> in a <${within}>. Move it out.`;
+
+			test("is a diagnostic: a `<form>` in a `<form>`, a `<select>` in a `<select>`, a `<head>` in any element but `<html>`, a `<frame>` in any but `<frameset>`, a `<frameset>` in one that lets the page have none", async () => {
+				const parsed = await parse(`<form id="a">
+	<div><form id="b"></form></div>
+</form>
+<select id="c">
+	<div><select id="d"></select></div></select>
+<div><head id="e"></head></div>
+<svg><head id="f"></head></svg>
+<div><frame id="g" /></div>
+<ul><li><div><frameset id="h"></frameset></div></li></ul>`);
+				expect(parsed.diagnostics).toEqual([
+					{ message: none('"b"', "form", "form"), line: 2 },
+					{ message: none('"d"', "select", "select"), line: 5 },
+					{ message: none('"e"', "head", "div"), line: 6 },
+					{ message: none('"f"', "head", "svg"), line: 7 },
+					{ message: none('"g"', "frame", "div"), line: 8 },
+					{ message: none('"h"', "frameset", "li"), line: 9 },
+				]);
+				// Its type is that of the element there is once it is moved.
+				expect(
+					parsed.bindings.find(({ propName }) => propName === "b"),
+				).toMatchObject({ domTypes: [dom("form")], isNullable: false });
+			});
+
+			test("is one where it may not render, and for an id set at run time", async () => {
+				expect(
+					await errors(
+						`<form>{open && <div><form id="a"></form></div>}</form><form><form id={name}></form></form>`,
+					),
+				).toEqual([
+					none('"a"', "form", "form"),
+					none("{name}", "form", "form"),
+				]);
+			});
+
+			test("is none without an id, nor what is in it, nor where an element between, or one before that ends the outer one, has the browser make it", async () => {
+				expect(
+					await errors(`<html><head id="head"></head><body></body></html>
+<form><form><input id="input"></form><form id="after-form"></form></form>
+<select><select><option id="option"></option></select><select id="after-select"></select></select>
+<form></form><form id="next"></form>
+<svg><form><foreignObject><form id="in-svg"></form></foreignObject></form></svg>
+<select><table><tr><td><select id="in-table"></select></td></tr></table></select>
+<select><object><select id="in-object"></select></object></select>
+<select><svg><foreignObject><select id="in-foreign"></select></foreignObject></svg></select>
+<form><template><form id="in-template"></form></template></form>
+<tr id="row"></tr>
+<frame id="frame" />
+<frameset><frame id="in-frameset" /></frameset>
+<div><frameset id="frameset"></frameset></div>`),
+				).toEqual([]);
+			});
+
+			test("a `<form>` or `<select>` in a `<template>` ends none around it", async () => {
+				expect(
+					await errors(
+						`<form><template><form></form></template><form id="a"></form></form>
+<select><template><select></select></template><select id="b"></select></select>`,
+					),
+				).toEqual([
+					none('"a"', "form", "form"),
+					none('"b"', "select", "select"),
+				]);
+			});
+
+			test("is none where the outer one may not render, or HTML not known may have ended it", async () => {
+				expect(
+					await errors(
+						`{open && <Fragment set:html="<form>" />}<form id="a"></form>`,
+					),
+				).toEqual([]);
+				expect(
+					await errors(`<form>{content}<form id="b"></form></form>`),
+				).toEqual([]);
+			});
+
+			test("the end tag of a `<form>` closes it alone: SVG around it stays open", async () => {
+				const parsed = await parse(
+					`<form><svg><foreignObject><form></form></foreignObject><a id="a"></a></svg></form><a id="b"></a>`,
+				);
+				expect(parsed.bindings.map((b) => [idOf(b), b.domTypes])).toEqual([
+					["a", [dom("a", "svg")]],
+					["b", [dom("a")]],
+				]);
+			});
+		});
+
 		test("two ids cannot become one identifier", async () => {
 			expect(
 				await errors(`<p id="plan-type"></p><p id="plan_type"></p>`),

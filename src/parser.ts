@@ -197,6 +197,10 @@ interface Occurrence {
 	instances: number[];
 	/** Whether the browser may make no element of it in any of the ways it is read (`Placed`). */
 	droppable: boolean;
+	/** The element in which the browser makes none of it, in the first way it is read so (`Placed`). */
+	refusedIn: string | null;
+	/** Whether the browser makes an element of it in some way it is read. */
+	made: boolean;
 }
 
 /** The HTML without its marks, the marks in it, and the regions they make. */
@@ -390,6 +394,8 @@ function read(rendered: Rendered, isPage = false) {
 			lines,
 			instances: ctx.instances,
 			droppable: false,
+			refusedIn: null,
+			made: false,
 		};
 	};
 
@@ -550,6 +556,8 @@ function read(rendered: Rendered, isPage = false) {
 			read.set(o, (read.get(o) ?? 0) + 1);
 			o.partial ||= lost;
 			o.droppable ||= placed.droppable;
+			o.refusedIn ??= placed.refusedIn;
+			o.made ||= placed.refusedIn === null;
 			if (!o.domTypes.includes(domType)) o.domTypes.push(domType);
 		}
 	};
@@ -709,6 +717,11 @@ export function parseAstroBindings(rendered: Rendered): ParsedAstroBindings {
 
 	const occurrences: Occurrence[] = [];
 	for (const o of all) {
+		if (!o.made)
+			error(
+				`\`id=${o.text}\` on <${o.tagName}> is on no element: the browser makes none of a <${o.tagName}> in a <${o.refusedIn}>. Move it out.`,
+				line(o),
+			);
 		if (o.params.length === 0) {
 			o.propName = toCamelCaseIdentifier(o.parts[0] as string);
 			if (o.propName === "") {

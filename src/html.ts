@@ -40,28 +40,68 @@ const DROPPABLE: ReadonlySet<string> = new Set([
 
 /**
  * Elements that end the scope the parser looks for a `<select>` in, as Chromium does (the HTML
- * standard's "has an element in scope"), but those in a table and those whose content is not in
- * the document (`<html>`, `<template>`): a `<select>` the page opens is not found past one.
+ * standard's "has an element in scope"), but those in a table and `<html>`: a `<select>` opened
+ * around one is not found in it.
  */
 const SCOPE_ENDS: Readonly<Record<Namespace, ReadonlySet<string>>> = {
-	html: new Set(["applet", "marquee", "object", "table"]),
+	html: new Set(["applet", "marquee", "object", "table", "template"]),
 	mathml: new Set(["mi", "mo", "mn", "ms", "mtext", "annotation-xml"]),
 	svg: new Set(["foreignObject", "desc", "title"]),
 };
 
+/** Elements with content in which the parser makes no `<frameset>`: the page has a body then. */
+const BODY_ONLY: ReadonlySet<string> = new Set([
+	"applet",
+	"body",
+	"button",
+	"dd",
+	"dt",
+	"li",
+	"listing",
+	"marquee",
+	"object",
+	"pre",
+	"select",
+	"table",
+]);
+
+/**
+ * Where among the open elements the one is in which the parser makes no element of a start tag,
+ * wherever the component is placed; -1 when there is none. An end tag of a `<form>` or `<select>`
+ * closes that one. A `<template>`'s content has forms of its own.
+ */
+function refusing(open: OpenElements, tag: string): number {
+	const last = (is: (tag: string) => boolean) =>
+		open.findLastIndex((e) => e.ns === "html" && is(e.tag));
+	switch (tag) {
+		case "form": {
+			const form = last((t) => t === tag);
+			return form > last((t) => t === "template") ? form : -1;
+		}
+		case "select": {
+			const select = last((t) => t === tag);
+			const end = open.findLastIndex((e) => SCOPE_ENDS[e.ns].has(e.tag));
+			return select > end ? select : -1;
+		}
+		case "head":
+		case "frame":
+			return tag === "frame" && last((t) => t === "frameset") !== -1
+				? -1
+				: open.findLastIndex((e) => e.tag !== "html");
+		case "frameset":
+			return last((t) => BODY_ONLY.has(t));
+		default:
+			return -1;
+	}
+}
+
 /**
  * Whether the elements the template opens around a droppable element keep it wherever the
  * component is placed: a part of a table, a `<table>` (which the parser always makes); a
- * `<select>`, an element nearer than any `<select>` that ends the scope it is looked for in.
+ * `<select>` that none refuses, an element that ends the scope one is looked for in.
  */
 function keeps(around: OpenElements, tag: string): boolean {
-	if (tag === "select") {
-		const nearest = around.findLast(
-			(e) =>
-				SCOPE_ENDS[e.ns].has(e.tag) || (e.ns === "html" && e.tag === "select"),
-		);
-		return nearest !== undefined && nearest.tag !== "select";
-	}
+	if (tag === "select") return around.some((e) => SCOPE_ENDS[e.ns].has(e.tag));
 	return (
 		TABLE_PARTS.includes(tag) &&
 		around.some((e) => e.ns === "html" && e.tag === "table")
@@ -90,13 +130,15 @@ interface OpenElement {
 export type OpenElements = readonly OpenElement[];
 
 /**
- * What a start tag makes: the element's tag name and namespace, the open elements after it, and
- * whether the parser may make no element of it, as the page it is placed in decides.
+ * What a start tag makes: the element's tag name and namespace, the open elements after it, the
+ * tag name of the one in which the parser makes no element of it (null where it makes one), and
+ * whether it may make none, as the page it is placed in decides.
  */
 export interface Placed {
 	tag: string;
 	ns: Namespace;
 	open: OpenElements;
+	refusedIn: string | null;
 	droppable: boolean;
 }
 
@@ -211,6 +253,7 @@ export function start(
 				tag: name,
 				ns,
 				open: selfClosing ? open : [...open, element],
+				refusedIn: null,
 				droppable: false,
 			};
 		}
@@ -220,12 +263,23 @@ export function start(
 	if (tag === "image") tag = "img";
 	const ns: Namespace =
 		tag === "svg" ? "svg" : tag === "math" ? "mathml" : "html";
+	const at = refusing(open, tag);
+	if (at !== -1)
+		return {
+			tag,
+			ns,
+			// A second `<select>` closes the first.
+			open: tag === "select" ? open.slice(0, at) : rest,
+			refusedIn: (open[at] as OpenElement).tag,
+			droppable: true,
+		};
 	const closed = ns === "html" ? VOID_ELEMENTS.has(tag) : selfClosing;
 	const element = { tag, ns, takes: null };
 	return {
 		tag,
 		ns,
 		open: closed ? rest : [...rest, element],
+		refusedIn: null,
 		droppable: DROPPABLE.has(tag) && !keeps(rest, tag),
 	};
 }
@@ -234,6 +288,8 @@ export function start(
  * The open elements after an end tag, `tag` in lower case. Among SVG and MathML elements it
  * closes the nearest of that name, and `</p>` and `</br>` close them as an HTML start tag does; in
  * HTML, the nearest HTML element of that name, as in markup whose end tags match its start tags.
+ * That of a `<form>` or `<select>` the parser made no element of closes the one around it, if one
+ * is still open: a `<form>` alone, not the elements in it.
  */
 export function end(before: OpenElements, tag: string): OpenElements {
 	const open = tag === "p" || tag === "br" ? leave(before) : before;
@@ -242,8 +298,12 @@ export function end(before: OpenElements, tag: string): OpenElements {
 		if (element.ns === "html") break;
 		if (element.tag.toLowerCase() === tag) return open.slice(0, i);
 	}
-	const i = open.findLastIndex((e) => e.ns === "html" && e.tag === tag);
-	return i === -1 ? open : open.slice(0, i);
+	const i =
+		tag === "form" || tag === "select"
+			? refusing(open, tag)
+			: open.findLastIndex((e) => e.ns === "html" && e.tag === tag);
+	if (i === -1) return open;
+	return tag === "form" ? open.toSpliced(i, 1) : open.slice(0, i);
 }
 
 /**
