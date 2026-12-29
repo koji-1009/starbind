@@ -589,6 +589,16 @@ function read<T>() {
 			["{ level: string }", "{ level: Level }"],
 			["number", "1 | 2"],
 			["{ on: boolean }", "{ on: true }"],
+			// A list with properties of its own, which JSON has none of.
+			["Date[] & { brand: true }", "string[]"],
+			["readonly Date[] & { brand: true }", "readonly string[]"],
+			["string[]", "string[] & { brand?: true }"],
+			["Date[]", "string[] & { brand: true }"],
+			["[Date, Date] & { brand: true }", "[string, string]"],
+			[
+				"{ s: String; n: Number; b: Boolean; at: Date }",
+				"{ s: string; n: number; b: boolean; at: string }",
+			],
 			[
 				"{ kind: string; at: Date }",
 				'{ kind: "a"; at: string } | { kind: "b"; at: string }',
@@ -640,6 +650,8 @@ function read<T>() {
 			[`\`a\${string}\``, '"b"'],
 			["{ length: number; }", "string"],
 			["{ on: false; }", "{ on: true; }"],
+			["number[] & { brand: true; }", "string[]"],
+			["{ s: String; }", "{ s: number; }"],
 			["boolean | null", "true"],
 		];
 		expect(await messagesOfPairs(pairs)).toEqual(

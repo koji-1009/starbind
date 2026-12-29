@@ -25,7 +25,7 @@ A check may also fail on an error that is no diagnostic, such as a Vite plugin t
 - Two ids that become the same name (`plan-type` and `plan_type`, or `row` and `` `row-${id}` ``).
 - A bound `id` on a tag the browser makes no element of, for certain: a `<form>` in a `<form>`, a `<select>` in a `<select>`, and [others](specification.md#ids-on-no-element). `bind` would find no element for it. Move the inner one out.
 - An id that is a [build-time constant](guide.md#build-time-constants) and that the template renders twice for certain (`<p id="x"></p><b id="x"></b>`): HTML requires an id to be unique.
-  - Content under a build-time condition counts on the side that renders. An id in both branches of a ternary counts once.
+  - Content under a build-time condition counts on the side that renders. An id that each branch of a ternary renders once counts once.
 
 What depends on run time is not checked:
 

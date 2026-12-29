@@ -278,7 +278,8 @@ function passedTo(node: Node): Node[] | null {
 }
 
 /**
- * Code whose methods are those of what some code gives, without running it: `[]`, `""`, or a name.
+ * Code whose methods are those of what some code gives, without running it: `[]`, `""`, a name, or
+ * the `prototype` of the class it makes an object of.
  * Null for other code. What the code calls is read on its own (`stillIf`): `slice` gives an array
  * or a string, and a string has no method that changes it.
  */
@@ -287,6 +288,8 @@ function likeOf(node: Node, text: (name: Node) => string): string | null {
 	if (node.type === "ArrayExpression") return "[]";
 	if (node.type === "TemplateLiteral" || typeof node.value === "string")
 		return '""';
+	if (node.type === "NewExpression" && isName(node.callee as Node))
+		return `${text(node.callee as Node)}.prototype`;
 	const method = methodOf(node);
 	if (method === null) return null;
 	if (method.name === "join") return '""';
@@ -425,6 +428,24 @@ export function sourceElement({ module, at }: Site): number | null {
 		opensAt(source, positions.sourceOf(at), open) ??
 		opensAt(source, copied(), open)
 	);
+}
+
+/**
+ * How many lines into its tag the source writes the `id` of the element that starts at `at`, or the
+ * tag itself where a spread gives it; null in markup rendered as written (`is:raw`).
+ */
+export function linesToId(module: Module, at: number): number | null {
+	const { positions } = compiledOf(module);
+	const tag = (
+		module.template as NonNullable<Module["template"]>
+	).JSXOpeningElement.find((n) => n.start === at);
+	if (tag === undefined) return null;
+	const id = (tag.attributes as Node[]).find(
+		(a) =>
+			a.type === "JSXAttribute" &&
+			((a.name as Node).name as string).toLowerCase() === "id",
+	);
+	return positions.lineOf((id ?? tag).start) - positions.lineOf(at);
 }
 
 /** What a template renders, rendered by Astro's runtime and marked. */
@@ -1403,7 +1424,12 @@ export class Renderer {
 			)
 				inHole = null;
 			if (reads === "html") {
-				const text = isJoin(code) ? stillIf([code]) : textIf(code);
+				// With no test in it, a join is text whatever it changes.
+				const text = !isJoin(code)
+					? textIf(code)
+					: tests.some((t) => isIn(t, code))
+						? stillIf([code])
+						: "[]";
 				const helper = isJoin(code) ? "joined" : "text";
 				if (text && text !== "null")
 					edits.wrap(code.start, code.end, `$sb.${helper}(${text},()=>(`, "))");
@@ -1459,12 +1485,12 @@ export class Renderer {
 		const tests = all("ConditionalExpression", "LogicalExpression");
 		const chains = all("ChainExpression");
 		const calls = all("CallExpression");
+		const constructions = all("NewExpression");
 		/** What changes something, or may. */
 		const changes = [
 			...all(
 				"AssignmentExpression",
 				"UpdateExpression",
-				"NewExpression",
 				"ForInStatement",
 				"ForOfStatement",
 			),
@@ -1487,7 +1513,7 @@ export class Renderer {
 					? isOwn(node.object as Node)
 					: own.has(node.name as string);
 			const reads = new Set<string>();
-			for (const call of inThem(calls)) {
+			for (const call of inThem([...calls, ...constructions])) {
 				if (runtimeName(call.callee)) continue;
 				const callee = calledBy(call);
 				if (isFunction(callee)) continue;

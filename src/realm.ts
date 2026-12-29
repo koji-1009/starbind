@@ -834,7 +834,11 @@ export class Realm {
 		this.helpers.Boolean = global.Boolean;
 		this.pure = new Set(
 			[
-				{ holder: global, names: /^(String|Number|Boolean|is(NaN|Finite))$/ },
+				{
+					holder: global,
+					names: /^(String|Number|Boolean|is(NaN|Finite)|Map|RegExp|Set)$/,
+				},
+				{ holder: globalThis, names: /^URL(SearchParams)?$/ },
 				{ holder: global.Math, names: /./ },
 				{ holder: global.Object, names: /^(keys|values|entries)$/ },
 				{ holder: global.String.prototype, names: /./ },
