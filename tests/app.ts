@@ -211,7 +211,7 @@ export function commandProject(prefix: string, files: Record<string, string>) {
 		exits = process.listeners("exit");
 		root = await realpath(await mkdtemp(path.join(tmpdir(), prefix)));
 		// A build of a project outside the working directory writes its server's code in that one's
-		// `.astro/`, as those of `index.test.ts` do, which run at the same time.
+		// `.astro/`, as those of other test files do, which run at the same time.
 		vi.spyOn(process, "cwd").mockReturnValue(root);
 		await linkModules(root);
 		await write(files);
