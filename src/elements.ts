@@ -566,7 +566,7 @@ class Reader {
 		const strayed = strays(
 			open,
 			tag.name,
-			attrs.has("type") || !this.#mayHaveMore(marks) ? attrs.get("type") : null,
+			this.#isSure("type", tag, marks) ? attrs.get("type") : null,
 			isKnown ? null : last + 1,
 		);
 		const from = strayed?.from && this.#foundOf(strayed.from);
@@ -612,6 +612,20 @@ class Reader {
 	 */
 	#mayHaveMore(marks: Mark[]): boolean {
 		return marks.some((m) => this.#isSpread(m) || "sa".includes(m.kind));
+	}
+
+	/**
+	 * Whether the browser has an attribute of a name as the tag has it, or none, whatever a spread
+	 * not known gives: it keeps the first of a name. In a tag that a value names, whose attributes
+	 * Astro renders from an object, a spread may give any in its place.
+	 */
+	#isSure(name: string, tag: Tag, marks: Mark[]): boolean {
+		const { start } = tag.attrs.find((a) => a.name === name) ?? {};
+		return start === undefined
+			? !this.#mayHaveMore(marks)
+			: !marks.some(
+					(m) => m.kind === "s" || (this.#isSpread(m) && m.at < start),
+				);
 	}
 
 	/** The id of a tag that is rendered from a value; null for one written in HTML. */
@@ -733,6 +747,8 @@ class Reader {
 		);
 		if (id !== null)
 			attributes.set("id", PARAM.test(id.value) ? null : asRead(id.value));
+		for (const { name } of tag.attrs)
+			if (!this.#isSure(name, tag, marks)) attributes.set(name, null);
 		return {
 			tag: placed.tag,
 			isHtml: placed.ns === "html",

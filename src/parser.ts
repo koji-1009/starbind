@@ -16,7 +16,7 @@ import {
 import type { Hole } from "./instrument.ts";
 import { hasUnknown } from "./marks.ts";
 import type { Module } from "./module.ts";
-import { isRead, type RenderedPage } from "./page.ts";
+import { attributeOf, isRead, type RenderedPage } from "./page.ts";
 import type { Instance, Renderer } from "./render.ts";
 import { compiledOf, sourceNode } from "./source.ts";
 import type { Rendered } from "./templates.ts";
@@ -175,9 +175,7 @@ export function pageOf(
 		isWhole:
 			isPage &&
 			!hasUnknown(html) &&
-			[...elements.values()].every(
-				(e) => !e.mayHaveMore && e.attributes.get("id") !== null,
-			),
+			[...elements.values()].every((e) => attributeOf(e, "id") !== null),
 	};
 }
 

@@ -77,7 +77,7 @@ The browser does not read the `popovertarget` of a button that has a `commandfor
 
 - `aria-describedby on <input> names "hint", an id that no element of the page has.` A warning, as a script may add the element. For `popovertarget`, `commandfor`, a label's `for`, `form`, `list`, `headers`, `aria-labelledby` and `aria-describedby`, and for each id of those that hold several.
 
-It is reported only of a page, and only where all the page renders is known: no [unknown HTML](guide.md#elements-after-unknown-html), id or attributes, and no `server:defer`. An element in SVG or in a `<template>` that has the id is enough.
+It is reported only of a page, and only where every id the page renders is known: it has no [unknown HTML](guide.md#elements-after-unknown-html) or id, no spread not known that may give an id, and no `server:defer`. After an `id`, a spread gives none (`<input id="search" {...rest} />`), but on a custom element or a tag that a value names ([What is not certain](#what-is-not-certain)). An element in SVG or in a `<template>` that has the id is enough.
 
 ## Elements not where they are written
 
@@ -116,7 +116,7 @@ What is in an element the browser makes none of is not reported, nor is what com
 
 Nor is one that the parser may read otherwise:
 
-- an `<input>` in a table whose `type` is not known, which may be `hidden`;
+- an `<input>` in a table whose `type` is not known, as one a spread before it may set, which may be `hidden`;
 - what is given to a component or a function that is not known (`{items.map((item) => <tr>…</tr>)}`), of what is around that: it may put it in another element;
 - what comes after a `set:html` that is not known, of what is around it: it may leave another element open;
 - one that ends an element `set:html` renders, as HTML may leave out its end tag.
@@ -124,7 +124,7 @@ Nor is one that the parser may read otherwise:
 ## What is not certain
 
 - An element that may not render is reported where it is wrong whenever it does: `{open && <form><button popovertarget="menu">…</button></form>}`.
-- An attribute whose value is not a [build-time constant](guide.md#build-time-constants), or that a spread not known may set, is not reported on. Nor is what is written in HTML (`set:html`), or by a package's component; both count as elements that others name.
-- An element named that may not render is reported only where no other can have its id instead: on a page with no [unknown HTML](guide.md#elements-after-unknown-html), id or attributes, and no `server:defer`.
+- An attribute whose value is not a [build-time constant](guide.md#build-time-constants), or that a spread not known may set, is not reported on. The browser keeps the first of two attributes with one name, so a spread sets none that is written before it: write what is certain first (`<label for="name" {...rest}>`). On a custom element, or a tag that a value names, Astro renders the last, and a spread may set any. Nor is what is written in HTML (`set:html`), or by a package's component; both count as elements that others name.
+- An element named that may not render is reported only where no other can have its id instead: on a page where [every id is known](#ids-that-no-element-has).
 - A page that exports `partial`, unless as `false`, is checked as a component is: a script puts it in another page, whose elements may be around it and have the ids it names.
 - In a `<template>`, an element is of no form outside it, and nothing outside it names one inside. What one in it names is in the same `<template>`, or in the page, where a script puts its content; nothing is reported by an element of another `<template>`, which a script may not put there.
