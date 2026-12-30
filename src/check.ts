@@ -1,10 +1,11 @@
 // What a template writes for the scripts of the page, as starbind hands it to starbinddata, and
 // what is wrong with where it writes it.
 
+import type { Node } from "./ast.ts";
 import type { ParsedAstroBindings } from "./parser.ts";
-import type { Node } from "./realm.ts";
-import { compiledOf, type Rendered } from "./render.ts";
 import type { Problem } from "./reporter.ts";
+import { compiledOf } from "./source.ts";
+import type { Rendered } from "./templates.ts";
 
 /** JSON that the `set:html` of a `<script>` writes. */
 export interface WrittenData {

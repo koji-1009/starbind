@@ -3,99 +3,45 @@
 // it its value failed or read what the build does not decide (docs/guide.md, "Build-time
 // constants").
 
-import { AsyncLocalStorage } from "node:async_hooks";
-import {
-	SourceMap,
-	type SourceMapPayload,
-	type SourceMapping,
-} from "node:module";
-import { promiseHooks } from "node:v8";
 import vm from "node:vm";
-import type { ESTree, VisitorObject } from "vite";
 import type { ModuleRunner } from "vite/module-runner";
+import {
+	declaredNames,
+	FUNCTIONS,
+	finderOf,
+	inOrder,
+	isFunction,
+	isIn,
+	type Node,
+	outside,
+	ownOf,
+	patternNames,
+	patternNodes,
+} from "./ast.ts";
+import {
+	attempt,
+	type Evaluation,
+	enter,
+	evaluation,
+	leave,
+	NOT_KNOWN,
+	opaque,
+	SOME_TEXT,
+	tracked,
+	UNKNOWN_HANDLER,
+	unknown,
+	views,
+} from "./evaluation.ts";
+import {
+	type Dependencies,
+	dottedNames,
+	isAsConst,
+	type Module,
+	moduleOf,
+	runnerImport,
+	typeScriptDeclaration,
+} from "./module.ts";
 import { GIVEN_UP, Waits } from "./waits.ts";
-
-/** A node of the ESTree ASTs Vite's `parseSync` and compiler-rs give. */
-export interface Node {
-	type: string;
-	start: number;
-	end: number;
-	[key: string]: unknown;
-}
-
-/**
- * What the evaluation running did: read what the build does not decide; reach, before that, a
- * `return` of a component's function; reach the end of the code run; wait for what nothing settled.
- */
-interface Evaluation {
-	unknown: boolean;
-	returned: boolean;
-	ended: boolean;
-	givenUp?: boolean;
-}
-/** None outside the templates' code. */
-const evaluation = new AsyncLocalStorage<Evaluation | undefined>();
-
-/** What reading a value the build does not decide does: it marks the evaluation, and throws. */
-export function unknown(): never {
-	const store = evaluation.getStore();
-	if (store !== undefined) store.unknown = true;
-	throw new Error("[starbind] not known at build time");
-}
-
-/** Whether the promise made is `handle`'s own. */
-let handling = false;
-
-/**
- * Handles a promise the templates' code makes, as it is made: what is not known may reject one
- * the source awaits later, or never, and a rejection nothing handles by then is an error of the
- * process.
- */
-function handle(promise: Promise<unknown>) {
-	if (handling || evaluation.getStore() === undefined) return;
-	handling = true;
-	// The promise may be of a class of the source's, whose code this must not run: `then` makes its
-	// own with the constructor this one names or, where it names none, with V8's.
-	Object.defineProperty(promise, "constructor", { configurable: true });
-	Promise.prototype.then.call(promise, undefined, () => {});
-	Reflect.deleteProperty(promise, "constructor");
-	handling = false;
-}
-
-/** How much of the templates' code runs: while any does, Node tells `handle` of each promise. */
-let running = 0;
-let stop: ReturnType<typeof promiseHooks.onInit>;
-
-function enter() {
-	if (running++ === 0) stop = promiseHooks.onInit(handle);
-}
-
-function leave() {
-	if (--running === 0) stop();
-}
-
-/**
- * Runs `run`, and gives what it returns with what it read: `unknown` is set once it reads what
- * is not known, even if it catches what that throws, and in what it runs after an `await`.
- */
-export function tracked<T>(run: () => T): [T, Evaluation] {
-	const store = { unknown: false, returned: false, ended: false };
-	enter();
-	try {
-		return [evaluation.run(store, run), store];
-	} finally {
-		leave();
-	}
-}
-
-/** Runs `run`: its value, or `fallback`'s when it throws or reads what is not known. */
-export function attempt<T>(run: () => T, fallback: () => T): T {
-	try {
-		const [value, store] = tracked(run);
-		if (!store.unknown) return value;
-	} catch {}
-	return fallback();
-}
 
 /** What code run gives: its value, if known, and whether it returned for certain. */
 interface Ran {
@@ -103,33 +49,6 @@ interface Ran {
 	known: boolean;
 	returned: boolean;
 }
-
-const opaques = new WeakMap<object, object>();
-/** The views binding a value makes, which binding again leaves as they are. */
-const views = new WeakSet<object>();
-/** A proxy's traps that each read what is not known. */
-export const UNKNOWN_HANDLER = Object.fromEntries(
-	Object.getOwnPropertyNames(Reflect).map((trap) => [trap, unknown]),
-);
-
-/** A value known only as itself: reading, calling or changing it is not known. */
-export function opaque(value: object): object {
-	let view = opaques.get(value);
-	if (view === undefined) {
-		view = new Proxy(value, UNKNOWN_HANDLER);
-		opaques.set(value, view);
-		views.add(view);
-	}
-	return view;
-}
-
-/** A value not known, a prop's or a name's: reading it is not known. */
-export const NOT_KNOWN = opaque({});
-/** Whether a value is a function known only as itself: calling it is not known. */
-export const isOpaque = (value: unknown) =>
-	typeof value === "function" && views.has(value);
-/** A primitive not known, a name's: reading it is not known, but for `isText`. */
-export const SOME_TEXT = opaque({});
 
 /**
  * Leaves out the functions an object holds by the names that match: each is read as the function
@@ -144,459 +63,6 @@ function leaveOut(
 		if (names.test(name))
 			functions[name] = new Proxy(functions[name], { apply: unknown });
 }
-
-/** What is put into the code from `from` to `to`: around it, or with no `after` in its place. */
-interface Edit {
-	from: number;
-	to: number;
-	before: string;
-	after?: string;
-}
-
-/** What is called of a `magic-string`, whose types the package cannot name: it is Astro's. */
-interface EditedText {
-	appendRight(at: number, text: string): unknown;
-	prependLeft(at: number, text: string): unknown;
-	update(from: number, to: number, text: string): unknown;
-	toString(): string;
-}
-
-/** Text put into a module's code, read back by range: edits inside the range only. */
-class Edits {
-	/** Of two that start at the same place, the first is around the other. */
-	readonly #edits: Edit[] = [];
-	readonly code: string;
-	readonly #MagicString: Dependencies["MagicString"];
-
-	constructor(code: string, { MagicString }: Dependencies) {
-		this.code = code;
-		this.#MagicString = MagicString;
-	}
-
-	/** Puts `before` and `after` around the code from `from` to `to`. */
-	wrap(from: number, to: number, before: string, after: string) {
-		this.#edits.push({ from, to, before, after });
-	}
-
-	/** As `wrap`, around those there are. */
-	wrapAll(from: number, to: number, before: string, after: string) {
-		this.#edits.unshift({ from, to, before, after });
-	}
-
-	/** Puts `text` in place of the code from `from` to `to`. */
-	replace(from: number, to: number, text: string) {
-		this.#edits.push({ from, to, before: text });
-	}
-
-	/**
-	 * The code from `from` to `to` with the edits in it; `inside`: without those of exactly that
-	 * code, which are its parents'. What is put where it starts or ends is beside it: before the
-	 * statement a template starts, say.
-	 */
-	slice(from: number, to: number, inside = false): string {
-		const text = new this.#MagicString(this.code.slice(from, to), {
-			offset: -from,
-		});
-		let at = from;
-		const edits = this.#edits
-			.filter(
-				(edit) =>
-					edit.from >= from &&
-					edit.to <= to &&
-					edit.to > from &&
-					edit.from < to &&
-					!(inside && edit.from === from && edit.to === to),
-			)
-			.sort((a, b) => a.from - b.from);
-		for (const { from, to, before, after } of edits) {
-			// In code that another is in place of.
-			if (from < at) continue;
-			if (after !== undefined) {
-				text.appendRight(from, before);
-				text.prependLeft(to, after);
-			} else if (from === to) text.appendRight(from, before);
-			else {
-				text.update(from, to, before);
-				at = to;
-			}
-		}
-		return text.toString();
-	}
-}
-
-/** The nodes of some types in a program, or in a template but its frontmatter, in the order they start. */
-export function nodesOf(
-	{ Visitor }: Dependencies,
-	types: keyof VisitorObject | (keyof VisitorObject)[],
-	tree: Node,
-): Node[] {
-	const nodes: Node[] = [];
-	const add = (node: Node) => nodes.push(node);
-	new Visitor(
-		Object.fromEntries([types].flat().map((type) => [type, add])),
-	).visit(tree as unknown as ESTree.Program);
-	return nodes.sort((a, b) => a.start - b.start);
-}
-
-/** Finds those of each of some types in a tree, as `nodesOf` does, which it walks once. */
-export function finderOf<T extends keyof VisitorObject>(
-	dependencies: Dependencies,
-	types: T[],
-	tree: Node,
-) {
-	const nodes = nodesOf(dependencies, types, tree);
-	return (...found: T[]) =>
-		nodes.filter((n) => (found as string[]).includes(n.type));
-}
-
-export const isIn = (node: Node, around: Node) =>
-	node.start >= around.start && node.end <= around.end;
-
-/** Those of some nodes that are not in one of others. */
-export const outside = (nodes: Node[], others: Node[]) =>
-	nodes.filter((n) => !others.some((o) => isIn(n, o)));
-
-/** Those of some nodes that are in some code, but not in one of `others` in it. */
-export const ownOf = (nodes: Node[], code: Node, others: Node[]) =>
-	outside(
-		nodes.filter((n) => isIn(n, code)),
-		others.filter((o) => isIn(o, code)),
-	);
-
-function lineStarts(text: string, breaks: RegExp): number[] {
-	return [0, ...[...text.matchAll(breaks)].map((m) => m.index + m[0].length)];
-}
-
-/** The index of the last line that starts at or before `at`. */
-function lineOf(starts: number[], at: number): number {
-	let low = 0;
-	let high = starts.length - 1;
-	while (low < high) {
-		const mid = (low + high + 1) >> 1;
-		if ((starts[mid] as number) <= at) low = mid;
-		else high = mid - 1;
-	}
-	return low;
-}
-
-/** Where offsets of the code Astro's compile wrote are in its source, by its source map. */
-class Positions {
-	readonly #code: number[];
-	readonly #source: number[];
-	readonly map: SourceMap;
-	readonly source: string;
-
-	constructor({ code, map }: Compile, source: string) {
-		this.map = new SourceMap(map);
-		this.source = source;
-		this.#code = lineStarts(code, /\n/g);
-		// What ends a line of a source, ECMA-426 leaves to the tool that writes the map: compiler-rs.
-		this.#source = lineStarts(source, /\r\n?|\n/g);
-	}
-
-	/**
-	 * The offset in the source that `at` maps to, by the segment at or before it on its line; null
-	 * if there is none.
-	 */
-	sourceOf(at: number): number | null {
-		const { line, entry } = this.#entry(at);
-		return "originalLine" in entry && entry.generatedLine === line
-			? this.#sourceOffset(entry)
-			: null;
-	}
-
-	/**
-	 * The segment at or before `at`, on any line: where it starts in the code, and where it
-	 * points in the source.
-	 */
-	segmentBefore(at: number): { code: number; source: number } {
-		const entry = this.#entry(at).entry as SourceMapping;
-		return {
-			code: (this.#code[entry.generatedLine] as number) + entry.generatedColumn,
-			source: this.#sourceOffset(entry),
-		};
-	}
-
-	/** The line of an offset of the code, and the map's segment at or before the offset. */
-	#entry(at: number) {
-		const line = lineOf(this.#code, at);
-		const column = at - (this.#code[line] as number);
-		return { line, entry: this.map.findEntry(line, column) };
-	}
-
-	#sourceOffset(entry: SourceMapping): number {
-		return (this.#source[entry.originalLine] as number) + entry.originalColumn;
-	}
-
-	/** The line of an offset in the source, from 1. */
-	lineOf(offset: number): number {
-		return lineOf(this.#source, offset) + 1;
-	}
-}
-
-/** A module the realm runs: its code, the statements in it, and what its source says. */
-export interface Module {
-	id: string;
-	/** Its file, as the module runner names it. */
-	file: string;
-	program: Node;
-	edits: Edits;
-	/**
-	 * The declarations of the source by where the statements they are compiled to start in the
-	 * code; null for a source not JavaScript.
-	 */
-	declarations: Map<number, Node> | null;
-	/** The tags an `.astro` source writes and their attributes, in the order they start. */
-	template: Record<"JSXOpeningElement" | "JSXAttribute", Node[]> | null;
-	/**
-	 * The names an `.astro` source's frontmatter declares at its top: what a `const` that is a name
-	 * alone is written as; null for any other.
-	 */
-	constants: Map<string, Node | null>;
-	/** For an `.astro` source: the code Astro's compile wrote, and where it is in the source. */
-	compiled: { code: string; positions: Positions } | null;
-	/** The names the module runner gives the module. */
-	keys: string[];
-}
-
-/** The nodes of a type in a binding pattern, not in the code of its defaults and keys. */
-function patternNodes(
-	dependencies: Dependencies,
-	type: "Identifier" | "AssignmentPattern",
-	pattern: Node,
-): Node[] {
-	const all = finderOf(
-		dependencies,
-		["Identifier", "AssignmentPattern", "Property"],
-		{ ...pattern, type: "Program", body: [pattern] },
-	);
-	return outside(all(type), [
-		...all("AssignmentPattern").map((n) => n.right as Node),
-		// The key of `{ a }` is where its name is.
-		...all("Property")
-			.filter((p) => !p.shorthand)
-			.map((p) => p.key as Node),
-	]);
-}
-
-/** The names a binding pattern declares. */
-export const patternNames = (
-	dependencies: Dependencies,
-	pattern: Node,
-): string[] =>
-	// Most are a name alone, which needs no walk.
-	pattern.type === "Identifier"
-		? [pattern.name as string]
-		: [
-				...new Set(
-					patternNodes(dependencies, "Identifier", pattern).map(
-						(n) => n.name as string,
-					),
-				),
-			];
-
-/** The call of a declarator that imports as the module runner writes it: `await <key>(…)`. */
-export function runnerImport(
-	module: Module,
-	declarator: Node | undefined,
-): Node | undefined {
-	const call = (declarator?.init as Node | null | undefined)?.argument as
-		| Node
-		| undefined;
-	return module.keys.includes(
-		(call?.callee as Node | undefined)?.name as string,
-	)
-		? call
-		: undefined;
-}
-
-export function declaredNames(
-	dependencies: Dependencies,
-	statement: Node,
-): string[] {
-	if (statement.type === "VariableDeclaration")
-		return (statement.declarations as Node[]).flatMap((d) =>
-			patternNames(dependencies, d.id as Node),
-		);
-	const id = statement.id as Node | null | undefined;
-	return id ? [id.name as string] : [];
-}
-
-/**
- * A value written `as const` or `<const>`, in `( )`, or before `satisfies` or `!`, which leave
- * it so.
- */
-function isAsConst(node: unknown): boolean {
-	let n = node as Node | null | undefined;
-	while (
-		n?.type === "TSSatisfiesExpression" ||
-		n?.type === "ParenthesizedExpression" ||
-		n?.type === "TSNonNullExpression"
-	)
-		n = n.expression as Node;
-	const type = n?.typeAnnotation as Node | undefined;
-	return (
-		(n?.type === "TSAsExpression" || n?.type === "TSTypeAssertion") &&
-		type?.type === "TSTypeReference" &&
-		(type.typeName as Node).name === "const"
-	);
-}
-
-/** The names of the enum or namespace a declaration declares, outermost first: `A.B`, or `A`. */
-function dottedNames({ id }: Node): string[] {
-	const names: string[] = [];
-	let left = id as Node;
-	for (; left.type === "TSQualifiedName"; left = left.left as Node)
-		names.unshift((left.right as Node).name as string);
-	return [left.name as string, ...names];
-}
-
-/** A declaration of a source, `depth` dots into its name: in `namespace A.B`, `B` is 1 deep. */
-interface Declared {
-	node: Node;
-	depth: number;
-}
-
-/** The name Vite gives the value of a default export that has none. */
-const DEFAULT_EXPORT = /^__vi.+_export_default__$/;
-
-/** The names a declaration gives in the code; `default`, which is no name, for a default export. */
-function namesOf(
-	dependencies: Dependencies,
-	{ node, depth }: Declared,
-): string[] {
-	if (TS_DECLARATIONS.has(node.type))
-		return [dottedNames(node)[depth] as string];
-	return node.type === "ExportDefaultDeclaration"
-		? ["default"]
-		: declaredNames(dependencies, node);
-}
-
-/**
- * The declarations of a source by where the statements they are compiled to start in the code: by
- * their names, which Vite, oxc and Astro's compiler keep. A source map does not tell: the tools
- * that write one differ in what ends a line.
- */
-function declarationsOf(
-	dependencies: Dependencies,
-	program: Node,
-	source: Node,
-): Map<number, Node> {
-	const found = new Map<number, Node>();
-	const match = (statements: Node[], declared: Declared[]) => {
-		const byName = new Map<string, Declared[]>();
-		for (const d of declared)
-			for (const name of namesOf(dependencies, d))
-				byName.set(name, [...(byName.get(name) ?? []), d]);
-		// `declare module "m"` has no name, nor have most statements.
-		const named = (name: unknown) => byName.get((name ?? "") as string) ?? [];
-		for (const statement of statements) {
-			const [name] = declaredNames(dependencies, statement);
-			const own = named(name?.replace(DEFAULT_EXPORT, "default"));
-			// Merged with a namespace, a class or a function is the statement of its own type.
-			const [first] = [
-				...own.filter(({ node }) => node.type === statement.type),
-				...own,
-			];
-			if (first) found.set(statement.start, first.node);
-			const filled = filledAgain(statement);
-			const again = named(filled?.name).filter(({ node }) =>
-				TS_DECLARATIONS.has(node.type),
-			);
-			if (filled && again[0]) {
-				found.set(statement.start, again[0].node);
-				match(
-					filled.statements,
-					again.flatMap(({ node, depth }) => inNamespace(node, depth)),
-				);
-			}
-		}
-	};
-	// What a frontmatter exports is beside its component's function, the first passed `$$result`.
-	const component = nodesOf(dependencies, [...FUNCTIONS], program).find(
-		(fn) => (fn.params as Node[])[0]?.name === "$$result",
-	);
-	match(
-		[
-			...(program.body as Node[]),
-			...(((component?.body as Node | undefined)?.body ?? []) as Node[]),
-		],
-		declaredIn(source.body as Node[]),
-	);
-	return found;
-}
-
-/**
- * What a statement fills as TypeScript writes an enum declared again (`A = function(A) { … }(A)`)
- * and a namespace (`(function(_A) { … })(A || (A = {}))`), which no source writes: the name, and
- * the statements that fill it; null for any other statement.
- */
-function filledAgain({
-	expression,
-}: Node): { name: unknown; statements: Node[] } | null {
-	const whole = expression as Node | undefined;
-	const assigns = whole?.type === "AssignmentExpression";
-	const call = (assigns ? whole.right : whole) as Node | undefined;
-	const { callee, arguments: args } = (call ?? {}) as {
-		callee?: Node;
-		arguments: Node[];
-	};
-	if (callee?.type !== "FunctionExpression") return null;
-	const assignment = assigns ? whole : (args[0]?.right as Node | undefined);
-	return assignment?.type === "AssignmentExpression"
-		? {
-				name: (assignment.left as Node).name,
-				statements: (callee.body as Node).body as Node[],
-			}
-		: null;
-}
-
-/** What the statements of a source declare that is in the code: not its types. */
-const declaredIn = (statements: Node[]): Declared[] =>
-	statements
-		.flatMap((s) => [s, s.declaration as Node | null | undefined])
-		.filter((node) => node && VALUE_DECLARATIONS.has(node.type))
-		.map((node) => ({ node: node as Node, depth: 0 }));
-
-/** The names the statements of a frontmatter declare, as `Module` has them. */
-function constantsOf(
-	dependencies: Dependencies,
-	statements: Node[],
-): Module["constants"] {
-	const imported = statements
-		.filter((s) => s.type === "ImportDeclaration")
-		.flatMap((s) => s.specifiers as Node[])
-		.map((s) => (s.local as Node).name as string);
-	const declared = declaredIn(statements).map(({ node }) => node);
-	const names = declared.flatMap((node) => declaredNames(dependencies, node));
-	return new Map<string, Node | null>([
-		...[...imported, ...names].map((name) => [name, null] as const),
-		...declared
-			.filter((node) => node.kind === "const")
-			.flatMap((node) => node.declarations as Node[])
-			.filter(({ id }) => (id as Node).type === "Identifier")
-			.map(
-				({ id, init }) =>
-					[(id as Node).name as string, init as Node | null] as const,
-			),
-	]);
-}
-
-/** What is declared in a namespace, or in the one its dotted name nests in it. */
-const inNamespace = (node: Node, depth: number): Declared[] =>
-	depth + 1 < dottedNames(node).length
-		? [{ node, depth: depth + 1 }]
-		: declaredIn(((node.body as Node).body ?? []) as Node[]);
-
-/** What a statement that gives a name a value in the code is written as in a source. */
-const VALUE_DECLARATIONS = new Set([
-	"VariableDeclaration",
-	"FunctionDeclaration",
-	"ClassDeclaration",
-	"ExportDefaultDeclaration",
-	"TSEnumDeclaration",
-	"TSModuleDeclaration",
-]);
 
 /** What a name is bound to: its value as the build knows it, or `NOT_KNOWN`. */
 type Binder = (value: unknown) => unknown;
@@ -619,50 +85,6 @@ interface Hooks {
 	isKnown(value: unknown): boolean;
 	/** Props as a template reads them: one that is `NOT_KNOWN` is not known. */
 	passed(props: Record<string, unknown>): object;
-}
-
-export const FUNCTIONS = new Set([
-	"FunctionExpression",
-	"ArrowFunctionExpression",
-	"FunctionDeclaration",
-] as const);
-const TS_DECLARATIONS = new Set(["TSEnumDeclaration", "TSModuleDeclaration"]);
-
-const WRAPPERS = new Set([
-	"ParenthesizedExpression",
-	"TSAsExpression",
-	"TSSatisfiesExpression",
-	"TSNonNullExpression",
-	"TSTypeAssertion",
-	"TSInstantiationExpression",
-]);
-
-export const isFunction = ({ type }: Node) =>
-	(FUNCTIONS as Set<string>).has(type);
-
-/** An expression without what changes nothing of its value: `( )`, `as`, `!`. */
-export function strip(node: Node): Node {
-	let n = node;
-	while (WRAPPERS.has(n.type)) n = n.expression as Node;
-	return n;
-}
-
-/** The enum or namespace of the source that a statement of the code is compiled from. */
-function typeScriptDeclaration(
-	{ declarations }: Module,
-	statement: Node,
-): Node | undefined {
-	const source = declarations?.get(statement.start);
-	return TS_DECLARATIONS.has(source?.type as string) ? source : undefined;
-}
-
-/** Statements in the order they run: function declarations first. */
-export function inOrder(statements: Node[]): Node[] {
-	const hoisted = (s: Node) => s.type === "FunctionDeclaration";
-	return [
-		...statements.filter(hoisted),
-		...statements.filter((s) => !hoisted(s)),
-	];
 }
 
 /**
@@ -756,30 +178,6 @@ function instrumentFunctions(
 		edits.wrap(start, end, "{$sb.goOn();", "}");
 	}
 	return all("AwaitExpression");
-}
-
-/** What Astro's compile wrote for an `.astro` module: its code, and its map to the source. */
-export interface Compile {
-	code: string;
-	map: SourceMapPayload;
-}
-
-export interface Dependencies {
-	parseSync: typeof import("vite").parseSync;
-	Visitor: typeof import("vite").Visitor;
-	/** compiler-rs's `parse`. */
-	parseAstro(source: string): { ast: Node };
-	moduleRunner: typeof import("vite/module-runner");
-	/** `offset` is added to each place it is given. */
-	MagicString: new (
-		code: string,
-		options: { offset: number },
-	) => EditedText;
-	/**
-	 * What Astro's compile wrote for the module of an id, as Vite's plugins passed it on; undefined
-	 * for one it did not compile.
-	 */
-	compiled(id: string): Compile | undefined;
 }
 
 /** The methods of an array that do not change it. */
@@ -1335,68 +733,6 @@ export class Realm {
 		};
 	}
 
-	/** The module of code the module runner gives, with what its source map says of it. */
-	moduleOf(
-		runner: ModuleRunner,
-		{ id, file }: { id: string; file: string },
-		code: string,
-		keys: string[],
-	): Module {
-		const raw = runner.evaluatedModules.getModuleSourceMapById(id)?.map as
-			| SourceMapPayload
-			| undefined;
-		const source = (raw?.sourcesContent as (string | null)[] | undefined)?.[0];
-		const program = this.dependencies.parseSync(id, code, {
-			lang: "js",
-			preserveParens: false,
-		}).program as unknown as Node;
-		let declarations: Map<number, Node> | null = null;
-		let template: Module["template"] = null;
-		let constants: Module["constants"] = new Map();
-		let compiled: Module["compiled"] = null;
-		if (typeof source === "string") {
-			// Not by its file's name: `Card.astro?raw` is a module of JavaScript.
-			const written = this.dependencies.compiled(id);
-			if (written !== undefined) {
-				const { ast } = this.dependencies.parseAstro(source);
-				template = {
-					JSXOpeningElement: nodesOf(
-						this.dependencies,
-						"JSXOpeningElement",
-						ast,
-					),
-					JSXAttribute: nodesOf(this.dependencies, "JSXAttribute", ast),
-				};
-				compiled = {
-					code: written.code,
-					positions: new Positions(written, source),
-				};
-				// compiler-rs gives a template with none an empty frontmatter.
-				const frontmatter = (ast.frontmatter as Node).program as Node;
-				declarations = declarationsOf(this.dependencies, program, frontmatter);
-				constants = constantsOf(this.dependencies, frontmatter.body as Node[]);
-			} else if (/\.[mc]?[jt]sx?$/.test(file))
-				// The parser reads the language from the file's extension.
-				declarations = declarationsOf(
-					this.dependencies,
-					program,
-					this.dependencies.parseSync(file, source, { preserveParens: false })
-						.program as unknown as Node,
-				);
-		}
-		return {
-			id,
-			file,
-			program,
-			edits: new Edits(code, this.dependencies),
-			declarations,
-			template,
-			constants,
-			compiled,
-			keys,
-		};
-	}
-
 	/** The exports of the modules that run as Vite runs them: Astro's runtime, and Node's. */
 	readonly #native = new WeakSet<object>();
 	/** Those exports as the realm's modules import them. */
@@ -1461,7 +797,8 @@ export class Realm {
 					this.#native.add(context[moduleRunner.ssrModuleExportsKey] as object);
 					return;
 				}
-				const module = this.moduleOf(
+				const module = moduleOf(
+					this.dependencies,
 					runner(),
 					node,
 					code,

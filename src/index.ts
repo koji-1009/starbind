@@ -18,29 +18,28 @@ import {
 	generateRuntimeModule,
 	generateTypeDeclarationBlock,
 } from "./codegen.ts";
+import type { Counted, FoundElements } from "./elements.ts";
+import { fromAstro } from "./from-astro.ts";
 import { PAGE_RECEIVER, type RenderedPage } from "./page.ts";
 import {
 	type BindingDiagnostic,
 	type Combined,
-	type Counted,
 	combine,
-	type FoundElements,
 	type ParsedAstroBindings,
 	pageOf,
 	parseAstroBindings,
 	repeatedIds,
 } from "./parser.ts";
+import type { Route } from "./render.ts";
+import type { Receiver } from "./reporter.ts";
 import {
 	astroEnvironment,
 	type Compiled,
 	compiledTemplates,
-	fromAstro,
 	openTemplates,
 	type Rendered,
-	type Route,
 	templateEnvironment,
-} from "./render.ts";
-import type { Receiver } from "./reporter.ts";
+} from "./templates.ts";
 
 export { starbinddata } from "./starbinddata.ts";
 export { starbindpage } from "./starbindpage.ts";
