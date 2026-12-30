@@ -4,6 +4,7 @@ import {
 	generateTypeDeclarationBlock,
 } from "../src/codegen.ts";
 import { resolveDomType } from "../src/dom-types.ts";
+import type { ElementBinding } from "../src/parser.ts";
 import { project } from "./project.ts";
 
 const dom = (tag: string) => resolveDomType(tag, "html");
@@ -115,7 +116,7 @@ describe("generateTypeDeclarationBlock", () => {
 			),
 		).toBe(`declare module "starbind:components/OrderForm" {
 	export interface Refs {
-		/** Bound to <div> \`id="promo-banner"\` (live conditional/nullable getter) in \`src/components/OrderForm.astro\` */
+		/** Bound to <div> \`id="promo-banner"\` (nullable: in a \`{…}\` that may not render it) in \`src/components/OrderForm.astro\` */
 		readonly "promoBanner": ${dom("div")} | null;
 		/** Bound to <select> \`id="plan-type"\` (eager required) in \`src/components/OrderForm.astro\` */
 		readonly "planType": ${dom("select")};
@@ -140,12 +141,51 @@ describe("generateTypeDeclarationBlock", () => {
 			),
 		).toBe(`declare module "starbind:Rows" {
 	export interface Refs {
-		/** Bound to <li> | <i> \`id="row-\${itemId}"\` (found on each call) in \`src/Rows.astro\` */
+		/** Bound to <li> | <i> \`id="row-\${itemId}"\` (found on each call; null where no element has the id) in \`src/Rows.astro\` */
 		readonly "row": (itemId: string | number) => ${dom("li")} | ${dom("i")} | null;
-		/** Bound to <p> | <i> \`id="cell-\${x}-\${y}"\` (found on each call) in \`src/Rows.astro\` */
+		/** Bound to <p> | <i> \`id="cell-\${x}-\${y}"\` (found on each call; null where no element has the id) in \`src/Rows.astro\` */
 		readonly "cell": (x: string | number, y: string | number) => ${dom("p")} | ${dom("i")} | null;
-		/** Bound to <i> | <li> | <p> \`id="\${slug}"\` (found on each call) in \`src/Rows.astro\` */
+		/** Bound to <i> | <li> | <p> \`id="\${slug}"\` (found on each call; null where no element has the id) in \`src/Rows.astro\` */
 		readonly "slug": (slug: string | number) => ${dom("i")} | ${dom("li")} | ${dom("p")} | null;
+	}
+
+	export function bind(root: ParentNode): Refs;
+}`);
+	});
+
+	test("a nullable reference says each reason it is", () => {
+		const nullable = (id: string, reasons: ElementBinding["reasons"]) => ({
+			propName: id,
+			parts: [id],
+			params: [],
+			tagNames: ["p"],
+			domTypes: ["P"],
+			isNullable: true,
+			reasons,
+		});
+		expect(
+			generateTypeDeclarationBlock("Why", "src/Why.astro", [
+				nullable("a", ["expression", "return"]),
+				nullable("b", ["component"]),
+				nullable("c", ["fallback"]),
+				nullable("d", ["spread"]),
+				nullable("e", ["unknown", "unfinished"]),
+				nullable("f", ["around"]),
+			]),
+		).toBe(`declare module "starbind:Why" {
+	export interface Refs {
+		/** Bound to <p> \`id="a"\` (nullable: in a \`{…}\` that may not render it; the frontmatter may return) in \`src/Why.astro\` */
+		readonly "a": P | null;
+		/** Bound to <p> \`id="b"\` (nullable: passed to a component that may not render it) in \`src/Why.astro\` */
+		readonly "b": P | null;
+		/** Bound to <p> \`id="c"\` (nullable: in the fallback of a \`<slot>\`) in \`src/Why.astro\` */
+		readonly "c": P | null;
+		/** Bound to <p> \`id="d"\` (nullable: a spread may set another \`id\`) in \`src/Why.astro\` */
+		readonly "d": P | null;
+		/** Bound to <p> \`id="e"\` (nullable: after unknown HTML; after HTML that may leave markup unfinished) in \`src/Why.astro\` */
+		readonly "e": P | null;
+		/** Bound to <p> \`id="f"\` (nullable: where a component's HTML may keep it out of the document) in \`src/Why.astro\` */
+		readonly "f": P | null;
 	}
 
 	export function bind(root: ParentNode): Refs;

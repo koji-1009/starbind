@@ -19,7 +19,12 @@ Each `id` in the template becomes a property of the object `bind` returns. There
 
 An element is **required** when the template always renders it — it is in the markup, or in every branch of a ternary (`{a ? <input id="x" /> : <textarea id="x" />}`) — and no [unknown HTML](#elements-after-unknown-html) comes before it. `bind` looks it up once, and throws if it is missing.
 
-An element is **nullable** (`T | null`) when it may be absent: inside `{a && …}`, among a component's children where the component [may not render them](#elements-in-a-layout), in its props, or in a `<slot>`'s fallback. It is looked up each time it is read, so an element added after `bind` is found, and a removed one is not kept.
+An element is **nullable** (`T | null`) when it may be absent: inside `{a && …}`, among a component's children where the component [may not render them](#elements-in-a-layout), in its props, or in a `<slot>`'s fallback. It is looked up each time it is read, so an element added after `bind` is found, and a removed one is not kept. The reference's doc comment, which an editor shows on hover, says why it is nullable:
+
+```ts
+/** Bound to <div> `id="banner"` (nullable: in a `{…}` that may not render it) in `src/components/Banner.astro` */
+readonly "banner": HTMLDivElement | null;
+```
 
 ### Elements after unknown HTML
 
@@ -205,6 +210,8 @@ Astro writes those two files after it has started Vite. An `astro build` that a 
 The browser's request for a component's module has its template read next, and waits only for that; where an edit was made meanwhile that the template reads, for its reading after the edit. A page that failed to load a component's module on a diagnostic is reloaded by an edit to a file the template reads.
 
 ## A type you did not expect
+
+The doc comment of a nullable reference says which of the reasons below holds for it.
 
 | You see                                            | Why                                                                                                                                                                                                                       | Rules                                                                                                                                                                                                 |
 | -------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |

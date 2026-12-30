@@ -2,6 +2,18 @@
 
 import type { ElementBinding } from "./parser.ts";
 
+/** Each reason an element is nullable, as its doc comment says it. */
+const REASONS: Record<ElementBinding["reasons"][number], string> = {
+	expression: "in a `{…}` that may not render it",
+	return: "the frontmatter may return",
+	component: "passed to a component that may not render it",
+	fallback: "in the fallback of a `<slot>`",
+	spread: "a spread may set another `id`",
+	unknown: "after unknown HTML",
+	unfinished: "after HTML that may leave markup unfinished",
+	around: "where a component's HTML may keep it out of the document",
+};
+
 /** Text for a doc comment, which `*\/` would end. */
 function commentText(text: string): string {
 	return text.replaceAll("*/", "*\\/");
@@ -100,9 +112,15 @@ export function generateTypeDeclarationBlock(
 		const params = b.params.map((p) => `${p}: string | number`).join(", ");
 		const [type, mode] =
 			b.params.length > 0
-				? [`(${params}) => ${union} | null`, "found on each call"]
+				? [
+						`(${params}) => ${union} | null`,
+						"found on each call; null where no element has the id",
+					]
 				: b.isNullable
-					? [`${union} | null`, "live conditional/nullable getter"]
+					? [
+							`${union} | null`,
+							`nullable: ${b.reasons.map((r) => REASONS[r]).join("; ")}`,
+						]
 					: [union, "eager required"];
 		const tags = b.tagNames.map((t) => `<${t}>`).join(" | ");
 		lines.push(

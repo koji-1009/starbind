@@ -420,8 +420,8 @@ export default { integrations: [starbind()], vite: { plugins: [looks] } };`,
 				vite: { define: { "import.meta.env.CODE": "globalThis.code" } },
 			});
 			expect(await kinds()).toEqual([
-				["envCODE", "found on each call"],
-				["envMODE", "found on each call"],
+				["envCODE", "found on each call; null where no element has the id"],
+				["envMODE", "found on each call; null where no element has the id"],
 				["httpsExampleCom", "eager required"],
 			]);
 		});
@@ -496,10 +496,12 @@ export default { integrations: [starbind()], vite: { plugins: [looks] } };`,
 		// The whole is an object every module that imports it may change.
 		expect(await kinds()).toEqual([
 			["card", "eager required"],
-			["idsAB", "found on each call"],
+			["idsAB", "found on each call; null where no element has the id"],
 		]);
 		await astroBuild({ vite: { json: { namedExports: false } } });
 		// Then Vite's module runner gives `card` no value: it renders no id.
-		expect(await kinds()).toEqual([["idsAB", "found on each call"]]);
+		expect(await kinds()).toEqual([
+			["idsAB", "found on each call; null where no element has the id"],
+		]);
 	});
 });
