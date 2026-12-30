@@ -106,6 +106,12 @@ export class TemplateCode {
 	readonly caught: Node[];
 	readonly tests: Node[];
 	readonly chains: Node[];
+	/**
+	 * Whether a slot it is passed may render elsewhere than where a `<slot>` that names it is: it
+	 * reads `Astro.slots` for more than whether one is passed, or `Astro` as a whole, or has a
+	 * `<slot>` named by an expression.
+	 */
+	readonly takesSlots: boolean;
 	readonly #waiting: Node[];
 	readonly #constructions: Node[];
 	/** What changes something, or may. */
@@ -146,6 +152,9 @@ export class TemplateCode {
 				"ForOfStatement",
 				"Property",
 				"TaggedTemplateExpression",
+				"Identifier",
+				"MemberExpression",
+				"VariableDeclarator",
 			],
 			module.program,
 		);
@@ -166,6 +175,28 @@ export class TemplateCode {
 			.map((n) => n.block as Node);
 		this.tests = all("ConditionalExpression", "LogicalExpression");
 		this.chains = all("ChainExpression");
+		const members = all("MemberExpression");
+		const reads = (of: Node, name: string) =>
+			!of.computed && (of.property as Node).name === name;
+		const harmless = new Set([
+			// The compiler declares it.
+			...all("VariableDeclarator").map((d) => d.id),
+			...members
+				.filter((m) => !m.computed && !reads(m, "slots"))
+				.flatMap((m) => {
+					const of = m.object as Node;
+					return reads(m, "has") && of.type === "MemberExpression"
+						? [of.object]
+						: [of];
+				}),
+		]);
+		this.takesSlots =
+			all("Identifier").some((n) => n.name === "Astro" && !harmless.has(n)) ||
+			members.some(
+				(m) =>
+					(m.object as Node).name === "$$slots" &&
+					(m.property as Node).type !== "Literal",
+			);
 		this.#waiting = all("AwaitExpression", "YieldExpression");
 		this.#constructions = all("NewExpression");
 		this.#changes = [

@@ -132,12 +132,14 @@ export function asRead(text: string): string {
  */
 export type StrayHow = "ends" | "moves" | "drops";
 
-/** Where an element is written, for starbindpage. */
+/** Where an element is written: for starbindpage, and for the types, by which template. */
 export interface Written {
 	/** Where its tag starts. */
 	at?: number | undefined;
 	/** Where the browser does not leave it there (`strays`). */
 	stray?: StrayHow | undefined;
+	/** Whether another template writes it, in the types of the one read. */
+	isOther?: boolean | undefined;
 }
 
 /** An element the parser has open. */
@@ -165,13 +167,15 @@ export const ended = (open: OpenElements, from: number): OpenElements =>
 /**
  * What a start tag makes: the element's tag name and namespace, the open elements after it, the
  * tag name of the one in which the parser makes no element of it (null where it makes one), and
- * whether it may make none, as the page it is placed in decides.
+ * whether that is of another template, and whether it may make none, as the page it is placed in
+ * decides.
  */
 export interface Placed {
 	tag: string;
 	ns: Namespace;
 	open: OpenElements;
 	refusedIn: string | null;
+	isOther?: boolean | undefined;
 	droppable: boolean;
 }
 
@@ -359,14 +363,14 @@ export function takesHtml(
 /**
  * The element a start tag makes. `written`, its name, is in lower case, and `attrs` maps the
  * names of its attributes, in lower case, to their values as written (null when set at run time).
- * `at` and `stray` are kept with the element it opens.
+ * `at`, `stray` and `isOther` are kept with the element it opens.
  */
 export function start(
 	open: OpenElements,
 	written: string,
 	attrs: ReadonlyMap<string, string | null>,
 	selfClosing: boolean,
-	{ at, stray }: Written = {},
+	{ at, stray, isOther }: Written = {},
 ): Placed {
 	let tag = written;
 	let rest = open;
@@ -384,6 +388,7 @@ export function start(
 				takes: takes(name, ns, attrs),
 				at,
 				stray,
+				isOther,
 			};
 			return {
 				tag: name,
@@ -413,10 +418,11 @@ export function start(
 			// A second `<select>` closes the first.
 			open: tag === "select" ? open.slice(0, refused) : rest,
 			refusedIn: (open[refused] as OpenElement).tag,
+			isOther: (open[refused] as OpenElement).isOther,
 			droppable: true,
 		};
 	const closed = ns === "html" ? VOID_ELEMENTS.has(tag) : selfClosing;
-	const element = { tag, ns, takes: null, at, stray };
+	const element = { tag, ns, takes: null, at, stray, isOther };
 	return {
 		tag,
 		ns,

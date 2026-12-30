@@ -17,6 +17,11 @@ export interface State {
 	 * is not known: what it reads there, it may read otherwise.
 	 */
 	lost: boolean;
+	/**
+	 * Whether a component whose template the types read comes before: an id that repeats after it is
+	 * for the check of the template with the components it renders to report.
+	 */
+	past?: boolean | undefined;
 }
 
 /**
@@ -51,9 +56,13 @@ export function distinct(states: State[]): State[] {
 export const isUnfinished = (states: State[]) =>
 	states.some((s) => s.tail.length > 0);
 
+/** Whether a state is in markup, not in text or in markup not finished. */
+export const isInMarkup = ({ text, tail }: State) =>
+	text === null && tail.length === 0;
+
 /** Whether a state is another, or another with more elements open after the same ones. */
 export function opensMore(state: State, other: State): boolean {
-	const rest = (s: State) => JSON.stringify([s.text, s.tail, s.lost]);
+	const rest = (s: State) => JSON.stringify([s.text, s.tail, s.lost, s.past]);
 	return (
 		rest(state) === rest(other) &&
 		JSON.stringify(state.open.slice(0, other.open.length)) ===

@@ -74,10 +74,11 @@ Ids, as the browser reads them, become camelCase identifiers:
   - in what a `{…}` is known to give (`{<p id="x" />}`);
   - in an item of an array a `{…}` writes (`{[<p id="x" />, <b id="y" />]}`), each being as a `{…}` of its own, also where `.filter(Boolean)` filters the array. Not so where an item with a test in it may change what another reads: it assigns, or calls what is not known to change nothing, such as a function of the template or a method of what another call gives;
   - in every branch of a ternary (`{a ? <input id="x" /> : <textarea id="x" />}` is `HTMLInputElement | HTMLTextAreaElement`);
-  - in the default slot of a `<Fragment>`, by any name: its children but those with a `slot` ([Slots](#slots) says which children pass which slot).
+  - in the default slot of a `<Fragment>`, by any name: its children but those with a `slot` ([Slots](#slots) says which children pass which slot);
+  - among the children of a component that always renders them ([Components in the types](#components-in-the-types)).
 - **Nullable** (looked up on every access via a live getter; `T | null`): an element that may be absent. That is an element:
   - in an expression that may not give it (`{a && …}`, `{a ?? …}`), or whose value is not known (such as what a function written in the source, or one that is not known, is passed or returns);
-  - among a component's children, which the component renders only through a `<slot>`;
+  - among a component's children, where the component may not render them, or is not read ([Components in the types](#components-in-the-types));
   - in a component's props (`<Layout sidebar={<nav id="side-nav" />} />`), also in an array or an object there (`<Tabs items={[{ label: "A", content: <p id="panel" /> }]} />`), which the component renders where and if it chooses;
   - in a `<slot>`'s fallback content;
   - after unknown HTML ([Unknown HTML](#unknown-html)).
@@ -92,7 +93,7 @@ Unknown HTML is:
 - what `set:html` renders of such a value, but [JSON](#json) with no `<` left in it;
 - what `define:vars` writes of such a value into a `<script>` (`<script define:vars={{ theme }}>`);
 - a `<slot>`;
-- a component, whose template the types do not read.
+- a component. In the types, one whose template is read is so only in part ([Components in the types](#components-in-the-types)).
 
 It may be any HTML, so it may leave markup unfinished: a comment, an element whose content is text, a tag, `<svg>` or `<math>`. Whether the browser makes an element of what follows, and in which namespace, is then not known. So every element after it is nullable, typed in each namespace it may be made in ([Tag types and namespaces](#tag-types-and-namespaces)), and renders for certain nowhere, but in the check of a page ([Ids rendered twice](#ids-rendered-twice)).
 
@@ -102,6 +103,27 @@ Not unknown HTML:
 - A falsy value `&&` renders (`{a && …}`), which is no HTML.
 - An element with an attribute whose value is not known (`<my-el data-kind={kind}>`, `<img src={await user.avatar()} />`), which Astro escapes.
 - A ternary, whose sides are known.
+
+### Components in the types
+
+The types read the template of a component, with the components it renders, for the elements passed to its slots, and those after it: whether they render, and in which namespace. It is read in the frame its tag passes, as on a page ([Components](#components), [Props](#props), [Slots](#slots)).
+
+- An element among the component's children is as if written where the `<slot>` that renders it is. In `<Layout><script id="x" /></Layout>`, `<script>` is `HTMLScriptElement` where the layout has `<body><slot /></body>`, `SVGScriptElement` where it has `<svg><slot /></svg>`, and either where it has both, or one on each side of a test not known.
+- It is nullable where the component may not render the `<slot>` (`{open && <slot />}`, `{items.map(() => <slot />)}`, or a frontmatter that may return), and where the elements the component has around it may have the browser make none of it, or put it in no document: in a `<template>`, a `<form>` in a `<form>`, or a `<tr>` in no `<table>`. That is no diagnostic of the template that passes it ([Ids on no element](#ids-on-no-element)).
+- An element after the component is read by what is around it and what the component leaves open: in `<Card /><a id="x" />`, `<a>` is `HTMLAnchorElement`, and required, where the card has no unknown HTML and closes each `<svg>` it opens.
+- Unknown HTML in the component is as anywhere: after `{Astro.props.title}` where the title is not known, a `<slot>` may be in any namespace, until a breakout tag such as `<body>` or `<div>` ([Tag types and namespaces](#tag-types-and-namespaces)), and what is in it is nullable. So is markup it leaves unfinished. `{String(title)}` is not unknown HTML.
+- An id that repeats among the component's children or after it is a diagnostic only of the check with the components it renders ([Ids rendered twice](#ids-rendered-twice)).
+
+These are nullable and typed in each namespace, as after any unknown HTML:
+
+- the children of a slot the component does not render, or that it passes in a prop of another component;
+- the children of a component, and what follows it, where its template is not read:
+  - one no `.astro` file gives, or whose value is not known;
+  - one within itself;
+  - one with `server:defer`;
+  - one passed a slot named at run time;
+  - one that may render a slot elsewhere than where a `<slot>` is: its code reads `Astro.slots` for more than `Astro.slots.has(…)`, reads `Astro` other than by the name of a property (`const { slots } = Astro;`, `f(Astro)`), or has a `<slot>` named by an expression;
+- markup in a component's props.
 
 ### JSON
 

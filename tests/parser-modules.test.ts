@@ -916,7 +916,7 @@ const B = "b";
 					"package.ts": `const all = await import("data:text/javascript,await new Promise(() => {})");\nexport const P = "p";`,
 				},
 			),
-		).toEqual(["{A}", "b", "{M}", "n", "p", "slotted?", "html?", "last?"]);
+		).toEqual(["{A}", "b", "{M}", "n", "p", "slotted?", "html", "last?"]);
 		expect(process.listenerCount("beforeExit")).toBe(listeners);
 	});
 

@@ -301,7 +301,8 @@ import Missing from "../components/ui/nested.ts"; import Tree from "../component
 		await write({
 			"src/ids.ts": `export const ID = "first";`,
 			"src/Outer.astro": `---\nimport Inner from "./Inner.astro";\n---\n<Inner /><b id="second"></b>`,
-			"src/Inner.astro": `---\nconst { ID } = await import("./ids");\n---\n<p id={ID}></p>`,
+			// The types do not run one that takes its slots.
+			"src/Inner.astro": `---\nconst { slots } = Astro;\nconst { ID } = await import("./ids");\n---\n<p id={ID}></p>`,
 		});
 		const { errors, server } = await astroDev();
 		// Checked alone: what it renders has not run before.
@@ -316,7 +317,7 @@ import Missing from "../components/ui/nested.ts"; import Tree from "../component
 		await write({ "src/ids.ts": `export const ID = "second";` });
 		await eventually(() => {
 			expect(errors).toEqual([
-				`src/Outer.astro:4: id "second" renders twice in this component: <p> at src/Inner.astro:4 through <Inner> on line 4, and <i> on line 4.`,
+				`src/Outer.astro:4: id "second" renders twice in this component: <p> at src/Inner.astro:5 through <Inner> on line 4, and <i> on line 4.`,
 			]);
 		});
 	});
@@ -359,7 +360,8 @@ import Missing from "../components/ui/nested.ts"; import Tree from "../component
 		const heldAtA = async () => {
 			await write({
 				"outside/late.ts": "export {};",
-				"outside/Inner.astro": `---\nawait import("./late");\n---\n<i></i>`,
+				// The types do not run one that takes its slots.
+				"outside/Inner.astro": `---\nconst { slots } = Astro;\nawait import("./late");\n---\n<i></i>`,
 				"src/A.astro": `---\nimport Card from "./components/Card.astro";\nimport Inner from "../outside/Inner.astro";\n---\n<Card /><Inner />`,
 				"src/B.astro": `---\nimport Card from "./components/Card.astro";\n---\n<Card /><p id="first"></p>`,
 				"src/pages/index.astro": "<p></p>",

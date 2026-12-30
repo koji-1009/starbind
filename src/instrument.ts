@@ -143,13 +143,16 @@ function textIf(node: Node): string {
 		: "null";
 }
 
-/** Puts the marks and the helpers into the code of an `.astro` module. */
+/**
+ * Puts the marks and the helpers into the code of an `.astro` module. Whether a slot it is passed may
+ * render elsewhere than where a `<slot>` is (`TemplateCode.takesSlots`).
+ */
 export function instrument(
 	module: Module,
 	dependencies: Dependencies,
 	tables: Tables,
-): void {
-	new Instrumenter(module, dependencies, tables).instrument();
+): boolean {
+	return new Instrumenter(module, dependencies, tables).instrument();
 }
 
 class Instrumenter {
@@ -216,6 +219,7 @@ class Instrumenter {
 				this.#component(fn);
 		}
 		this.#visit();
+		return this.#code.takesSlots;
 	}
 
 	/** Has a component's function run its statements in the realm (`$sb.body`). */

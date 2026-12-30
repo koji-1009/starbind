@@ -90,7 +90,8 @@ const f = (x) => x;
 			`{f()}`,
 			`{label || "none"}`,
 			`<slot />`,
-			`<Card />`,
+			// What it renders of a prop is not known.
+			`<Card label={label} />`,
 		];
 		for (const source of sources) {
 			const parsed = await parse(
@@ -99,7 +100,7 @@ import Card from "./Card.astro";
 const { html, content, label } = Astro.props;
 ---
 <p id="before"></p>${source}<button id="after"></button><i id="d"></i><i id="d"></i>`,
-				{ "Card.astro": `<b></b>` },
+				{ "Card.astro": `<b></b>{Astro.props.label}` },
 			);
 			expect(parsed.diagnostics, source).toEqual([]);
 			expect(

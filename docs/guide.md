@@ -19,7 +19,7 @@ Each `id` in the template becomes a property of the object `bind` returns. There
 
 An element is **required** when the template always renders it — it is in the markup, or in every branch of a ternary (`{a ? <input id="x" /> : <textarea id="x" />}`) — and no [unknown HTML](#elements-after-unknown-html) comes before it. `bind` looks it up once, and throws if it is missing.
 
-An element is **nullable** (`T | null`) when it may be absent: inside `{a && …}`, among a component's children or props, or in a `<slot>`'s fallback. It is looked up each time it is read, so an element added after `bind` is found, and a removed one is not kept.
+An element is **nullable** (`T | null`) when it may be absent: inside `{a && …}`, among a component's children where the component [may not render them](#elements-in-a-layout), in its props, or in a `<slot>`'s fallback. It is looked up each time it is read, so an element added after `bind` is found, and a removed one is not kept.
 
 ### Elements after unknown HTML
 
@@ -29,13 +29,27 @@ An element is **nullable** (`T | null`) when it may be absent: inside `{a && …
 - what `set:html` renders when its value is not a build-time constant, except [JSON without `<`](#json-in-a-script);
 - what `define:vars` writes into a `<script>` when a value in it is not a build-time constant;
 - a `<slot>`;
-- a component.
+- a component, but for [the types of what is in it and after it](#elements-in-a-layout).
 
 Unknown HTML may leave a comment, a `<textarea>` or an `<svg>` open. So every element after it is nullable, and is typed in each namespace the browser may create it in (`HTMLButtonElement | SVGElement | MathMLElement`). The check of a page, or of a component with those it renders, for [ids rendered twice](diagnostics.md#in-a-page) takes it to leave nothing open, and counts what follows.
 
 Put the elements your script needs before unknown HTML. In the [README's example](../README.md), `<output id="selected-count">` comes before the `<ul>` with the `.map`, so it stays required.
 
 Text is not unknown HTML, because Astro escapes it. The build cannot tell that a prop, `{title}`, is text, but it can of what the `{…}` itself writes as text: `{String(title)}`, a template literal, a sum such as `{count + 1}`, or the `join` of an array, `{[first, last].filter(Boolean).join(" ")}`; and of the name of a `const` that can only hold text, such as ``const full = `${title} | Site`;``. So a layout with `<title>{String(title)}</title>` or `<title>{full}</title>` keeps the elements after it required.
+
+#### Elements in a layout
+
+starbind reads the template of an `.astro` component to tell where its `<slot>` is, so an element passed to it is typed as if written there:
+
+```astro
+<Layout title="Prices">
+	<script type="application/json" id="prices" set:html={…} /> <!-- ui.prices: HTMLScriptElement -->
+</Layout>
+```
+
+It is an `SVGScriptElement` where the layout has its `<slot>` in an `<svg>`, and nullable where the layout may not render the `<slot>` (`{open && <slot />}`). An element after a component is typed in the same way, by what the component leaves open.
+
+Where the layout renders unknown HTML before its `<slot>`, the element is nullable: `<title>{title}</title>` with a `title` the page does not know when it is built, such as `<Layout title={post.title}>`. Write `<title>{String(title)}</title>` in the layout to keep it required. With no `<body>` or `<div>` between that HTML and the `<slot>`, or where starbind cannot read the component, the element is typed in each namespace too ([the exact rules](specification.md#components-in-the-types)).
 
 #### JSON in a script
 
@@ -110,7 +124,7 @@ One exception: a template must not read shared state that rendering writes, such
 
 Two consequences:
 
-- **Types are per file.** A component's `Refs` hold for every page it is used on, so they cannot know the props a page passes: `{Astro.props.open && <dialog id="dlg" />}` is nullable. The [page check](diagnostics.md#in-a-page) does know them.
+- **Types are per file.** A component's `Refs` hold for every page it is used on, so they cannot know the props a page passes, nor where it places the component: `{Astro.props.open && <dialog id="dlg" />}` is nullable. The [page check](diagnostics.md#in-a-page) does know them.
 - **Dev and build may differ.** `{import.meta.env.DEV && <p id="debug" />}` is required in `astro dev`, and never renders in `astro build`.
 
 ## Modules
@@ -192,11 +206,11 @@ The browser's request for a component's module has its template read next, and w
 
 ## A type you did not expect
 
-| You see                                            | Why                                                                                                                                                                                                     | Rules                                                                                                                                                                                                 |
-| -------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `T \| null` on an element the markup always has    | Unknown HTML comes before it; it is among a component's children or props, or in a `<slot>`'s fallback; or the frontmatter may return                                                                   | [Required and nullable references](specification.md#required-and-nullable-references), [Unknown HTML](specification.md#unknown-html), [A frontmatter `return`](specification.md#a-frontmatter-return) |
-| `… \| SVGElement \| MathMLElement` on an HTML tag  | Unknown HTML before it may leave `<svg>` or `<math>` open; tags such as `<div>`, `<p>` and `<li>` stay HTML                                                                                             | [Tag types and namespaces](specification.md#tag-types-and-namespaces)                                                                                                                                 |
-| A function instead of an element                   | Its id has a value that is not a build-time constant                                                                                                                                                    | [Ids set at run time](specification.md#ids-set-at-run-time)                                                                                                                                           |
-| A function that also returns other elements' types | Its values could make their ids, and `bind` finds the first                                                                                                                                             | [Unions and repeated ids](specification.md#unions-and-repeated-ids)                                                                                                                                   |
-| A union of two interfaces                          | The id is on different tags, for example in the two branches of a ternary                                                                                                                               | [Unions and repeated ids](specification.md#unions-and-repeated-ids)                                                                                                                                   |
-| No reference at all                                | A build-time condition never renders it; the `id` comes after a spread whose properties are not known; it is inside `<template>`, `<textarea>`, `set:html` or `set:text`; it is a component's `id` prop | [Which elements are bound](specification.md#which-elements-are-bound)                                                                                                                                 |
+| You see                                            | Why                                                                                                                                                                                                                       | Rules                                                                                                                                                                                                 |
+| -------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `T \| null` on an element the markup always has    | Unknown HTML comes before it, in the template or in the component it is passed to; that component may not render it, or is not read; it is in a component's props or a `<slot>`'s fallback; or the frontmatter may return | [Required and nullable references](specification.md#required-and-nullable-references), [Unknown HTML](specification.md#unknown-html), [A frontmatter `return`](specification.md#a-frontmatter-return) |
+| `… \| SVGElement \| MathMLElement` on an HTML tag  | Unknown HTML before it, in the template or in the component it is passed to, may leave `<svg>` or `<math>` open; tags such as `<div>`, `<p>` and `<li>` stay HTML                                                         | [Tag types and namespaces](specification.md#tag-types-and-namespaces), [Components in the types](specification.md#components-in-the-types)                                                            |
+| A function instead of an element                   | Its id has a value that is not a build-time constant                                                                                                                                                                      | [Ids set at run time](specification.md#ids-set-at-run-time)                                                                                                                                           |
+| A function that also returns other elements' types | Its values could make their ids, and `bind` finds the first                                                                                                                                                               | [Unions and repeated ids](specification.md#unions-and-repeated-ids)                                                                                                                                   |
+| A union of two interfaces                          | The id is on different tags, for example in the two branches of a ternary                                                                                                                                                 | [Unions and repeated ids](specification.md#unions-and-repeated-ids)                                                                                                                                   |
+| No reference at all                                | A build-time condition never renders it; the `id` comes after a spread whose properties are not known; it is inside `<template>`, `<textarea>`, `set:html` or `set:text`; it is a component's `id` prop                   | [Which elements are bound](specification.md#which-elements-are-bound)                                                                                                                                 |

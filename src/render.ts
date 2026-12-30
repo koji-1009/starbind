@@ -45,8 +45,8 @@ export interface Route {
 
 /**
  * How a template renders: on its own, in the types of its file, where its props and slots are
- * not known and components render only what it passes them; or as a page, with every component
- * it renders; or as a component, which is as a page whose slots are not known.
+ * not known and components render to tell where they put what it passes them; or as a page, with
+ * every component it renders; or as a component, which is as a page whose slots are not known.
  */
 export interface Context {
 	page: boolean | "component";
@@ -133,6 +133,10 @@ export class Renderer {
 	nests = false;
 	readonly #scopes = new Map<Module, object>();
 	readonly #components = new WeakMap<object, string>();
+	/** The files of the components that may render a slot elsewhere than where a `<slot>` is. */
+	readonly #takers = new Set<string>();
+	/** How many slots the templates rendered on their own have passed, which the marks number. */
+	#given = 0;
 	/** What is known as it is, once bound to a name: components, markup, a page's props. */
 	readonly #known = new WeakSet<object>();
 	readonly #frames: Frame[] = [];
@@ -219,7 +223,8 @@ export class Renderer {
 		if (module.template === null) return;
 		const { sites, holes, json, pieces } = this;
 		const tables = { sites, holes, json, pieces, bodies: this.#bodies };
-		instrument(module, this.realm.dependencies, tables);
+		if (instrument(module, this.realm.dependencies, tables))
+			this.#takers.add(module.file);
 	}
 
 	/** The numbers of the keys spreads and slot names not known give. */
@@ -535,7 +540,7 @@ export class Renderer {
 					value: this.#views.get(values[i] as object) ?? values[i],
 				});
 			this.#patch(values[0] as Record<string, unknown>);
-			// None but of a component a page renders.
+			// None but of a component another template renders.
 			for (const prop of Object.values(values[1] as object))
 				this.#knowAll(prop);
 			const inner = { ...ctx, ancestry: [...ctx.ancestry, module.file] };
@@ -615,8 +620,8 @@ export class Renderer {
 	}
 
 	/**
-	 * `Astro` as the build knows it: `site`, `generator`, the props and slots of a component a
-	 * page renders, and the route of the page; anything else is not known.
+	 * `Astro` as the build knows it: `site`, `generator`, the props and slots of a component
+	 * another template renders, and the route of the page; anything else is not known.
 	 */
 	#patch(result: Record<string, unknown>) {
 		// A result is one request's: each `{…}`, where a component's tag is, renders in its own.
@@ -642,7 +647,7 @@ export class Renderer {
 				generator: GENERATOR,
 				...ctx.route,
 				...(ctx.ancestry.length === 1 ? { props: opaque({}) } : {}),
-				...(!ctx.page || (ctx.page === "component" && ctx.ancestry.length === 1)
+				...(ctx.page !== true && ctx.ancestry.length === 1
 					? { slots: opaque({}) }
 					: {}),
 			};
@@ -692,7 +697,10 @@ export class Renderer {
 			],
 			renderSlot: (...args: never[]) => {
 				const ctx = context.getStore() as Context;
-				if (ctx.page && (args[1] as unknown) !== ANY_SLOT)
+				if (
+					(ctx.page || ctx.ancestry.length > 1) &&
+					(args[1] as unknown) !== ANY_SLOT
+				)
 					return real.renderSlot(...args);
 				// A slot of the template checked: what is passed to it is not known, and its fallback
 				// may render.
@@ -737,24 +745,62 @@ export class Renderer {
 					);
 				}
 				this.nests = true;
-				// A component in the types: its own HTML, which is not read, is not known.
-				if (!ctx.page)
-					return unknownHTML(
-						...Object.values(slots).map((slot) => slot(result)),
-						...this.#contents(Object.values(props as object)).map(
-							async (value) =>
-								this.#html((await this.#renderValue(value)) ?? ""),
-						),
+				const file = this.#components.get(component as object);
+				const isIsland = "server:component-directive" in (props as object);
+				if (!ctx.page) {
+					const contents = this.#contents(Object.values(props as object)).map(
+						async (value) => this.#html((await this.#renderValue(value)) ?? ""),
 					);
+					// A component whose own HTML is not known, or that may put a slot anywhere.
+					if (
+						file === undefined ||
+						this.#takers.has(file) ||
+						ctx.ancestry.includes(file) ||
+						unnamed !== -1 ||
+						isIsland
+					)
+						return unknownHTML(
+							...Object.values(slots).map((slot) => slot(result)),
+							...contents,
+						);
+					// What each slot renders is read where the component has its mark.
+					const passed = Object.entries(slots).map(([n, slot]) => ({
+						name: n,
+						place: mark("q", this.#given),
+						html: [mark("g", this.#given++), slot(result), mark("G")],
+					}));
+					// An id made of values not known is one of an element alone.
+					const known = Object.fromEntries(
+						Object.entries(props as object).map(([key, value]) => [
+							key,
+							hasParam(value) ? NOT_KNOWN : value,
+						]),
+					);
+					const places = Object.fromEntries(
+						passed.map(({ name, place }) => [name, () => this.#html(place)]),
+					);
+					return [
+						mark("k"),
+						...passed.map(({ html }) => html),
+						...contents,
+						mark("w"),
+						real.renderComponent(
+							...([
+								result,
+								name,
+								component,
+								this.#passed(known),
+								places,
+							] as never[]),
+						),
+						mark("K"),
+					];
+				}
 				if (unnamed !== -1) unknown();
 				// A server island renders its fallback: its component renders in a request of its own, and
 				// what it renders is not known here.
-				if (
-					"server:component-directive" in (props as object) &&
-					this.#components.has(component as object)
-				)
+				if (isIsland && this.#components.has(component as object))
 					return [mark("x"), slots.fallback?.(result)];
-				const file = this.#components.get(component as object);
 				// Nor is what a component renders in itself.
 				if (file !== undefined && ctx.ancestry.includes(file)) return mark("x");
 				const n =

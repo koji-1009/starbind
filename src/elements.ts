@@ -39,6 +39,7 @@ import { compiledOf, linesToId, type Site, sourceElement } from "./source.ts";
 import {
 	distinct,
 	isAny,
+	isInMarkup,
 	isUnfinished,
 	opensMore,
 	type State,
@@ -55,6 +56,11 @@ interface Walking {
 	maybe: boolean;
 	/** Whether it is what `set:html` renders, which the browser reads, but which binds nothing. */
 	raw: boolean;
+	/** Whether another template writes it, in the types of this one: it binds nothing here. */
+	isOther: boolean;
+	/** Whether it is what a component whose template the types read is passed. */
+	isPassed: boolean;
+	/** The regions that render an element for certain only if its id is in their `certain`. */
 	forks: Region[];
 	hole: number;
 	instances: number[];
@@ -82,6 +88,8 @@ export interface Occurrence {
 	forks: Region[];
 	/** Whether the browser may read its tag as text: it is an element in some states only. */
 	partial: boolean;
+	/** Whether it is in or after a component whose template the types read (`State.past`). */
+	past: boolean;
 	/** Whether it may not render: nullable. */
 	conditional: boolean;
 	/** The module that writes it, and where its tag starts in the source. */
@@ -143,7 +151,7 @@ interface Reads {
 }
 
 /** Where the browser is in a part of the HTML, as it reads it from one state. */
-interface Reading extends Pick<State, "open" | "text" | "lost"> {
+interface Reading extends Pick<State, "open" | "text" | "lost" | "past"> {
 	/** After HTML not known: the states an end tag that may close what that left open leaves. */
 	next: State[] | null;
 	/** What the browser does of the tag last read, where it does not leave it where it is written. */
@@ -191,7 +199,7 @@ const hasCdata = (open: OpenElements) => (open.at(-1)?.ns ?? "html") !== "html";
 
 /** Reads an end tag: the elements open after it. */
 function close(name: string, now: Reading) {
-	const { open, lost } = now;
+	const { open, lost, past } = now;
 	const left = end(open, name);
 	// Where it closes none of the elements opened since HTML not known, it may close one
 	// that HTML left open, and the browser be anywhere; in an HTML element, it ignores it.
@@ -199,7 +207,7 @@ function close(name: string, now: Reading) {
 		now.next =
 			left === open && open.every((e) => e.ns !== "html")
 				? UNKNOWN
-				: [{ open: left, text: null, tail: [], lost }];
+				: [{ open: left, text: null, tail: [], lost, past }];
 	now.open = left;
 }
 
@@ -228,6 +236,11 @@ class Reader {
 	/** The elements with an id, by where the tag of each starts. */
 	readonly #occurrences = new Map<number, Occurrence>();
 	readonly #pending: Pending[] = [];
+	/** The slots components are passed, by their numbers, and whether a component has rendered each. */
+	readonly #given = new Map<
+		number,
+		{ items: Item[]; ctx: Walking; isPlaced: boolean }
+	>();
 
 	constructor(
 		{ html, renderer }: Rendered,
@@ -250,6 +263,8 @@ class Reader {
 			{
 				maybe: false,
 				raw: false,
+				isOther: false,
+				isPassed: false,
 				forks: [],
 				hole: -1,
 				instances: [],
@@ -282,6 +297,8 @@ class Reader {
 			} else if (item.kind === "m")
 				walked.states = this.#anyTimes(item, walked.states, ctx);
 			else if (item.kind === "f") this.#fork(item, walked, ctx);
+			else if (item.kind === "k") this.#component(item, walked, ctx);
+			else if (item.kind === "q") this.#slot(item, walked);
 			else this.#region(item, walked, ctx);
 		}
 		return walked;
@@ -297,7 +314,8 @@ class Reader {
 			o.partial ||= times < before;
 			if (!o.spread && !o.partial) {
 				walked.keys.add(o.key);
-				if (o.params.length === 0 && !o.droppable) walked.list.push(o);
+				if (o.params.length === 0 && !o.droppable && !o.past)
+					walked.list.push(o);
 			}
 		}
 	}
@@ -362,7 +380,56 @@ class Reader {
 		walked.list.push(...fewest(results.map((r) => r.list)));
 	}
 
-	/** A `{…}`, a component, or what `set:html` renders. */
+	/**
+	 * A component in the types: its own HTML, in which each slot it is passed is read where it
+	 * renders it. What it is not seen to render may render anywhere. What starbindpage is told of a
+	 * template alone is what holds whatever the component is.
+	 */
+	#component(item: Region, walked: Walked, ctx: Walking) {
+		const [passed, own] = item.worlds as [Item[], Item[]];
+		const before = walked.states;
+		if (this.#found) {
+			walked.states = this.#anyTimes({ ...item, items: passed }, UNKNOWN, ctx);
+			return;
+		}
+		const slots = passed.filter((i) => "kind" in i && i.kind === "g");
+		for (const { n, items } of slots as Region[])
+			this.#given.set(n, {
+				items,
+				ctx: { ...ctx, isPassed: true, forks: [...ctx.forks, item] },
+				isPlaced: false,
+			});
+		const { states, keys } = this.#walk(
+			own,
+			isUnfinished(before) ? UNKNOWN : before,
+			{ ...ctx, isOther: true },
+		);
+		item.certain = keys;
+		for (const key of keys) walked.keys.add(key);
+		const items = passed.filter(
+			(i) => !slots.includes(i) || !this.#given.get((i as Region).n)?.isPlaced,
+		);
+		this.#anyTimes({ ...item, items }, UNKNOWN, ctx);
+		// What it leaves unfinished, what follows it may finish.
+		walked.states = states.every(isInMarkup)
+			? distinct(states.map((s) => ({ ...s, past: true })))
+			: UNKNOWN;
+	}
+
+	/** Where a component renders a slot it is passed. */
+	#slot({ n }: Region, walked: Walked) {
+		const given = this.#given.get(n) as {
+			items: Item[];
+			ctx: Walking;
+			isPlaced: boolean;
+		};
+		given.isPlaced ||= walked.states.every(isInMarkup);
+		const { states, keys } = this.#walk(given.items, walked.states, given.ctx);
+		walked.states = states;
+		for (const key of keys) walked.keys.add(key);
+	}
+
+	/** A `{…}`, a component, a slot, or what `set:html` renders. */
 	#region({ kind, n, items }: Region, walked: Walked, ctx: Walking) {
 		const { states, keys, list } = this.#walk(items, walked.states, {
 			...ctx,
@@ -416,14 +483,15 @@ class Reader {
 		ctx: Walking,
 		read: Reads,
 	): State | [State[], number] {
-		const { open, text, lost } = state;
-		const now: Reading = { open, text, lost, next: null, stray: null };
+		const { open, text, lost, past } = state;
+		const now: Reading = { open, text, lost, past, next: null, stray: null };
 		/** The state at the part's end, with the parts that markup not finished spans. */
 		const left = (tail: State["tail"]): State => ({
 			open: now.open,
 			text: now.text,
 			tail,
 			lost,
+			past,
 		});
 		let at = item.from;
 		if (state.tail.length > 0) {
@@ -487,7 +555,8 @@ class Reader {
 	/** Reads a tag, and the element it makes, if it makes one. */
 	#tag(tag: Tag, now: Reading, ctx: Walking, read: Reads) {
 		const marks = this.#marksIn(tag.start, tag.next);
-		const template = now.open.findLast(isTemplate);
+		const templates = now.open.filter(isTemplate);
+		const template = templates.findLast((e) => !e.isOther);
 		const placed = this.#place(tag, marks, tag.start, now, ctx);
 		if (placed === null) return;
 		if (this.#found && (now.stray !== null || placed.refusedIn === null)) {
@@ -501,17 +570,24 @@ class Reader {
 			// What a component is placed in may have the browser make none of it.
 			e.isCertain &&= !now.lost && (isPage || !placed.droppable);
 		}
-		if (template !== undefined || ctx.raw) return;
+		if (template !== undefined || ctx.raw || ctx.isOther) return;
 		const o =
 			this.#occurrences.get(tag.start) ??
 			this.#occurrence(tag, placed, marks, ctx);
 		if (o === null) return;
 		this.#occurrences.set(tag.start, o);
 		count(read.ids, o);
-		o.partial ||= now.lost;
+		// In a component, the elements it has around may have the browser make none of it, or put it
+		// in no document: that is no error of this template.
+		o.partial ||=
+			now.lost ||
+			templates.length > 0 ||
+			!!placed.isOther ||
+			(ctx.isPassed && placed.droppable && !/^(form|select)$/.test(placed.tag));
+		o.past ||= ctx.isPassed || !!now.past;
 		o.droppable ||= placed.droppable;
 		o.refusedIn ??= placed.refusedIn;
-		o.made ||= placed.refusedIn === null;
+		o.made ||= placed.refusedIn === null || !!placed.isOther;
 		const domType = resolveDomType(placed.tag, placed.ns);
 		if (!o.domTypes.includes(domType)) o.domTypes.push(domType);
 	}
@@ -542,10 +618,9 @@ class Reader {
 			return null;
 		}
 		const attrs = this.#attributesOf(tag, marks);
-		const written = this.#found && {
-			at: from,
-			...this.#strayed(tag, attrs, marks, now, ctx),
-		};
+		const written = this.#found
+			? { at: from, ...this.#strayed(tag, attrs, marks, now, ctx) }
+			: { isOther: ctx.isOther || undefined };
 		const placed = start(now.open, tag.name, attrs, tag.selfClosing, written);
 		now.open = placed.open;
 		if (holdsText(placed)) now.text = placed.tag;
@@ -720,6 +795,7 @@ class Reader {
 			maybe: ctx.maybe,
 			forks: ctx.forks,
 			partial: false,
+			past: false,
 			conditional: false,
 			module,
 			at,

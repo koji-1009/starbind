@@ -167,6 +167,24 @@ describe("what the page and the types follow", () => {
 		);
 	});
 
+	test("the types of what a component is passed follow an edit to where its template has the <slot>", async () => {
+		await write({
+			"src/Layout.astro": `<main><slot /></main>`,
+			"src/pages/index.astro": `---\nimport Layout from "../Layout.astro";\n---\n<Layout><a id="link"></a></Layout>`,
+		});
+		await astroDev();
+		const inSvg = `SVGElementTagNameMap extends { "a"`;
+		await eventually(async () => {
+			expect(await declaredIds("pages/index")).toEqual(["link"]);
+		});
+		expect(await types()).not.toContain(inSvg);
+		await write({ "src/Layout.astro": `<svg><slot /></svg>` });
+		await eventually(async () => {
+			expect(await types()).toContain(inSvg);
+		});
+		expect(await types()).not.toContain(`HTMLElementTagNameMap extends { "a"`);
+	});
+
 	test("a module a component imports, removed, leaves the component's module to load, and rewrites the types as it is added again, also where another component is edited in between", async () => {
 		await write({ "src/id.ts": ID("first"), "src/Uses.astro": USES_ID });
 		const { module } = await astroDev();
