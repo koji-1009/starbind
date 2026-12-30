@@ -22,6 +22,13 @@ test("JSON may end its `<script>` where a value leaves `</script`, or `<!--` and
 		'.replaceAll("<!--", "")',
 		String.raw`.replace(/<\/script>/g, "")`,
 		'.replaceAll("&", "")',
+		'.replaceAll("<<", "")',
+		// It throws as it renders.
+		'.replaceAll(/</, "")',
+		// Only from where the text starts, whichever order its flags are written in.
+		'.replace(/</gy, "")',
+		'.replace(/</yg, "")',
+		'.replace(/</giy, "")',
 		// What it writes for `<` has it.
 		'.replaceAll("<", "$&")',
 		// A class that matches two at once, and not one alone.
@@ -55,6 +62,9 @@ test("whether it does is not known where neither is certain", () => {
 		'.replaceAll("<", by)',
 		'.replaceAll(find, "")',
 		'.replaceAll("<")',
+		// A `<` only where something else is, or is not, beside it.
+		'.replace(/(?<!a)</g, "")',
+		'.replace(/<(?!b)/g, "")',
 	])
 		expect(read(`JSON.stringify(d)${replaces}`)?.[0], replaces).toBe("unknown");
 });

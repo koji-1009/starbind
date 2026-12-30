@@ -76,6 +76,20 @@ const text = JSON.stringify(Astro.props.prices);
 		]);
 	});
 
+	test("is not one a function around it declares, by the name of a `const` or as `JSON`", async () => {
+		expect(
+			await dataOf(
+				`---
+const { items } = Astro.props;
+const json = JSON.stringify(1);
+---
+{items.map((json: string) => <script type="application/json" set:html={json} />)}
+{items.map((JSON: any) => <script type="application/json" set:html={JSON.stringify(1)} />)}`,
+				["line"],
+			),
+		).toEqual([]);
+	});
+
 	test.each([
 		["not known, with a `<` in it", "JSON.stringify(Astro.props.a)", true],
 		[
@@ -142,8 +156,8 @@ const text = JSON.stringify(points);
 <div data-points={JSON.stringify(points)}></div>
 <script data-of-script={JSON.stringify(points)}></script>
 <Card data-points={JSON.stringify(points)} />
-<p data-id={points.id} data-n={3} data-s="a" title={JSON.stringify(points)}></p>
-<x-chart title={JSON.stringify(points)}></x-chart>
+<p data-id={points.id} data-n={3} data-s="a" title={JSON.stringify(points)} DATA-Points={text}></p>
+<x-chart title={JSON.stringify(points)} x-data-points={JSON.stringify(points)}></x-chart>
 <x-chart data-points={text}></x-chart>`;
 		const { data, attributes } = await astro.written(source, {
 			"Card.astro": "<slot />",
@@ -152,6 +166,7 @@ const text = JSON.stringify(points);
 		expect(attributes).toEqual([
 			{ attribute: "data-points", line: 6 },
 			{ attribute: "data-of-script", line: 7 },
+			{ attribute: "DATA-Points", line: 9 },
 			{ attribute: "data-points", line: 11 },
 		]);
 	});

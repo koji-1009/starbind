@@ -1,11 +1,16 @@
 // The tags of markup as the browser reads them (each case as Chromium reads it).
 
-import { describe, expect, test } from "vitest";
+import { type Browser, chromium, type Page } from "playwright";
+import { afterAll, beforeAll, describe, expect, test } from "vitest";
 import {
 	endsScript,
 	endTagStart,
+	holdsText,
 	markupAt,
 	nextTag,
+	type OpenElement,
+	refusing,
+	start,
 	textEnd,
 } from "../src/html.ts";
 
@@ -168,6 +173,153 @@ test("a text ends its `<script>`, or keeps it open, where Chromium reads it so",
 		"<script> <!--",
 	])
 		expect(endsScript(text), text).toBe(false);
+});
+
+describe("what a start tag makes, as Chromium does it", () => {
+	let browser: Browser;
+	let page: Page;
+	beforeAll(async () => {
+		browser = await chromium.launch();
+		page = await browser.newPage();
+	});
+	afterAll(() => browser.close());
+
+	// biome-ignore format: a list of names, read as one.
+	const TAGS = [
+		"a", "abbr", "acronym", "address", "applet", "area", "article", "aside", "audio", "b", "base",
+		"basefont", "bdi", "bdo", "bgsound", "big", "blockquote", "body", "br", "button", "canvas",
+		"caption", "center", "cite", "code", "col", "colgroup", "data", "datalist", "dd", "del",
+		"details", "dfn", "dialog", "dir", "div", "dl", "dt", "em", "embed", "fieldset", "figcaption",
+		"figure", "font", "footer", "form", "frame", "frameset", "h1", "h2", "h3", "h4", "h5", "h6",
+		"head", "header", "hgroup", "hr", "html", "i", "iframe", "img", "input", "ins", "kbd",
+		"keygen", "label", "legend", "li", "link", "listing", "main", "map", "mark", "marquee", "menu",
+		"meta", "meter", "nav", "nobr", "noembed", "noframes", "object", "ol", "optgroup", "option",
+		"output", "p", "param", "picture", "plaintext", "pre", "progress", "q", "rp", "rt", "ruby",
+		"s", "samp", "script", "search", "section", "select", "slot", "small", "source", "span",
+		"strike", "strong", "style", "sub", "summary", "sup", "table", "tbody", "td", "template",
+		"textarea", "tfoot", "th", "thead", "time", "title", "tr", "track", "tt", "u", "ul", "var",
+		"video", "wbr", "x-y", "xmp",
+	];
+	/** Names in SVG, as a tag of any letter case writes them. */
+	// biome-ignore format: a list of names, read as one.
+	const SVG_NAMES = [
+		"altglyph", "altglyphdef", "altglyphitem", "animatecolor", "animatemotion", "animatetransform",
+		"circle", "clippath", "feblend", "fecolormatrix", "fecomponenttransfer", "fecomposite",
+		"feconvolvematrix", "fediffuselighting", "fedisplacementmap", "fedistantlight", "fedropshadow",
+		"feflood", "fefunca", "fefuncb", "fefuncg", "fefuncr", "fegaussianblur", "feimage", "femerge",
+		"femergenode", "femorphology", "feoffset", "fepointlight", "fespecularlighting", "fespotlight",
+		"fetile", "feturbulence", "foreignobject", "glyphref", "lineargradient", "radialgradient",
+		"textpath",
+	];
+
+	const element = (
+		tag: string,
+		ns: OpenElement["ns"] = "html",
+	): OpenElement => ({
+		tag,
+		ns,
+		takes: null,
+	});
+	const made = (open: OpenElement[], tag: string) =>
+		start(open, tag, new Map(), false);
+
+	test("in SVG and MathML, the tags of HTML that end them, and the case of SVG's names", async () => {
+		const cases = [...TAGS, ...SVG_NAMES].flatMap((tag) => [
+			["svg", tag] as const,
+			["math", tag] as const,
+		]);
+		const inChromium = await page.evaluate(
+			(all) =>
+				all.map(([root, tag]) => {
+					const { body } = new DOMParser().parseFromString(
+						`<!DOCTYPE html><body><${root}><${tag}>`,
+						"text/html",
+					);
+					const child = body.querySelector(root)?.firstElementChild;
+					return child ? child.localName : null;
+				}),
+			cases,
+		);
+		expect(
+			cases.map(([root, tag]) => {
+				const ns = root === "svg" ? "svg" : "mathml";
+				const placed = made([element(root, ns)], tag);
+				return `${root} > ${tag}: ${placed.ns === ns ? placed.tag : null}`;
+			}),
+		).toEqual(
+			cases.map(([root, tag], i) => `${root} > ${tag}: ${inChromium[i]}`),
+		);
+	});
+
+	test("the elements closed as they are made, and those whose content is text", async () => {
+		// Where Chromium makes each, but in the body.
+		const around: Record<string, string> = {
+			col: "<table><colgroup>",
+			frame: "<frameset>",
+		};
+		const cases = TAGS.map((tag) => [tag, around[tag] ?? "<body>"] as const);
+		const inChromium = await page.evaluate(
+			(all) =>
+				all.map(([tag, before]) => {
+					const parsed = new DOMParser().parseFromString(
+						`<!DOCTYPE html>${before}<${tag} class="t"><${before === "<body>" ? "i" : tag} class="i">`,
+						"text/html",
+					);
+					const first = parsed.querySelector(".t");
+					const next = parsed.querySelector(".i");
+					if (first === null) return "none";
+					if (next === null)
+						return first.textContent === '<i class="i">' ? "text" : "none";
+					return first.nextElementSibling === next ? "closed" : "open";
+				}),
+			cases,
+		);
+		const known = TAGS.filter((_, i) => inChromium[i] !== "none");
+		// It makes no part of a table in the body; what is in a <template> is in no document.
+		expect(TAGS.filter((tag) => !known.includes(tag))).toEqual([
+			"caption",
+			"colgroup",
+			"frameset",
+			"head",
+			"tbody",
+			"td",
+			"template",
+			"tfoot",
+			"th",
+			"thead",
+			"tr",
+		]);
+		expect(
+			known.map((tag) => {
+				const placed = made([], tag);
+				const how = placed.open.length === 0 ? "closed" : "open";
+				return `${tag}: ${holdsText(placed) ? "text" : how}`;
+			}),
+		).toEqual(known.map((tag) => `${tag}: ${inChromium[TAGS.indexOf(tag)]}`));
+	});
+
+	test("no <frameset> in an element that has the page have a body", async () => {
+		// What is in these is text, or a document of its own, or closed.
+		const cases = TAGS.filter(
+			(tag) =>
+				tag !== "template" &&
+				!holdsText(made([], tag)) &&
+				made([], tag).open.length > 0,
+		);
+		const inChromium = await page.evaluate(
+			(all) =>
+				all.filter(
+					(tag) =>
+						new DOMParser()
+							.parseFromString(`<!DOCTYPE html><${tag}><frameset>`, "text/html")
+							.querySelector("frameset") === null,
+				),
+			cases,
+		);
+		expect(
+			cases.filter((tag) => refusing([element(tag)], "frameset") !== -1),
+		).toEqual(inChromium);
+	});
 });
 
 describe("textEnd", () => {

@@ -1944,6 +1944,26 @@ export default class Named { static readonly d = "in-default"; }
 				]);
 			});
 
+			test("a class after a namespace of its name that has only types is the class", async () => {
+				const parsed = await parse(
+					`---
+import { Ids } from "./merged";
+---
+<p id={Ids.card}></p>
+<p id={Ids.row}></p>`,
+					{
+						"merged.ts": `
+export namespace Ids { export type Id = string; }
+export class Ids { static card = "card"; static readonly row = "row"; }
+`,
+					},
+				);
+				expect(ids(parsed)).toEqual([
+					["IdsCard", "{IdsCard}"],
+					["row", "row"],
+				]);
+			});
+
 			test("a statement that uses an enum or a namespace is not one that declares it", async () => {
 				const statements = `
 E && Object.freeze(E);
@@ -3062,13 +3082,13 @@ const words = "a b c".split(" "), full = Astro.props.on ? words.shift() : "", re
 
 	test("an id is named as the browser reads it: Astro escapes an expression's string", async () => {
 		const parsed = await parse(
-			`<p id='c\r\nd\re'></p><p id={"e&amp;f\\rg\\0"}></p><p id="h\fi"></p><p id={"a&b"}></p>`,
+			`<p id='c\r\nd\re'></p><p id={"e&amp;f\\rg\\r\\0"}></p><p id="h\fi"></p><p id={"a&b"}></p>`,
 		);
 		expect(parsed.diagnostics).toEqual([]);
 		expect(ids(parsed)).toEqual([
 			// A CR is read as LF, and NUL as U+FFFD.
 			["cDE", "c\nd\ne"],
-			["eAmpFG", "e&amp;f\ng\uFFFD"],
+			["eAmpFG", "e&amp;f\ng\n\uFFFD"],
 			["hI", "h\fi"],
 			["aB", "a&b"],
 		]);
@@ -3271,6 +3291,59 @@ const { items } = Astro.props;
 			expect(parsed.diagnostics).toEqual([]);
 		});
 
+		test("each element the browser may make none of, as the component's place decides, is known to render only in one that keeps it", async () => {
+			const twice = (tag: string) =>
+				`<${tag} id="x"></${tag}><${tag} id="x"></${tag}>`;
+			for (const tag of [
+				"body",
+				"caption",
+				"col",
+				"colgroup",
+				"form",
+				"frame",
+				"frameset",
+				"head",
+				"html",
+				"select",
+				"tbody",
+				"td",
+				"tfoot",
+				"th",
+				"thead",
+				"tr",
+			])
+				expect(await errors(twice(tag)), tag).toEqual([]);
+			// The table that keeps it may be around the component, outside the <div>.
+			expect(await errors(`<div>${twice("td")}</div>`)).toEqual([]);
+			// In SVG, it is an element as any other.
+			expect(await errors(`<svg>${twice("td")}</svg>`)).toEqual([
+				'`id="x"` on <td> repeats the id of <td> on line 1: both always render, and an id must be unique.',
+			]);
+			for (const [before, after] of [
+				["<applet>", "</applet>"],
+				["<marquee>", "</marquee>"],
+				["<object>", "</object>"],
+				["<table>", "</table>"],
+				["<svg><desc>", "</desc></svg>"],
+				["<svg><title>", "</title></svg>"],
+				["<math><mi>", "</mi></math>"],
+				["<math><mn>", "</mn></math>"],
+				["<math><mo>", "</mo></math>"],
+				["<math><ms>", "</ms></math>"],
+				["<math><mtext>", "</mtext></math>"],
+				[
+					'<math><annotation-xml encoding="text/html">',
+					"</annotation-xml></math>",
+				],
+			])
+				expect(
+					await errors(`${before}${twice("select")}${after}`),
+					before,
+				).toEqual([
+					'`id="x"` on <select> repeats the id of <select> on line 1: both always render, and an id must be unique.',
+				]);
+		});
+
 		test("an id that may render more than once only at run time is not a diagnostic: in a ternary's two branches, where it may be absent, in `.map`, or set at run time", async () => {
 			const parsed =
 				await parse(`{a ? <p id="either"></p> : <b id="either"></b>}
@@ -3297,7 +3370,8 @@ const { items } = Astro.props;
 <div><head id="e"></head></div>
 <svg><head id="f"></head></svg>
 <div><frame id="g" /></div>
-<ul><li><div><frameset id="h"></frameset></div></li></ul>`);
+<ul><li><div><frameset id="h"></frameset></div></li></ul>
+<frameset><head id="i"></head></frameset>`);
 				expect(parsed.diagnostics).toEqual([
 					{ message: none('"b"', "form", "form"), line: 2 },
 					{ message: none('"d"', "select", "select"), line: 5 },
@@ -3305,6 +3379,7 @@ const { items } = Astro.props;
 					{ message: none('"f"', "head", "svg"), line: 7 },
 					{ message: none('"g"', "frame", "div"), line: 8 },
 					{ message: none('"h"', "frameset", "li"), line: 9 },
+					{ message: none('"i"', "head", "frameset"), line: 10 },
 				]);
 				// Its type is that of the element there is once it is moved.
 				expect(
@@ -3351,6 +3426,18 @@ const { items } = Astro.props;
 					await errors(
 						`<form><template><form></form></template><form id="a"></form></form>
 <select><template><select></select></template><select id="b"></select></select>`,
+					),
+				).toEqual([
+					none('"a"', "form", "form"),
+					none('"b"', "select", "select"),
+				]);
+			});
+
+			test("nor does an end tag of one in an element that keeps it from the one around it", async () => {
+				expect(
+					await errors(
+						`<form><template><Fragment set:html="</form>" /></template><form id="a"></form></form>
+<select><object><Fragment set:html="</select>" /></object><select id="b"></select></select>`,
 					),
 				).toEqual([
 					none('"a"', "form", "form"),
@@ -3441,6 +3528,10 @@ const { items } = Astro.props;
 				(await parse(`<p id="x"></p>\n${tag}`)).diagnostics.map((d) => d.line);
 			expect(await lineOf(`<b title={"1\\n2\\n3"} id="x"></b>`)).toEqual([2]);
 			expect(await lineOf(`<x-b title={"1\\n2"} id="x"></x-b>`)).toEqual([2]);
+			for (const id of [`"x"`, `{"x"}`])
+				expect(await lineOf(`<x-b\n\ttitle="1"\n\tid=${id}></x-b>`)).toEqual([
+					4,
+				]);
 			expect(await lineOf(`<b title="1\n2" id="x"></b>`)).toEqual([3]);
 			expect(await lineOf(`<b\n\ttitle="1"\n\tid="x"\n></b>`)).toEqual([4]);
 			expect(await lineOf(`<b\r\n\ttitle="1"\r\tID={"x"}></b>`)).toEqual([4]);
@@ -4145,12 +4236,20 @@ const { a, f } = Astro.props;
 					true,
 				],
 				[`{cx(${items})}`, all, true],
+				...[texts, `...(a ? [] : []), ${texts}`].map(
+					(some) =>
+						[
+							`{[${some}].map(f).length > 0 && <p id="x"></p>}`,
+							[["x", true]],
+							false,
+						] as const,
+				),
 			] as const) {
 				const parsed = await parse(
 					`---
 import { imported } from "./lib";
 import * as lib from "./lib";
-const { f } = Astro.props;
+const { a, f } = Astro.props;
 const cx = (...names) => names.join(" ");
 ---
 ${source}<b id="after"></b>`,
@@ -4238,6 +4337,10 @@ const order = () => 0;
 					`[...(a ? [(globalThis.s = 1, "")] : [(globalThis.s = 2, "")]),globalThis.s === 1 && <p id="x"></p>]`,
 					[["x", true]],
 				],
+				[
+					`[a && void delete globalThis.d.k, globalThis.d.k === 1 && <p id="x"></p>]`,
+					[["x", true]],
+				],
 				// In a call that is not known.
 				[
 					`(f(a && (globalThis.c = 1)) && false, globalThis.c === 1 && <p id="x"></p>)`,
@@ -4274,6 +4377,30 @@ const order = () => 0;
 					`[a && new Set([1]).forEach((x) => { globalThis.j = x; }), globalThis.j === 1 && <p id="x"></p>]`,
 					[["x", true]],
 				],
+				// What a function, or a method, it is passed or called on changes.
+				...[
+					`[1, 2].sort(hit)`,
+					`"a b".split(" ").sort(hit)`,
+					`[1].forEach(hit)`,
+					`[1].forEach(b ? hit : hit)`,
+					`[COUNTER].at(0).hit()`,
+					`((counter) => counter.hit())(COUNTER)`,
+				].map(
+					(call) =>
+						[
+							`[a && ${call}, globalThis.hits === 1 && <p id="x"></p>]`,
+							[["x", true]],
+						] as const,
+				),
+				// What it is after such an array is as it was before it.
+				[
+					`[(globalThis.n = a ? 1 : 2, ""), [f].join(), a ? <p id="x"></p> : <i id="x"></i>]`,
+					[["x", false]],
+				],
+				[
+					`[(globalThis.n = a ? 1 : 2, ""), [(globalThis.n = a ? 3 : 4, ""), "t"].filter(Boolean), String(f), a ? <p id="x"></p> : <i id="x"></i>]`,
+					[["x", false]],
+				],
 				// What changes nothing leaves the items apart.
 				[
 					`[a && [${each}].filter(Boolean).join(" ").trim(), f && Math.max(1, 2), f(a), a ? <p id="x"></p> : <p id="x"></p>]`,
@@ -4281,7 +4408,10 @@ const order = () => 0;
 				],
 			] as const) {
 				const parsed = await parse(`---
-const { a, f } = Astro.props;
+const { a, b, f } = Astro.props;
+const hit = () => ((globalThis.hits = 1), 0);
+const COUNTER = Object.freeze({ hit });
+globalThis.d = { k: 1 };
 ---
 {${source}}`);
 				expect(
@@ -4357,6 +4487,28 @@ class Counter { constructor() { count(); } }
 			}
 		});
 
+		test("what a comma gives is its last expression, read as it is on its own", async () => {
+			for (const [source, bound] of [
+				[`(1, 2, \`\${f}\`)`, [["after", false]]],
+				[
+					`(1, 2, [a ? <p id="x"></p> : <i id="x"></i>, f(1)])`,
+					[
+						["x", false],
+						["after", true],
+					],
+				],
+			] as const) {
+				const parsed = await parse(`---
+const { a, f } = Astro.props;
+---
+{${source}}<b id="after"></b>`);
+				expect(
+					parsed.bindings.map((b) => [b.propName, b.isNullable]),
+					source,
+				).toEqual(bound);
+			}
+		});
+
 		test("an array filtered by `Boolean` has no item that is `0`, which Astro renders", async () => {
 			const parsed = await parse(`---
 const { a } = Astro.props;
@@ -4370,17 +4522,22 @@ const ZERO = 0;
 			]);
 		});
 
-		test("a `Boolean` the template declares is not JavaScript's:what an array filtered by it gives is not known", async () => {
-			const parsed = await parse(`---
+		test("a `Boolean` the template declares is not JavaScript's: what an array filtered by it gives is not known", async () => {
+			for (const own of ["!x", "true"]) {
+				const parsed = await parse(`---
 const { a } = Astro.props;
-const Boolean = (x) => !x;
+const Boolean = (x) => ${own};
 ---
 {[a && <p id="p"></p>, <i id="i"></i>].filter(Boolean)}<b id="after"></b>`);
-			expect(parsed.bindings.map((b) => [b.propName, b.isNullable])).toEqual([
-				["p", true],
-				["i", true],
-				["after", true],
-			]);
+				expect(
+					parsed.bindings.map((b) => [b.propName, b.isNullable]),
+					own,
+				).toEqual([
+					["p", true],
+					["i", true],
+					["after", true],
+				]);
+			}
 		});
 
 		test("a value a `{…}` awaits is the request's: what it may render, and what follows it, is nullable", async () => {
@@ -4943,6 +5100,367 @@ ${source}<a id="after"></a><i id="d"></i><i id="d"></i>`);
 					),
 					open,
 				).toEqual([["after", [dom("a")], false]]);
+		});
+	});
+
+	/** The bindings of a template with these names of its props, each with whether it is nullable. */
+	const bound = async (
+		source: string,
+		frontmatter = "const { a, b, c, items, f } = Astro.props;",
+		files: Record<string, string> = {},
+	) =>
+		(await parse(`---\n${frontmatter}\n---\n${source}`, files)).bindings.map(
+			(x) => [x.propName, x.isNullable],
+		);
+
+	describe("markup left unfinished, or closed, each time a loop renders", () => {
+		const loop = (html: string) =>
+			`{f(<Fragment set:html={${JSON.stringify(html)}} />) && <b></b>}`;
+
+		test("leaves the browser where it is known, where each time leaves it so", async () => {
+			for (const source of [
+				`<div>${loop("<section>")}</div>`,
+				`<div><div><div>${loop("</div>")}</div></div></div>`,
+				`{a ? <Fragment set:html="<section>" /> : <Fragment set:html="<div>" />}${loop("<section>")}`,
+				`{a ? <Fragment set:html="<div><div><div>" /> : <Fragment set:html="<section>" />}${loop("</div>")}`,
+			]) {
+				const { bindings } = await parse(
+					`${source}<output id="after"></output>`,
+				);
+				expect(
+					bindings.map((x) => [x.propName, x.domTypes, x.isNullable]),
+					source,
+				).toEqual([["after", [dom("output")], false]]);
+			}
+		});
+
+		test("leaves what follows nullable, where it differs with the times it renders", async () => {
+			expect(
+				await bound(
+					`${loop("--><section><!--")}<Fragment set:html={"-->"} /><output id="after"></output>`,
+				),
+			).toEqual([["after", true]]);
+		});
+	});
+
+	test("an id in every branch of a ternary in a ternary is required", async () => {
+		const { bindings } = await parse(
+			`{a ? (b ? <p id="x" /> : <i id="x" />) : <b id="x" />}{a ? <div>{b ? <p id="y" /> : <i id="y" />}</div> : <b id="y" />}`,
+		);
+		const types = [dom("p"), dom("i"), dom("b")];
+		expect(bindings.map((x) => [x.propName, x.domTypes, x.isNullable])).toEqual(
+			[
+				["x", types, false],
+				["y", types, false],
+			],
+		);
+	});
+
+	test("an id is that of its own element: spreads and values of others change nothing of it", async () => {
+		expect(await bound(`<p {...a} {...b}></p><i id="x"></i>`)).toEqual([
+			["x", false],
+		]);
+		expect(await bound(`<p id="x" ID={"b"}></p>`)).toEqual([["x", false]]);
+		const { bindings } = await parse(
+			`<i color={b} face={b} size={b}></i><svg><font id={a}></font></svg>`,
+		);
+		expect(bindings.map((x) => [x.propName, x.domTypes])).toEqual([
+			["a", [dom("font", "svg")]],
+		]);
+	});
+
+	test("an id of values alone is named for each of them, and a function is typed by every element whose id they may make", async () => {
+		expect(await bound(`<p id={\`\${a}-\${b}\`} />`)).toEqual([["aB", true]]);
+		const { bindings } = await parse(
+			`<p id={\`a\${a}a\`} /><i id={\`\${b}a\`} />`,
+		);
+		expect(bindings.map((x) => [x.propName, x.domTypes])).toEqual([
+			["aA", [dom("p"), dom("i")]],
+			["a", [dom("i"), dom("p")]],
+		]);
+	});
+
+	test("an id joined with `+` in `( )` is made of what is in them", async () => {
+		expect(await bound(`<p id={("a-" + b) + "-c"}></p>`)).toEqual([
+			["aC", true],
+		]);
+		expect(await bound(`<p id={"a-" + (b + "-c")}></p>`)).toEqual([
+			["aC", true],
+		]);
+		for (const id of [`("a-") + b`, `"a-" + (b)`, `(("a-") + (b))`])
+			expect(await bound(`<p id={${id}}></p>`), id).toEqual([["a", true]]);
+	});
+
+	test("an id a `const` that awaits text is bound to is named for it", async () => {
+		expect(
+			await bound(
+				`<p id={label}></p>`,
+				`const label = \`\${await Astro.props.count()} items\`;`,
+			),
+		).toEqual([["label", true]]);
+	});
+
+	test("a spread after the id of a custom element may set another", async () => {
+		expect(await bound(`<my-el id="x" {...b}></my-el>`)).toEqual([["x", true]]);
+	});
+
+	test("an id on a tag whose value is a string is named for its own expression, whatever attributes are before it", async () => {
+		for (const tag of ["Tag", "my-el"]) {
+			const { bindings } = await parse(`---
+const { a, b } = Astro.props;
+const Tag = "div";
+---
+<${tag} title={a.title} class="c" id={\`row-\${b.key}\`}></${tag}>`);
+			expect(
+				bindings.map((x) => [x.propName, x.isNullable, x.params]),
+				tag,
+			).toEqual([["row", true, ["bKey"]]]);
+		}
+	});
+
+	test("an element a slot not known may be given replaces the ones before it, for an element a string names as well", async () => {
+		const element = (children: string) =>
+			bound(
+				`<Tag>${children}</Tag>`,
+				`const { b } = Astro.props;\nconst Tag = "div";`,
+			);
+		expect(
+			await element(`<p id="y" slot="z"></p><i slot={b} id="x"></i>`),
+		).toEqual([
+			["x", false],
+			["y", true],
+		]);
+		expect(
+			await element(`<i slot={b} id="x"></i><p id="y" slot={"z"}></p>`),
+		).toEqual([
+			["y", false],
+			["x", true],
+		]);
+	});
+
+	test("an item of an array a `{…}` writes leaves those before it known, whatever a test in it chooses", async () => {
+		for (const item of [
+			`a && f.name.slice(1).trim()`,
+			`a && f.name.split(" ").join("-")`,
+			`a && "text".trim().toUpperCase()`,
+			`a && cx(1)`,
+			`a && (() => "t")()`,
+			`a && (0, 0, String)(1)`,
+			`a && !b`,
+			`a && typeof b`,
+			`a && [1, 2].find(Number)`,
+			`a && [1, 2].findIndex(Number)`,
+			`a && [1, 2].findLast(Number)`,
+			`a && [1, 2].flat().length`,
+			`a && [1, 2].indexOf(1)`,
+			`a && [1, 2].lastIndexOf(1)`,
+			`a && [1, 2].reduce(Math.max)`,
+			`a && [1, 2].reduceRight(Math.max)`,
+			`a && [1, 2].toReversed().length`,
+			`a && [1, 2].at(0)`,
+			`new URL("http://a/").host`,
+			`[a && new URL("http://a/").host].filter(Boolean), String(b)`,
+			`c && new URL("http://a/").host, [b && "t", b].join(" "), a ? "1" : "2"`,
+		])
+			expect(
+				await bound(
+					`{[<p id="x"></p>, ${item}, f(1)]}`,
+					`const { a, b, c, f } = Astro.props;
+const cx = (...names) => names.join(" ");`,
+				),
+				item,
+			).toEqual([["x", false]]);
+	});
+
+	test("a call with a test in it goes each way of the test, and leaves one around it to go each way", async () => {
+		for (const source of [
+			`{f(b ? 1 : 2) ? <p id="x"></p> : <i id="x"></i>}`,
+			`{Object.values({ on: a ? <p id="x">{new URL("http://a/").host}</p> : <i id="x"></i> })}`,
+			`{[a ? <p id="x"></p> : <i id="x"></i>].at(0)}`,
+			`{[...(a ? [] : [])].every(String) && <p id="x"></p>}`,
+			`{[a ? 1 : 2].every(Number, String) && <p id="x"></p>}`,
+			`{Object.keys(Object.assign({}, {}, {}, { k: 1 })).length === 1 && <p id="x"></p>}`,
+		])
+			expect(await bound(`${source}<b id="after"></b>`), source).toEqual([
+				["x", false],
+				["after", false],
+			]);
+		// A computed key names no slot, and is not known.
+		expect(
+			await bound(
+				`{Object.keys({ [b]: () => 1 }).includes("k") ? <p id="x"></p> : null}`,
+			),
+		).toEqual([["x", true]]);
+	});
+
+	test("what is text for certain, and what may be HTML", async () => {
+		for (const [source, isNullable] of [
+			[`{items.map((i) => f(i)).join("")}`, true],
+			[`{items.slice(1).join("")}`, true],
+			[`{[a].at(0).join("")}`, true],
+			[`{new String(b)}`, true],
+			[`{(1, String(b))}`, false],
+		] as const)
+			expect(await bound(`${source}<b id="after"></b>`), source).toEqual([
+				["after", isNullable],
+			]);
+		for (const [value, isNullable] of [
+			["await Astro.props.load()", true],
+			[`(await Astro.props.load()) || "none"`, true],
+			[`\`\${await Astro.props.count()} items\``, false],
+			[`\`\${Math.random()} items\``, false],
+		] as const)
+			expect(
+				await bound(
+					`{label}<b id="after"></b>`,
+					`export const label = ${value};`,
+				),
+				value,
+			).toEqual([["after", isNullable]]);
+		// A tag left unfinished may end in it.
+		expect(
+			await bound(
+				`<Fragment set:html="<i title=x" />{[a, b].join(" ")}<p id="x"></p>`,
+			),
+		).toEqual([["x", true]]);
+	});
+
+	test("an array not filtered renders its `0`", async () => {
+		for (const item of ["ZERO", "...[0]"])
+			expect(
+				await bound(
+					`<Fragment set:html="<!-- -" />{[${item}]}<Fragment set:html="->" /><p id="p"></p>`,
+					"const ZERO = 0;",
+				),
+				item,
+			).toEqual([]);
+	});
+
+	test("markup in what a component's prop holds is nullable, whatever holds it", async () => {
+		for (const content of [
+			`<p id="x"></p>`,
+			`new Set([<p id="x"></p>])`,
+			`Promise.resolve(<p id="x"></p>)`,
+			`f(<p id="x"></p>)`,
+			`a ? <p id="x"></p> : null`,
+		])
+			expect(
+				await bound(
+					`<C content={${content}} />`,
+					`import C from "./C.astro";\nconst { a, f } = Astro.props;`,
+					{ "C.astro": "<slot />" },
+				),
+				content,
+			).toEqual([["x", true]]);
+	});
+
+	test("whether a slot is passed is not known in the types", async () => {
+		expect(
+			await bound(
+				`{Astro.slots.has("a") && <p id="x"></p>}{!Astro.slots.has("a") && <p id="y"></p>}<slot name="a" />`,
+			),
+		).toEqual([
+			["x", true],
+			["y", true],
+		]);
+	});
+
+	test("a name a function in a function declares is not the outer one's", async () => {
+		expect(
+			await bound(
+				`{items.map((x) => { const g = () => { const PLAN = 1; return PLAN; }; return <p id={PLAN}></p>; })}`,
+				`const { items } = Astro.props;\nconst PLAN = "plan";`,
+			),
+		).toEqual([["plan", true]]);
+	});
+
+	describe("less usual code", () => {
+		test("evaluates as JavaScript does", async () => {
+			for (const [code, frontmatter = ""] of [
+				[`atob("eA==")`],
+				["card", `const { card } = class { static readonly card = "c"; };`],
+				[`btoa("x")`],
+				[`new URLSearchParams("a=x").get("a")`],
+				["A.id", `const A = ({ id: "x" } as const);`],
+				["A.id", `const A = ({ id: "x" } as const)!;`],
+				["A.id", `const A = { id: "x" } as const satisfies object;`],
+				["KIND", "const KIND = typeof later;\nfunction later() {}"],
+				["b.c", `const A = { b: { c: "x" } } as const;\nconst { b } = A;`],
+			] as const)
+				expect(
+					(await bound(`<p id={${code}}></p>`, frontmatter)).map(
+						([, isNullable]) => isNullable,
+					),
+					`${frontmatter} ${code}`,
+				).toEqual([false]);
+		});
+
+		test("that the build does not decide is not known", async () => {
+			for (const [code, frontmatter, name] of [
+				["platform()", `import { platform } from "node:os";`, "platform"],
+				["first", `const { list: [first = "d"] } = Astro.props;`, "first"],
+				["(b.key satisfies string)", "const { b } = Astro.props;", "bKey"],
+				["b.key<string>", "const { b } = Astro.props;", "bKey"],
+			] as const)
+				expect(await bound(`<p id={${code}}></p>`, frontmatter), code).toEqual([
+					[name, true],
+				]);
+			for (const code of [`eval("'c'")`, `Function("return 'c'")()`])
+				expect(
+					(await bound(`<p id={${code}}></p>`)).map(
+						([, isNullable]) => isNullable,
+					),
+					code,
+				).toEqual([true]);
+			expect(
+				await bound(`{typeof Date === "undefined" ? null : <p id="x"></p>}`),
+			).toEqual([["x", true]]);
+			// The name a pattern not known declares hides the global of that name.
+			expect(
+				await bound(
+					`{Map ? <p id="x"></p> : <i id="y"></i>}`,
+					"const { Map } = await Astro.props.components();",
+				),
+			).toEqual([
+				["x", true],
+				["y", true],
+			]);
+		});
+
+		test("in a module: any extension of TypeScript, a default export, a decorator", async () => {
+			for (const extension of ["ts", "mts", "tsx"])
+				expect(
+					await bound(
+						`<p id={IDS.card}></p>`,
+						`import { IDS } from "./ids.${extension}";`,
+						{
+							[`ids.${extension}`]: `export const IDS = { card: "x" } as const;`,
+						},
+					),
+					extension,
+				).toEqual([["x", false]]);
+			for (const [value, expected] of [
+				[`{ card: "c" }`, ["idsCard", true]],
+				[`{ card: "c" } as const`, ["c", false]],
+			] as const)
+				expect(
+					await bound(`<p id={ids.card}></p>`, `import ids from "./ids";`, {
+						"ids.ts": `export default ${value};`,
+					}),
+					value,
+				).toEqual([expected]);
+			for (const source of [
+				`const dec = (x) => x;
+@dec class Ids { static readonly card = "c"; }`,
+				`const dec = (x, y) => undefined;
+class Ids { @dec static readonly card = "c"; }`,
+			])
+				expect(
+					await bound(`<p id={Ids.card}></p>`, `import { Ids } from "./ids";`, {
+						"ids.ts": `${source}\nexport { Ids };`,
+					}),
+					source,
+				).toEqual([["IdsCard", true]]);
 		});
 	});
 });

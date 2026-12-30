@@ -67,7 +67,7 @@ pnpm build    # dist/
 | Path                              | Role                                                                                                                          |
 | --------------------------------- | ----------------------------------------------------------------------------------------------------------------------------- |
 | `tests/dom-types.test.ts`         | tag names to DOM interfaces, ids to identifiers                                                                               |
-| `tests/html.test.ts`              | markup read into tags, and the end of a `<script>`, as Chromium reads them                                                    |
+| `tests/html.test.ts`              | markup read into tags, the element each makes, and the end of a `<script>`, as Chromium reads them                            |
 | `tests/json.test.ts`              | which expressions are JSON, and whether its text may end a `<script>`                                                         |
 | `tests/project.ts`                | an Astro project in a temporary folder and its dev server, where templates run and render as the integration runs them        |
 | `tests/app.ts`                    | an Astro project that Astro's commands run in: its files, its dev server told of changes, what a test waits for               |

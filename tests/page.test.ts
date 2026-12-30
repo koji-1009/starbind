@@ -411,6 +411,19 @@ import C from "./C.astro";
 		]);
 	});
 
+	test("a component's `<form>` that the page's keeps the browser from making has no id that another repeats", async () => {
+		expect(
+			await check({
+				"C.astro": `<form id="f"></form>`,
+				"page.astro": `---
+import C from "./C.astro";
+---
+<form><C /></form>
+<b id="f"></b>`,
+			}),
+		).toEqual([]);
+	});
+
 	test("components in one `{…}` render as if written in its place, each with its props", async () => {
 		expect(
 			await check({
@@ -1486,6 +1499,114 @@ if (!Astro.props.ok) return;
 		).toEqual([
 			`page.astro:4: id "x" renders twice on this page: <p> at F.astro:1 through <F> on line 4, and <p> at F.astro:1 through <F> on line 4.`,
 		]);
+	});
+});
+
+describe("what is certain of a component in a page", () => {
+	/** The ids that `C`, by its tag, and a `<b id="x">` after it both render for certain. */
+	const isTwice = async (component: string, tag: string) =>
+		(
+			await check({
+				"C.astro": component,
+				"page.astro": `---
+import C from "./C.astro";
+---
+${tag}<b id="x"></b>`,
+			})
+		).length === 1;
+
+	test("whether a prop is passed: not after a spread not known, nor for one whose value is not known", async () => {
+		const WITHOUT = `{!("id" in Astro.props) && <p id="x"></p>}`;
+		for (const [component, tag, expected] of [
+			[WITHOUT, "<C />", true],
+			[WITHOUT, "<C {...Astro.props.rest} />", false],
+			[WITHOUT, "<C id={Astro.props.id} />", false],
+			[
+				`{Object.keys(Astro.props).length < 2 && <p id="x"></p>}`,
+				"<C {...Astro.props.rest} />",
+				false,
+			],
+			[
+				`{Reflect.ownKeys(Astro.props).length > 0 && <p id="x"></p>}`,
+				`<C {...Astro.props.rest} k="1" />`,
+				false,
+			],
+		] as const)
+			expect(await isTwice(component, tag), `${component} ${tag}`).toBe(
+				expected,
+			);
+	});
+
+	test("the value of a prop: not where a part of it is not known, and that of an object in one as it is", async () => {
+		expect(
+			await isTwice(
+				`{Astro.props.id !== "a-1" && <p id="x"></p>}`,
+				`<C id={\`a-\${Astro.props.n}\`} />`,
+			),
+		).toBe(false);
+		expect(
+			await isTwice(
+				`---
+const { inner } = Astro.props.opts;
+---
+<p id={inner.id}></p>`,
+				`<C opts={{ inner: { id: "x" } }} />`,
+			),
+		).toBe(true);
+		const rest = `---
+const { a, ...rest } = Astro.props;
+---
+{rest.b && <p id="x"></p>}`;
+		expect(await isTwice(rest, `<C a="1" b={Astro.props.b} />`)).toBe(false);
+		expect(await isTwice(rest, `<C a="1" b="2" />`)).toBe(true);
+	});
+
+	test("that a page is passed no slot, and renders the fallback of its own", async () => {
+		expect(await isTwice("", `{!Astro.slots.has("a") && <p id="x"></p>}`)).toBe(
+			true,
+		);
+		expect(await isTwice("", `<slot><p id="x"></p></slot>`)).toBe(true);
+	});
+
+	test("but not of a component on its own, whose slots a page may pass", async () => {
+		expect(
+			await astro.repeated({
+				"C.astro": `{Astro.slots.has("a") && <p id="x"></p>}{!Astro.slots.has("a") && <p id="y"></p>}<D /><b id="x"></b><b id="y"></b>`,
+				"D.astro": "<i></i>",
+			}),
+		).toEqual([]);
+		expect(
+			await astro.repeated({
+				"C.astro": `---
+import D from "./D.astro";
+---
+<D /><slot><D /></slot>`,
+				"D.astro": `<p id="x"></p>`,
+			}),
+		).toEqual([]);
+		// Those of one it renders, it passes.
+		expect(
+			await astro.repeated({
+				"C.astro": `---
+import D from "./D.astro";
+---
+<D><i slot="s"></i></D><b id="x"></b>`,
+				"D.astro": `{Astro.slots.has("s") && <p id="x"></p>}`,
+			}),
+		).toHaveLength(1);
+	});
+
+	test("nothing after markup left unfinished, which HTML not known may finish", async () => {
+		for (const before of [
+			`<Fragment set:html="<!--" />`,
+			`{Astro.props.a ? <Fragment set:html="<!--" /> : <Fragment set:html="" />}`,
+		])
+			expect(
+				await check({
+					"page.astro": `${before}{Astro.props.content}<Fragment set:html="-->" /><p id="x"></p><b id="x"></b>`,
+				}),
+				before,
+			).toEqual([]);
 	});
 });
 
