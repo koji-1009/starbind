@@ -18,7 +18,7 @@ export interface RenderedElement extends Place {
 	isHtml: boolean;
 	/** Its attributes, by their names in lower case: null for a value not known, which may be none. */
 	attributes: ReadonlyMap<string, string | null>;
-	/** Whether it may have attributes not known. */
+	/** Whether it may have attributes not known besides them. */
 	mayHaveMore: boolean;
 	/** Whether it is in a `<form>`, wherever it renders. */
 	isInForm: boolean;
@@ -100,6 +100,15 @@ const LABELABLE = [
 	"textarea",
 ];
 
+/** An attribute's value: undefined for none, and null for one not known, which may be none. */
+export const attributeOf = (
+	{
+		attributes,
+		mayHaveMore,
+	}: Pick<RenderedElement, "attributes" | "mayHaveMore">,
+	name: string,
+) => (attributes.has(name) || !mayHaveMore ? attributes.get(name) : null);
+
 /** Whether the checks read an element. */
 export const isRead = ({
 	attributes,
@@ -122,8 +131,7 @@ const isNo =
 	(tag: string): IsKind =>
 	(e) =>
 		!is(tag)(e);
-const hasNoPopover: IsKind = ({ attributes, mayHaveMore }) =>
-	!mayHaveMore && !attributes.has("popover");
+const hasNoPopover: IsKind = (e) => attributeOf(e, "popover") === undefined;
 const takesNoLabel: IsKind = ({ tag, isHtml, attributes }) =>
 	!isHtml ||
 	(!tag.includes("-") && !LABELABLE.includes(tag)) ||
@@ -138,26 +146,25 @@ type Surely = (id: string, isKind: IsKind) => RenderedElement | undefined;
 type Wrong = Generator<[keyof PageChecks, string]>;
 
 /** What is wrong with what a button names. */
-function* wrongInButton(
-	{ tag, attributes, isInForm }: RenderedElement,
-	surely: Surely,
-): Wrong {
-	const type = attributes.get("type")?.toLowerCase();
+function* wrongInButton(element: RenderedElement, surely: Surely): Wrong {
+	const { tag, isInForm } = element;
+	const given = attributeOf(element, "type");
+	const type = given?.toLowerCase();
 	const isButton = tag === "button";
 	if (
 		!isButton &&
 		!(tag === "input" && /^(submit|reset|button|image)$/.test(type ?? ""))
 	)
 		return;
-	const popover = attributes.get("popovertarget");
-	const commandFor = isButton ? attributes.get("commandfor") : undefined;
-	const command = isButton ? attributes.get("command") : undefined;
+	const popover = attributeOf(element, "popovertarget");
+	const commandFor = isButton ? attributeOf(element, "commandfor") : undefined;
+	const command = isButton ? attributeOf(element, "command") : undefined;
 
-	const form = attributes.get("form");
+	const form = attributeOf(element, "form");
 	const isOwned =
 		form === undefined ? isInForm : form && surely(form, is("form"));
 	const by = commandFor ? "commandfor" : popover ? "popovertarget" : null;
-	if (by && isOwned && attributes.get("type") !== null && type !== "button")
+	if (by && isOwned && given !== null && type !== "button")
 		yield [
 			"buttonType",
 			`${by} on <${tag}> has no effect in a form, where only a button of type="button" acts on what it names. Write type="button".`,
@@ -297,7 +304,7 @@ export function problemsOf(
 				found.set(key, { name, line, message: `${message}${where}`, isError });
 			};
 			if (stray !== null) report("nesting", strayed(element.tag, stray));
-			if (stray?.how === "drops" || element.mayHaveMore) continue;
+			if (stray?.how === "drops") continue;
 			/** Whether an element is there where this one is: a script may clone no other `<template>`. */
 			const isThere = (e: RenderedElement) =>
 				e.template === undefined || e.template === template;

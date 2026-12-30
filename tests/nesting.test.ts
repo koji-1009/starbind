@@ -478,6 +478,18 @@ describe("what is reported", () => {
 		["<template><tr><td></td></tr></template>", []],
 		["<table><input type={Astro.props.type} /></table>", []],
 		["<table><input {...Astro.props.rest} /></table>", []],
+		[`<table><input {...Astro.props.rest} type="text" /></table>`, []],
+		[
+			`---\nconst Tag = "input";\n---\n<table><Tag type="text" {...Astro.props.rest} /></table>`,
+			[],
+		],
+		// The browser keeps the `type` before the spread.
+		[
+			`<table><input type="text" {...Astro.props.rest} /></table>`,
+			[
+				"1: <input> is not in the <table> at page.astro:1: the browser moves it before the table. Move it out, or into a <td>.",
+			],
+		],
 		["{Astro.props.a ? <p></p> : <div></div>}", []],
 		[`<Fragment set:html={"<p><div></div></p>"} />`, []],
 		// The tag of the one it is in is of no one place.

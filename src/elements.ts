@@ -115,8 +115,6 @@ export interface Found
 	at: number;
 	/** Whether `set:html` renders it. */
 	isRaw: boolean;
-	/** Whether the browser may keep an id of it that is not known. */
-	mayHaveOtherId: boolean;
 	/** Why it is not where it is written, in the first state that has it elsewhere. */
 	stray: { how: Stray["how"]; from: Found | null } | null;
 	/** What others have ended around it in each state that has no such reason; null for no state. */
@@ -568,7 +566,7 @@ class Reader {
 		const strayed = strays(
 			open,
 			tag.name,
-			attrs.has("type") || !this.#mayHaveMore(marks) ? attrs.get("type") : null,
+			this.#isSure("type", tag, marks) ? attrs.get("type") : null,
 			isKnown ? null : last + 1,
 		);
 		const from = strayed?.from && this.#foundOf(strayed.from);
@@ -611,17 +609,25 @@ class Reader {
 	}
 
 	/**
-	 * Whether a mark in a tag Astro renders from props, as one that a value names, is of props not
-	 * known, which may replace those before them: `s` marks a spread, and `a` that Astro is not
-	 * given all.
+	 * Whether a tag may have attributes not known: of one that a value names, `s` marks a spread,
+	 * and `a` that Astro is not given all.
 	 */
-	#isOfProps(m: Mark): boolean {
-		return "sa".includes(m.kind);
+	#mayHaveMore(marks: Mark[]): boolean {
+		return marks.some((m) => this.#isSpread(m) || "sa".includes(m.kind));
 	}
 
-	/** Whether a tag may have attributes not known. */
-	#mayHaveMore(marks: Mark[]): boolean {
-		return marks.some((m) => this.#isSpread(m) || this.#isOfProps(m));
+	/**
+	 * Whether the browser has an attribute of a name as the tag has it, or none, whatever a spread
+	 * not known gives: it keeps the first of a name. In a tag that a value names, whose attributes
+	 * Astro renders from an object, a spread may give any in its place.
+	 */
+	#isSure(name: string, tag: Tag, marks: Mark[]): boolean {
+		const { start } = tag.attrs.find((a) => a.name === name) ?? {};
+		return start === undefined
+			? !this.#mayHaveMore(marks)
+			: !marks.some(
+					(m) => m.kind === "s" || (this.#isSpread(m) && m.at < start),
+				);
 	}
 
 	/** The id of a tag that is rendered from a value; null for one written in HTML. */
@@ -744,20 +750,13 @@ class Reader {
 		);
 		if (id !== null)
 			attributes.set("id", PARAM.test(id.value) ? null : asRead(id.value));
-		// The browser keeps the first of a name, which a spread not known may give before these.
-		const spread = marks.find((m) => this.#isSpread(m));
-		for (const { name, start } of tag.attrs)
-			if (spread !== undefined && start > spread.at) attributes.set(name, null);
-		const kept = attributes.get("id");
+		for (const { name } of tag.attrs)
+			if (!this.#isSure(name, tag, marks)) attributes.set(name, null);
 		return {
 			tag: placed.tag,
 			isHtml: placed.ns === "html",
 			attributes,
 			mayHaveMore: this.#mayHaveMore(marks),
-			mayHaveOtherId:
-				kept === undefined
-					? this.#mayHaveMore(marks)
-					: kept === null || marks.some((m) => this.#isOfProps(m)),
 			isInForm: true,
 			template: undefined,
 			isCertain: !ctx.maybe && ctx.forks.length === 0,
