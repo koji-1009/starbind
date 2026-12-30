@@ -654,7 +654,9 @@ export class Realm {
 			const imported = (statement.declarations as Node[] | undefined)?.every(
 				(d) => runnerImport(module, d) !== undefined,
 			);
-			return names.map(() => (imported ? asIs : this.#bound));
+			if (imported) return names.map(() => asIs);
+			const mayChange = statement.kind === "let" || statement.kind === "var";
+			return names.map(() => (mayChange ? notKnown : this.#bound));
 		}
 		const source = module.declarations.get(statement.start);
 		switch (source?.type) {

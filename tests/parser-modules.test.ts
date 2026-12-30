@@ -558,7 +558,7 @@ import C, { FROM_ASTRO, local } from "./C.astro";
 describe("Vite plugins", () => {
 	test("a module a Vite plugin gives by an id with no extension is run by Vite: what it exports is a value, what it imports is the module's, and one not readonly not known", async () => {
 		const modules: Record<string, string> = {
-			"\0virtual:ids": `import { B } from "virtual:base"; export const V = "virtual"; export const W = B; export const O = { id: "o" };`,
+			"\0virtual:ids": `import { B } from "virtual:base"; export const V = "virtual"; export const W = B; export const O = { id: "o" }; export const P = await Promise.resolve({ id: "p" }); let none, some = "some"; none = "set"; var later = "later"; later = "set"; export { none, some, later };`,
 			"\0virtual:base": `export const B = "base";`,
 		};
 		const virtual = await project({
@@ -574,12 +574,16 @@ describe("Vite plugins", () => {
 		});
 		try {
 			const parsed = await virtual.parse(
-				`---\nimport { V, W, O } from "virtual:ids";\n---\n<p id={V}></p><p id={W}></p><p id={O.id}></p>`,
+				`---\nimport { V, W, O, P, none, some, later } from "virtual:ids";\n---\n<p id={V}></p><p id={W}></p><p id={O.id}></p><p id={P.id}></p><p id={none}></p><p id={some}></p><p id={later}></p>`,
 			);
 			expect(ids(parsed)).toEqual([
 				["virtual", "virtual"],
 				["base", "base"],
 				["OId", "{OId}"],
+				["PId", "{PId}"],
+				["none", "{none}"],
+				["some", "{some}"],
+				["later", "{later}"],
 			]);
 		} finally {
 			await virtual.close();
