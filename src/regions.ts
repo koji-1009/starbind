@@ -25,7 +25,7 @@ export interface Region {
 	n: number;
 	items: Item[];
 	worlds: Item[][];
-	/** For a fork: the ids every way it may go renders. */
+	/** For a fork: the ids every way it may go renders; for a component, those it renders. */
 	certain?: Set<string>;
 }
 

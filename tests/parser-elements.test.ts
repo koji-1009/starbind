@@ -449,9 +449,17 @@ const ON = true;
 	});
 });
 
-describe("the namespace of what a component is passed, and of what follows it", () => {
-	const any = (tag: string) => [dom(tag), dom(tag, "svg"), dom(tag, "mathml")];
-	/** The types of each binding of a template that imports each of `files` by its name. */
+describe("what a component is passed, and what follows it", () => {
+	const any = (tag: string) => [
+		dom(tag),
+		dom(tag, "svg"),
+		dom(tag, "mathml"),
+		null,
+	];
+	/**
+	 * The types of each binding, `null` last where it is nullable, of a template that imports each of
+	 * `files` by its name.
+	 */
 	const typesOf = async (source: string, files: Record<string, string>) => {
 		const imports = Object.keys(files)
 			.filter((file) => file.endsWith(".astro"))
@@ -461,9 +469,12 @@ describe("the namespace of what a component is passed, and of what follows it", 
 			files,
 		);
 		expect(diagnostics, source).toEqual([]);
-		// What a component is passed, and what follows it, stays nullable.
-		expect(bindings.filter((b) => !b.isNullable)).toEqual([]);
-		return Object.fromEntries(bindings.map((b) => [b.propName, b.domTypes]));
+		return Object.fromEntries(
+			bindings.map((b) => [
+				b.propName,
+				[...b.domTypes, ...(b.isNullable ? [null] : [])],
+			]),
+		);
 	};
 	const X = `<script id="x" type="application/json">{}</script>`;
 	/** The types of a `<script>` alone in a layout, which is passed a `title` not known. */
@@ -483,15 +494,88 @@ describe("the namespace of what a component is passed, and of what follows it", 
 				`<svg><foreignObject><div><slot /></div></foreignObject></svg>`,
 			),
 		).toEqual(HTML);
-		// The title, not known, may leave SVG open; <body> ends it.
-		expect(
-			await inLayout(`---
+	});
+
+	test("in a layout it is required, but where a title not known may leave a comment open; <body> ends the SVG it may leave", async () => {
+		const layout = (title: string) => `---
 const { title } = Astro.props;
 ---
 <!doctype html>
-<html><head><title>{title}</title></head><body><slot /></body></html>
-<script>console.log("layout");</script>`),
-		).toEqual(HTML);
+<html><head><title>${title}</title></head><body><slot /></body></html>
+<script>console.log("layout");</script>`;
+		expect(
+			await typesOf(`<L title="Home">${X}</L>`, {
+				"L.astro": layout("{title}"),
+			}),
+		).toEqual({ x: HTML });
+		expect(await inLayout(layout("{String(title)}"))).toEqual(HTML);
+		expect(await inLayout(layout("{title}"))).toEqual([...HTML, null]);
+	});
+
+	test("it is nullable where the component may not render it, or the browser may make none of it there", async () => {
+		expect(await inLayout(`{Astro.props.title && <p><slot /></p>}`)).toEqual([
+			...HTML,
+			null,
+		]);
+		expect(
+			await inLayout(`{Astro.props.title.map(() => <p><slot /></p>)}`),
+		).toEqual([...HTML, null]);
+		expect(await inLayout(`<template><slot /></template>`)).toEqual([
+			...HTML,
+			null,
+		]);
+		// Its frontmatter may return: it then renders nothing.
+		expect(
+			await inLayout(
+				`---\nif (!Astro.props.title) return;\n---\n<p><slot /></p>`,
+			),
+		).toEqual([...HTML, null]);
+		expect(
+			await typesOf(`<L />${X}`, {
+				"L.astro": `---\nif (!Astro.props.title) return;\n---\n<p></p>`,
+			}),
+		).toEqual({ x: HTML });
+		const form = `<L><form id="x"></form></L>`;
+		expect(await typesOf(form, { "L.astro": `<main><slot /></main>` })).toEqual(
+			{ x: [dom("form")] },
+		);
+		expect(await typesOf(form, { "L.astro": `<form><slot /></form>` })).toEqual(
+			{ x: [dom("form"), null] },
+		);
+		const row = `<L><tr id="x"></tr></L>`;
+		expect(
+			await typesOf(row, { "L.astro": `<table><slot /></table>` }),
+		).toEqual({ x: [dom("tr")] });
+		expect(await typesOf(row, { "L.astro": `<main><slot /></main>` })).toEqual({
+			x: [dom("tr"), null],
+		});
+		// What the template itself has around it is as anywhere.
+		expect(
+			await typesOf(`{a && <L>${X}</L>}`, {
+				"L.astro": `<main><slot /></main>`,
+			}),
+		).toEqual({ x: [...HTML, null] });
+		expect(
+			await typesOf(`<template><L>${X}</L></template>`, {
+				"L.astro": `<main><slot /></main>`,
+			}),
+		).toEqual({});
+	});
+
+	test("an id that repeats after a component, or in one, is for the check with what it renders to report; an element on which the browser makes none is a diagnostic", async () => {
+		const files = { "C.astro": `<i></i><slot />` };
+		const own = async (source: string) =>
+			(await parse(`---\nimport C from "./C.astro";\n---\n${source}`, files))
+				.diagnostics;
+		expect(await own(`<C /><p id="d"></p><p id="d"></p>`)).toEqual([]);
+		expect(await own(`<C><p id="d"></p><p id="d"></p></C>`)).toEqual([]);
+		expect(await own(`<form><C /><form id="x"></form></form>`)).toEqual([
+			{
+				line: 4,
+				message:
+					'`id="x"` on <form> is on no element: the browser makes none of a <form> in a <form>. Move it out.',
+			},
+		]);
 	});
 
 	test("so is one in each place the component may render it, each way its tests go", async () => {
@@ -581,6 +665,12 @@ import Base from "./Base.astro";
 		expect(
 			await typesOf(`<L />${X}`, { "L.astro": `<Fragment set:html="<!--" />` }),
 		).toEqual({ x: any("script") });
+		// So where the template leaves it unfinished before the component.
+		expect(
+			await typesOf(`<Fragment set:html="<!--" /><L>${X}</L>`, {
+				"L.astro": `<slot />`,
+			}),
+		).toEqual({ x: any("script") });
 	});
 
 	test("in any where the component does not render it by a <slot> that is read", async () => {
@@ -604,6 +694,10 @@ import Base from "./Base.astro";
 		expect(
 			await inLayout(`{Astro.slots.has("default") && <p><slot /></p>}`),
 		).toEqual(HTML);
+		// One in a text and in an element is the element's.
+		expect(
+			await inLayout(`<title><slot /></title><main><slot /></main>`),
+		).toEqual(HTML);
 	});
 
 	test("in any where the component is not read: a function, one not known, itself, a server island, or a slot named at run time", async () => {
@@ -626,7 +720,7 @@ export const Made = createComponent(() => render\`<i></i>\`);`,
 				files,
 			);
 			expect(
-				bindings.map((b) => [b.propName, b.domTypes, b.isNullable]),
+				bindings.map((b) => [b.propName, [...b.domTypes, null], b.isNullable]),
 				source,
 			).toEqual([["x", any("script"), true]]);
 		}
@@ -638,14 +732,6 @@ export const Made = createComponent(() => render\`<i></i>\`);`,
 				"L.astro": `<aside>{Astro.props.side}</aside><slot />`,
 			}),
 		).toEqual({ side: any("a"), x: HTML });
-	});
-
-	test("what the component has around it is no diagnostic: a <form> in the component's", async () => {
-		expect(
-			await typesOf(`<L><form id="f"></form></L><form><L /></form>`, {
-				"L.astro": `<form><slot /></form>`,
-			}),
-		).toEqual({ f: [dom("form")] });
 	});
 });
 
