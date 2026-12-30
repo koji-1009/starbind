@@ -37,6 +37,7 @@ import {
 import type { RenderedId, Renderer } from "./render.ts";
 import { compiledOf, linesToId, type Site, sourceElement } from "./source.ts";
 import {
+	across,
 	distinct,
 	isAny,
 	isUnfinished,
@@ -55,6 +56,8 @@ interface Walking {
 	maybe: boolean;
 	/** Whether it is what `set:html` renders, which the browser reads, but which binds nothing. */
 	raw: boolean;
+	/** Whether another template writes it, in the types of this one: it binds nothing here. */
+	isOther: boolean;
 	forks: Region[];
 	hole: number;
 	instances: number[];
@@ -228,6 +231,11 @@ class Reader {
 	/** The elements with an id, by where the tag of each starts. */
 	readonly #occurrences = new Map<number, Occurrence>();
 	readonly #pending: Pending[] = [];
+	/** The slots components are passed, by their numbers, and whether a component has rendered each. */
+	readonly #given = new Map<
+		number,
+		{ items: Item[]; ctx: Walking; isPlaced: boolean }
+	>();
 
 	constructor(
 		{ html, renderer }: Rendered,
@@ -250,6 +258,7 @@ class Reader {
 			{
 				maybe: false,
 				raw: false,
+				isOther: false,
 				forks: [],
 				hole: -1,
 				instances: [],
@@ -282,6 +291,10 @@ class Reader {
 			} else if (item.kind === "m")
 				walked.states = this.#anyTimes(item, walked.states, ctx);
 			else if (item.kind === "f") this.#fork(item, walked, ctx);
+			else if (item.kind === "k")
+				walked.states = this.#component(item, walked.states, ctx);
+			else if (item.kind === "q")
+				walked.states = this.#slot(item, walked.states);
 			else this.#region(item, walked, ctx);
 		}
 		return walked;
@@ -362,7 +375,41 @@ class Reader {
 		walked.list.push(...fewest(results.map((r) => r.list)));
 	}
 
-	/** A `{…}`, a component, or what `set:html` renders. */
+	/**
+	 * A component in the types: the states its own HTML leaves, in which each slot it is passed is
+	 * read where it renders it. What it is not seen to render may render anywhere. What starbindpage
+	 * is told of a template alone is what holds whatever the component is.
+	 */
+	#component(item: Region, before: State[], ctx: Walking): State[] {
+		const [passed, own] = item.worlds as [Item[], Item[]];
+		if (this.#found)
+			return this.#anyTimes({ ...item, items: passed }, UNKNOWN, ctx);
+		const slots = passed.filter((i) => "kind" in i && i.kind === "g");
+		for (const { n, items } of slots as Region[])
+			this.#given.set(n, {
+				items,
+				ctx: { ...ctx, maybe: true },
+				isPlaced: false,
+			});
+		const { states } = this.#walk(own, across(before), {
+			...ctx,
+			isOther: true,
+		});
+		const items = passed.filter(
+			(i) => !slots.includes(i) || !this.#given.get((i as Region).n)?.isPlaced,
+		);
+		this.#anyTimes({ ...item, items }, UNKNOWN, ctx);
+		return across(states);
+	}
+
+	/** Where a component renders a slot it is passed: the states what the slot renders leaves. */
+	#slot({ n }: Region, before: State[]): State[] {
+		const given = this.#given.get(n) as { items: Item[]; ctx: Walking };
+		Object.assign(given, { isPlaced: true });
+		return across(this.#walk(given.items, across(before), given.ctx).states);
+	}
+
+	/** A `{…}`, a component, a slot, or what `set:html` renders. */
 	#region({ kind, n, items }: Region, walked: Walked, ctx: Walking) {
 		const { states, keys, list } = this.#walk(items, walked.states, {
 			...ctx,
@@ -501,7 +548,7 @@ class Reader {
 			// What a component is placed in may have the browser make none of it.
 			e.isCertain &&= !now.lost && (isPage || !placed.droppable);
 		}
-		if (template !== undefined || ctx.raw) return;
+		if (template !== undefined || ctx.raw || ctx.isOther) return;
 		const o =
 			this.#occurrences.get(tag.start) ??
 			this.#occurrence(tag, placed, marks, ctx);

@@ -1,7 +1,8 @@
 // Where the elements a template binds are at run time: in what a component, a slot or a function
 // renders, and in HTML, SVG or MathML.
 
-import { describe, expect, test } from "vitest";
+import { describe, expect, onTestFinished, test } from "vitest";
+import { adapter, project } from "./project.ts";
 import { bound, dom, parse } from "./template.ts";
 
 describe("what a component, a slot or a function renders", () => {
@@ -445,6 +446,206 @@ const ON = true;
 			["kept", [dom("circle", "svg")], false],
 			["closed", [dom("circle")], false],
 		]);
+	});
+});
+
+describe("the namespace of what a component is passed, and of what follows it", () => {
+	const any = (tag: string) => [dom(tag), dom(tag, "svg"), dom(tag, "mathml")];
+	/** The types of each binding of a template that imports each of `files` by its name. */
+	const typesOf = async (source: string, files: Record<string, string>) => {
+		const imports = Object.keys(files)
+			.filter((file) => file.endsWith(".astro"))
+			.map((file) => `import ${file.replace(".astro", "")} from "./${file}";`);
+		const { bindings, diagnostics } = await parse(
+			`---\n${imports.join("\n")}\nconst { a, f, items } = Astro.props;\n---\n${source}`,
+			files,
+		);
+		expect(diagnostics, source).toEqual([]);
+		// What a component is passed, and what follows it, stays nullable.
+		expect(bindings.filter((b) => !b.isNullable)).toEqual([]);
+		return Object.fromEntries(bindings.map((b) => [b.propName, b.domTypes]));
+	};
+	const X = `<script id="x" type="application/json">{}</script>`;
+	/** The types of a `<script>` alone in a layout, which is passed a `title` not known. */
+	const inLayout = async (layout: string, files: Record<string, string> = {}) =>
+		(await typesOf(`<L title={a}>${X}</L>`, { ...files, "L.astro": layout })).x;
+	const HTML = [dom("script")];
+	const SVG = [dom("script", "svg")];
+
+	test("an element passed to a component is typed where the component's <slot> is", async () => {
+		expect(await inLayout(`<main><slot /></main>`)).toEqual(HTML);
+		expect(await inLayout(`<svg><slot /></svg>`)).toEqual(SVG);
+		expect(await inLayout(`<math><slot /></math>`)).toEqual([
+			dom("script", "mathml"),
+		]);
+		expect(
+			await inLayout(
+				`<svg><foreignObject><div><slot /></div></foreignObject></svg>`,
+			),
+		).toEqual(HTML);
+		// The title, not known, may leave SVG open; <body> ends it.
+		expect(
+			await inLayout(`---
+const { title } = Astro.props;
+---
+<!doctype html>
+<html><head><title>{title}</title></head><body><slot /></body></html>
+<script>console.log("layout");</script>`),
+		).toEqual(HTML);
+	});
+
+	test("so is one in each place the component may render it, each way its tests go", async () => {
+		expect(await inLayout(`<slot /><svg><slot /></svg>`)).toEqual([
+			...HTML,
+			...SVG,
+		]);
+		expect(
+			await inLayout(
+				`{Astro.props.title ? <svg><slot /></svg> : <p><slot /></p>}`,
+			),
+		).toEqual([...SVG, ...HTML]);
+		expect(
+			await typesOf(`<L svg>${X}</L>`, {
+				"L.astro": `{Astro.props.svg ? <svg><slot /></svg> : <p><slot /></p>}`,
+			}),
+		).toEqual({ x: SVG });
+		// An id made of values not known, as a prop, is not known.
+		expect(
+			await typesOf(`<L id={\`row-\${a}\`}>${X}</L>`, {
+				"L.astro": `{Astro.props.id === "row-1" ? <svg><slot /></svg> : <p><slot /></p>}`,
+			}),
+		).toEqual({ x: [...SVG, ...HTML] });
+	});
+
+	test("through the components the component renders, and named slots", async () => {
+		const files = {
+			"Base.astro": `<svg><slot name="icon" /></svg><slot />`,
+			"L.astro": `---
+import Base from "./Base.astro";
+---
+<i id="own"></i><Base><slot name="mark" slot="icon" /><main><slot /></main></Base>`,
+		};
+		expect(
+			await typesOf(`<L><a id="mark" slot="mark"></a>${X}</L>`, files),
+		).toEqual({ mark: [dom("a", "svg")], x: HTML });
+		expect(
+			await typesOf(`<L><L><L>${X}</L></L></L>`, {
+				"L.astro": `<main><slot /></main>`,
+			}),
+		).toEqual({ x: HTML });
+	});
+
+	test("an element after a component is typed by what the component leaves open, and by what is around it", async () => {
+		const Card = `<article><h2>Card</h2><svg><path /></svg></article>`;
+		expect(
+			await typesOf(
+				`<L><Card /><main></main>${X}</L><a id="after"></a><svg><Icon /><a id="in-svg"></a></svg><a id="after-svg"></a>`,
+				{
+					"L.astro": `<main><slot /></main>`,
+					"Card.astro": Card,
+					"Icon.astro": `<g><path /></g>`,
+				},
+			),
+		).toEqual({
+			x: HTML,
+			after: [dom("a")],
+			inSvg: [dom("a", "svg")],
+			afterSvg: [dom("a")],
+		});
+		expect(
+			await typesOf(`<Open /><a id="x"></a>`, {
+				"Open.astro": `<Fragment set:html="<svg>" />`,
+			}),
+		).toEqual({ x: [dom("a", "svg")] });
+		// In a component's frame, and after what it is passed.
+		expect(
+			await typesOf(`<L><p slot="a"></p>${X}</L>`, {
+				"L.astro": `<svg><slot name="a" /><slot /></svg>`,
+			}),
+		).toEqual({ x: HTML });
+	});
+
+	test("in any namespace where the component's HTML before it is not known, or leaves markup unfinished", async () => {
+		for (const layout of [
+			`{Astro.props.title}<main><slot /></main>`,
+			`<slot name="other" /><Fragment set:html={f()} /><slot />`,
+			`<Fragment set:html="<!--" /><slot />`,
+			`<title><slot /></title>`,
+		])
+			expect(await inLayout(layout), layout).toEqual(any("script"));
+		expect(
+			await typesOf(`<L title={a} />${X}`, {
+				"L.astro": `<p></p>{Astro.props.title}`,
+			}),
+		).toEqual({ x: any("script") });
+		expect(
+			await typesOf(`<L />${X}`, { "L.astro": `<Fragment set:html="<!--" />` }),
+		).toEqual({ x: any("script") });
+	});
+
+	test("in any where the component does not render it by a <slot> that is read", async () => {
+		for (const layout of [
+			// It renders none of it.
+			`<main></main>`,
+			`{false && <slot />}`,
+			// What renders it may put it anywhere.
+			`<slot />{f(<slot />)}`,
+			`---\nconst html = await Astro.slots.render("default");\n---\n<slot /><svg set:html={html.trim()} />`,
+			`---\nconst { slots } = Astro;\n---\n<slot /><svg set:html={slots.render("default")} />`,
+			`<slot /><svg set:html={f(Astro)} />`,
+			`<slot /><svg><slot name={Astro.props.title} /></svg>`,
+			`---\nimport Side from "./Side.astro";\n---\n<slot /><Side side={<slot />} />`,
+		])
+			expect(
+				await inLayout(layout, { "Side.astro": `{f(Astro.props.side)}` }),
+				layout,
+			).toEqual(any("script"));
+		// Whether a slot is passed puts it nowhere.
+		expect(
+			await inLayout(`{Astro.slots.has("default") && <p><slot /></p>}`),
+		).toEqual(HTML);
+	});
+
+	test("in any where the component is not read: a function, one not known, itself, a server island, or a slot named at run time", async () => {
+		const served = await project({ adapter });
+		onTestFinished(() => served.close());
+		const files = {
+			"L.astro": `<main><slot /></main>`,
+			"made.ts": `import { createComponent, render } from "astro/compiler-runtime";
+export const Made = createComponent(() => render\`<i></i>\`);`,
+		};
+		for (const source of [
+			`<Astro.self>${X}</Astro.self>`,
+			`<Unknown>${X}</Unknown>`,
+			`<Made>${X}</Made>`,
+			`<L server:defer>${X}</L>`,
+			`<L><script id="x" slot={a}></script></L>`,
+		]) {
+			const { bindings } = await served.parse(
+				`---\nimport L from "./L.astro";\nimport { Made } from "./made";\nconst { a, Unknown } = Astro.props;\n---\n${source}`,
+				files,
+			);
+			expect(
+				bindings.map((b) => [b.propName, b.domTypes, b.isNullable]),
+				source,
+			).toEqual([["x", any("script"), true]]);
+		}
+	});
+
+	test("markup in a component's props is in any, also where the component renders it", async () => {
+		expect(
+			await typesOf(`<L side={<a id="side"></a>}>${X}</L>`, {
+				"L.astro": `<aside>{Astro.props.side}</aside><slot />`,
+			}),
+		).toEqual({ side: any("a"), x: HTML });
+	});
+
+	test("what the component has around it is no diagnostic: a <form> in the component's", async () => {
+		expect(
+			await typesOf(`<L><form id="f"></form></L><form><L /></form>`, {
+				"L.astro": `<form><slot /></form>`,
+			}),
+		).toEqual({ f: [dom("form")] });
 	});
 });
 

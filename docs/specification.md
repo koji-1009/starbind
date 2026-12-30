@@ -92,7 +92,7 @@ Unknown HTML is:
 - what `set:html` renders of such a value, but [JSON](#json) with no `<` left in it;
 - what `define:vars` writes of such a value into a `<script>` (`<script define:vars={{ theme }}>`);
 - a `<slot>`;
-- a component, whose template the types do not read.
+- a component. In the types, one whose template is read is so only in part ([Components in the types](#components-in-the-types)).
 
 It may be any HTML, so it may leave markup unfinished: a comment, an element whose content is text, a tag, `<svg>` or `<math>`. Whether the browser makes an element of what follows, and in which namespace, is then not known. So every element after it is nullable, typed in each namespace it may be made in ([Tag types and namespaces](#tag-types-and-namespaces)), and renders for certain nowhere, but in the check of a page ([Ids rendered twice](#ids-rendered-twice)).
 
@@ -102,6 +102,25 @@ Not unknown HTML:
 - A falsy value `&&` renders (`{a && …}`), which is no HTML.
 - An element with an attribute whose value is not known (`<my-el data-kind={kind}>`, `<img src={await user.avatar()} />`), which Astro escapes.
 - A ternary, whose sides are known.
+
+### Components in the types
+
+The types read the template of a component, with the components it renders, for one thing: the namespace of the elements passed to its slots, and of those after it. It is read in the frame its tag passes, as on a page ([Components](#components), [Props](#props), [Slots](#slots)). Whether these elements render is not taken from it: they stay nullable.
+
+- An element among the component's children is typed in each namespace where a `<slot>` that renders it may be: in `<Layout><script id="x" /></Layout>`, `<script>` is `HTMLScriptElement` where the layout has `<body><slot /></body>`, `SVGScriptElement` where it has `<svg><slot /></svg>`, and either where it has both, or one on each side of a test not known.
+- An element after the component is typed by what is around it and what the component leaves open: in `<Card /><a id="x" />`, `<a>` is `HTMLAnchorElement` where the card closes each `<svg>` it opens.
+- Unknown HTML in the component is as anywhere: after `{Astro.props.title}` where the title is not known, a `<slot>` may be in any namespace, until a breakout tag such as `<body>` or `<div>` ([Tag types and namespaces](#tag-types-and-namespaces)). So is markup it leaves unfinished.
+
+They are typed in each namespace, as after any unknown HTML:
+
+- the children of a slot the component does not render, or that it passes in a prop of another component;
+- the children of a component, and what follows it, where its template is not read:
+  - one no `.astro` file gives, or whose value is not known;
+  - one within itself;
+  - one with `server:defer`;
+  - one passed a slot named at run time;
+  - one that may render a slot elsewhere than where a `<slot>` is: its code reads `Astro.slots` for more than `Astro.slots.has(…)`, reads `Astro` other than by the name of a property (`const { slots } = Astro;`, `f(Astro)`), or has a `<slot>` named by an expression;
+- markup in a component's props.
 
 ### JSON
 

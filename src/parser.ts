@@ -201,7 +201,9 @@ export function parseAstroBindings(
 	found?: FoundElements,
 ): ParsedAstroBindings {
 	const { renderer } = rendered;
-	const { all, list, pending } = read(rendered, false, found);
+	// Apart: starbindpage is told of components as if none were read.
+	if (found) read(rendered, false, found);
+	const { all, list, pending } = read(rendered, false);
 	const errors = new Map<string, BindingDiagnostic>();
 	const error = (message: string, line: number) =>
 		errors.set(`${line} ${message}`, { message, line });

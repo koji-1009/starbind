@@ -15,7 +15,11 @@ export interface Span {
 	to: number;
 }
 
-/** What renders around a part of the HTML: a `{…}`, the ways it may go, a component. */
+/**
+ * What renders around a part of the HTML: a `{…}`, the ways it may go, a component, a slot it is
+ * passed. In the types a component has two: what it is passed, and its own HTML, with the places of
+ * its slots.
+ */
 export interface Region {
 	kind: string;
 	n: number;
@@ -46,21 +50,21 @@ export function regions(html: string) {
 		const kind = m[1] as string;
 		const n = Number(m[2]);
 		const top = stack.at(-1) as Region;
-		if ("hfmrc".includes(kind)) {
+		if ("hfmrckg".includes(kind)) {
 			flush();
 			const region: Region = { kind, n, items: [], worlds: [] };
 			top.items.push(region);
 			stack.push(region);
-		} else if ("xt".includes(kind)) {
+		} else if ("xtq".includes(kind)) {
 			flush();
 			top.items.push({ kind, n, items: [], worlds: [] });
 		} else if (kind === "w") {
 			flush();
 			top.worlds.push(top.items);
 			top.items = [];
-		} else if ("HFMRC".includes(kind)) {
+		} else if ("HFMRCKG".includes(kind)) {
 			flush();
-			if (kind === "F") top.worlds.push(top.items);
+			if (kind === "F" || kind === "K") top.worlds.push(top.items);
 			stack.pop();
 		} else inline.push({ kind, n, at: clean.length });
 	}

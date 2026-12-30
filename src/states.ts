@@ -51,6 +51,23 @@ export function distinct(states: State[]): State[] {
 export const isUnfinished = (states: State[]) =>
 	states.some((s) => s.tail.length > 0);
 
+/**
+ * The states where what another template writes starts or ends: of the elements open, those of SVG
+ * and MathML, which decide the namespace of what follows. No HTML element, which is the other
+ * template's, or may be. What follows may not render, as after HTML not known.
+ */
+export const across = (states: State[]): State[] =>
+	isUnfinished(states) || states.some((s) => s.text !== null)
+		? UNKNOWN
+		: distinct(
+				states.map(({ open }) => ({
+					open: open.filter((e) => e.ns !== "html"),
+					text: null,
+					tail: [],
+					lost: true,
+				})),
+			);
+
 /** Whether a state is another, or another with more elements open after the same ones. */
 export function opensMore(state: State, other: State): boolean {
 	const rest = (s: State) => JSON.stringify([s.text, s.tail, s.lost]);
