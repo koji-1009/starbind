@@ -290,6 +290,23 @@ ${TARGETS}`),
 		).toEqual([]);
 	});
 
+	test("an element named whose `type` or `id` a spread before it may set", async () => {
+		const LABEL = `<label for="a">x</label>`;
+		const HIDDEN =
+			'1: for="a" on <label> labels nothing: <input id="a"> at page.astro:2 takes no label. Name a control, such as an <input>.';
+		for (const [element, problems] of [
+			[`<input id="a" {...Astro.props.rest} type="hidden">`, []],
+			[`<input id="a" type="hidden" {...Astro.props.rest}>`, [HIDDEN]],
+			[`<div {...Astro.props.rest} id="a"></div>`, []],
+		] as const) {
+			expect(await reported(`${LABEL}\n${element}`), element).toEqual(problems);
+			expect(
+				await reported(`${LABEL}\n{Astro.props.a && ${element}}`),
+				element,
+			).toEqual(problems);
+		}
+	});
+
 	test("an attribute with a `&`, which may start a character reference", async () => {
 		expect(
 			await reported(
@@ -360,6 +377,45 @@ const Box = "div";
 			["a component not known", "<Astro.props.C />"],
 		])("which one may in a page with %s", async (_, unknown) => {
 			expect(await reported(`${MAYBE}\n${unknown}`)).toEqual([]);
+		});
+
+		test("which none may by a spread not known after an `id`, the one the browser keeps", async () => {
+			for (const known of [
+				`<p id="b" {...Astro.props.rest}></p>`,
+				`<p id={"b"} {...Astro.props.rest}></p>`,
+				`<p {...{ id: "b" }} {...Astro.props.rest}></p>`,
+				`<p id="b" {...Astro.props.rest} id="c"></p>`,
+				`<p id="b" {...Astro.props.rest} {...Astro.props.more}></p>`,
+				`<p id {...Astro.props.rest}></p>`,
+				`<p id="b" {...Object.fromEntries(Astro.url.searchParams)}></p>`,
+			]) {
+				expect(await reported(`${MAYBE}\n${known}`), known).toEqual([
+					`1: ${WRONG}`,
+				]);
+				expect(
+					await reported(`<label for="c">x</label>${known}`),
+					known,
+				).toEqual([`warning 1: ${NONE("for", "label", "c")}`]);
+			}
+			await page.setContent(`<!DOCTYPE html><p id="b" id="c"></p>`);
+			expect(await page.locator("p").getAttribute("id")).toBe("b");
+		});
+
+		test.each([
+			`<p {...Astro.props.rest} id="b"></p>`,
+			`<p {...Astro.props.rest} id="b" {...Astro.props.more}></p>`,
+			`<p id={undefined} {...Astro.props.rest}></p>`,
+			`<p id={Astro.props.id} {...Astro.props.rest}></p>`,
+			`<Tag id="b" {...Astro.props.rest} />`,
+			`<Tag {...Astro.props.rest} id="b" />`,
+			`<Tag id="b" title={Astro.props.t} />`,
+			`<my-el id="b" {...Astro.props.rest}></my-el>`,
+		])("which one may by what may give it: %s", async (unknown) => {
+			const TAG = `---\nconst Tag = "p";\n---\n`;
+			expect(await reported(`${TAG}${MAYBE}\n${unknown}`)).toEqual([]);
+			expect(
+				await reported(`${TAG}<label for="c">x</label>${unknown}`),
+			).toEqual([]);
 		});
 
 		test("but one that always renders is certain in any page, and in a component", async () => {

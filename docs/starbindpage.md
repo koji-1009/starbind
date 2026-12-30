@@ -77,7 +77,7 @@ The browser does not read the `popovertarget` of a button that has a `commandfor
 
 - `aria-describedby on <input> names "hint", an id that no element of the page has.` A warning, as a script may add the element. For `popovertarget`, `commandfor`, a label's `for`, `form`, `list`, `headers`, `aria-labelledby` and `aria-describedby`, and for each id of those that hold several.
 
-It is reported only of a page, and only where all the page renders is known: no [unknown HTML](guide.md#elements-after-unknown-html), id or attributes, and no `server:defer`. An element in SVG or in a `<template>` that has the id is enough.
+It is reported only of a page, and only where every id the page renders is known: it has no [unknown HTML](guide.md#elements-after-unknown-html) or id, no spread not known that may give an id, and no `server:defer`. After an `id`, a spread gives none, as the browser keeps the first (`<input id="search" {...rest} />`): write the `id` first. On a custom element, or a tag that a value names, it may replace the `id` before it, and any attribute not known may be one. An element in SVG or in a `<template>` that has the id is enough.
 
 ## Elements not where they are written
 
@@ -125,6 +125,6 @@ Nor is one that the parser may read otherwise:
 
 - An element that may not render is reported where it is wrong whenever it does: `{open && <form><button popovertarget="menu">…</button></form>}`.
 - An attribute whose value is not a [build-time constant](guide.md#build-time-constants), or that a spread not known may set, is not reported on. Nor is what is written in HTML (`set:html`), or by a package's component; both count as elements that others name.
-- An element named that may not render is reported only where no other can have its id instead: on a page with no [unknown HTML](guide.md#elements-after-unknown-html), id or attributes, and no `server:defer`.
+- An element named that may not render is reported only where no other can have its id instead: on a page where [every id is known](#ids-that-no-element-has).
 - A page that exports `partial`, unless as `false`, is checked as a component is: a script puts it in another page, whose elements may be around it and have the ids it names.
 - In a `<template>`, an element is of no form outside it, and nothing outside it names one inside. What one in it names is in the same `<template>`, or in the page, where a script puts its content; nothing is reported by an element of another `<template>`, which a script may not put there.

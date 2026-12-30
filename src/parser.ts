@@ -161,7 +161,7 @@ export function pageOf(
 				isRead({ attributes, stray }),
 			)
 			.map(({ found, stray }) => {
-				const { isRaw, module, at, ended, ...element } = found;
+				const { isRaw, mayHaveOtherId, module, at, ended, ...element } = found;
 				return {
 					...element,
 					...placeOf(found),
@@ -175,9 +175,7 @@ export function pageOf(
 		isWhole:
 			isPage &&
 			!hasUnknown(html) &&
-			[...elements.values()].every(
-				(e) => !e.mayHaveMore && e.attributes.get("id") !== null,
-			),
+			![...elements.values()].some((e) => e.mayHaveOtherId),
 	};
 }
 
