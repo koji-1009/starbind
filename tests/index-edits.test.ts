@@ -510,6 +510,25 @@ describe("what the page and the types follow", () => {
 		);
 	});
 
+	test("a component that imports a module Vite cannot read binds nothing until an edit to that module, which reloads the component's own", async () => {
+		await write({
+			"src/ids.ts": `export const ID = ;`,
+			"src/Uses.astro": `---\nimport { ID } from "./ids";\n---\n<p id={ID}></p>`,
+		});
+		const { module, reloaded, request } = await astroDev();
+		expect(await module("starbind:Uses")).toBe(
+			"export function bind(root) {\n\treturn {\n\t};\n}\n",
+		);
+		expect(await reloaded("starbind:Uses")).toBe(0);
+		await write({ "src/ids.ts": `export const ID = "fixed";` });
+		await eventually(async () => {
+			expect(await reloaded("starbind:Uses")).toBeGreaterThan(0);
+		});
+		expect(await request("/@id/__x00__starbind:Uses")).toContain(
+			'"fixed": _e0',
+		);
+	});
+
 	test("an edit to a module a component's imports came to name in the change before, while that change is still checked, rewrites the types", async () => {
 		await write({
 			"src/ids.ts": `export const PLAN = "first";`,
