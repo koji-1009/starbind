@@ -233,12 +233,14 @@ export default function starbind(): AstroIntegration {
 		isDue = false;
 		const files = [...checked.keys()];
 		receiver?.checked(files.flatMap((file) => written.get(file) ?? []));
-		// What is wrong in a template alone is found there, before in what renders it.
+		const entries = new Set([...pages.keys()].map(pageFile));
+		// What is wrong in a component alone is found there, before in what renders it. That there is
+		// nothing around what a page writes is known only of the page.
 		pageReceiver?.checked(
 			[
-				...files,
+				...files.filter((file) => !entries.has(file)),
 				...files.map(componentKey),
-				...[...pages.keys()].map((page) => pageKey(pageFile(page))),
+				...[...entries].map(pageKey),
 			].flatMap((of) => elements.get(of) ?? []),
 		);
 	}

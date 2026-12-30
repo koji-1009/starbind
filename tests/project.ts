@@ -78,8 +78,8 @@ export interface Project {
 	 */
 	repeated(files: Record<string, string>): Promise<string[]>;
 	/**
-	 * What starbindpage reports, as the integration finds it: of each template of `files` on its own,
-	 * each component with those it renders, then the page `page.astro`. Of the page alone, `line:
+	 * What starbindpage reports, as the integration finds it: of each component of `files` on its own,
+	 * each with those it renders, then the page `page.astro`. Of the page alone, `line:
 	 * message`; else `file:line: message`; after `warning ` where it is one. `checks` turns some off.
 	 */
 	references(
@@ -395,7 +395,8 @@ export async function project(
 						}),
 					);
 				};
-				for (const name of names) await add(name, false);
+				for (const name of names)
+					if (name !== "page.astro") await add(name, false);
 				for (const name of names)
 					await add(name, name === "page.astro" ? true : "component");
 				const all = {

@@ -126,7 +126,7 @@ const vitePath = (p: string) => p.split(path.sep).join("/");
 const recorded = (errors: string[]) =>
 	withLogger(starbind(), { error: (message) => errors.push(message) });
 
-/** Astro's config of the project, starbind first among its integrations. */
+/** Astro's config of the project, starbind after the integrations `config` has, before the others. */
 function configOf(
 	errors: string[],
 	config: AstroInlineConfig,
@@ -137,7 +137,12 @@ function configOf(
 		configFile: false,
 		logLevel: "silent",
 		...config,
-		integrations: [recorded(errors), withoutOptimizer, ...integrations],
+		integrations: [
+			...(config.integrations ?? []),
+			recorded(errors),
+			withoutOptimizer,
+			...integrations,
+		],
 	};
 }
 
@@ -602,9 +607,11 @@ export default { integrations: [starbind()] };`,
 			"src/components/Card.astro": `<p id="card"></p>`,
 			"src/Unused.astro": `---
 const a = await ${never};
+const a2 = await ${never};
+const a3 = await ${never};
 const b = "b";
 ---
-<p id={a}></p><p id={b}></p>{${never}}`,
+<p id={a}></p><p id={a2}></p><p id={a3}></p><p id={b}></p>{${never}}`,
 			"src/pages/index.astro": `---
 import Card from "../components/Card.astro";
 ---
@@ -621,7 +628,7 @@ import Card from "../components/Card.astro";
 			[...(await types()).matchAll(/^\t+readonly "(\w+)"/gm)].map(
 				([, id]) => id,
 			),
-		).toEqual(["a", "b", "card", "x"]);
+		).toEqual(["a", "a2", "a3", "b", "card", "x"]);
 	});
 
 	test("a check leaves the process's `Error.prepareStackTrace` as it is", async () => {
@@ -1692,6 +1699,39 @@ export function bind(root) {
 			});
 		});
 
+		test("the browser's request for a component's module is given what the first check has found, before it has read every template", async () => {
+			await write({
+				"src/components/A.astro": "<i></i>",
+				"src/components/B.astro": "<i></i>",
+			});
+			const held: Record<string, ReturnType<typeof heldModule>> = {};
+			const { request } = await astroDevStarted({
+				vite: {
+					plugins: [
+						{
+							name: "holds",
+							configureServer(s) {
+								for (const name of ["A", "B"])
+									held[name] = heldModule(s, `src/components/${name}.astro`);
+							},
+						},
+					],
+				},
+			});
+			await held.A?.begun();
+			const requested = request("/@id/__x00__starbind:components/Card");
+			await settled();
+			held.A?.release();
+			await held.B?.begun();
+			try {
+				expect(
+					await Promise.race([requested, settled().then(() => "waits")]),
+				).toContain('"title": _e0');
+			} finally {
+				held.B?.release();
+			}
+		});
+
 		describe("where Vite takes the modules a script imports, ahead of the browser, as the first check goes on", () => {
 			/**
 			 * What Vite logs as it takes the component's module a script imports, the first check held
@@ -1762,7 +1802,7 @@ export function bind(root) {
 				"src/ids.ts": `export const ID = "${id}";`,
 			});
 			/** The check of an edit all three read, held at the first, as the browser asks for the last. */
-			const askedAtA = async () => {
+			const askedAtA = async (query = "") => {
 				await write({
 					...using("first"),
 					...Object.fromEntries(
@@ -1777,10 +1817,39 @@ export function bind(root) {
 				const b = heldModule(server, "src/components/B.astro");
 				await write(using("second"));
 				await a.begun();
-				const requested = request(url);
+				const requested = request(`${url}${query}`);
 				await settled();
 				return { a, b, request, requested };
 			};
+
+			test("is given its module, with the query Vite gives its URL after an edit, before the templates left are read", async () => {
+				const { a, b, requested } = await askedAtA("?t=1767052800000");
+				a.release();
+				await b.begun();
+				try {
+					expect(
+						await Promise.race([requested, settled().then(() => "waits")]),
+					).toContain('"second": _e0');
+				} finally {
+					b.release();
+				}
+			});
+
+			test("is given its module, where the edit does not reach it, before the templates left are read", async () => {
+				await write({ "src/components/Apart.astro": `<p id="apart"></p>` });
+				const { a, b, request } = await askedAtA();
+				const requested = request("/@id/__x00__starbind:components/Apart");
+				await settled();
+				a.release();
+				await b.begun();
+				try {
+					expect(
+						await Promise.race([requested, settled().then(() => "waits")]),
+					).toContain('"apart": _e0');
+				} finally {
+					b.release();
+				}
+			});
 
 			test("is read next, and its module given, before the templates left are read", async () => {
 				const { a, b, requested } = await askedAtA();
@@ -2464,6 +2533,26 @@ export function bind(root) {
 			});
 		});
 
+		test("components edited one after another while a check goes on are all read again", async () => {
+			await write({
+				"src/One.astro": `<p id="one"></p>`,
+				"src/Two.astro": `<p id="two"></p>`,
+			});
+			const { server } = await astroDev();
+			const { begun, release } = heldWrite();
+			await write({ "src/components/Card.astro": `<h2 id="heading"></h2>` });
+			await begun();
+			await write({
+				"src/One.astro": `<p id="uno"></p>`,
+				"src/Two.astro": `<p id="dos"></p>`,
+			});
+			await settled();
+			release();
+			await checksEnded(server);
+			expect(await declaredIds("One")).toEqual(["uno"]);
+			expect(await declaredIds("Two")).toEqual(["dos"]);
+		});
+
 		test("a page whose module failed to load on a diagnostic is reloaded by an edit to a module its component read, and is given the module it then has", async () => {
 			await write({
 				"src/ids.ts": `export const IDS = { a: "plan-type", b: "plan_type" } as const;`,
@@ -2552,6 +2641,20 @@ export function bind(root) {
 			await write({ "src/Broken.astro": BROKEN("y") });
 			await eventually(() => {
 				expect(errors).toEqual([COLLIDE("x"), COLLIDE("y")]);
+			});
+		});
+
+		test("a diagnostic of a component removed and added again is logged again", async () => {
+			await write({ "src/Broken.astro": BROKEN("x") });
+			const { errors, server } = await astroDev();
+			await remove("src/Broken.astro");
+			await eventually(async () => {
+				expect(await types()).not.toContain("starbind:Broken");
+			});
+			await checksEnded(server);
+			await write({ "src/Broken.astro": BROKEN("x") });
+			await eventually(() => {
+				expect(errors).toEqual([COLLIDE("x"), COLLIDE("x")]);
 			});
 		});
 
@@ -2738,7 +2841,37 @@ import Missing from "../components/ui/nested.ts"; import Tree from "../component
 		expect(await request("/@id/__x00__starbind:components/Card")).toContain(
 			'"heading": _e0',
 		);
+		// So is one for a component that is not there.
+		expect(
+			await Promise.race([
+				request("/@id/__x00__starbind:Nowhere"),
+				settled().then(() => "waits"),
+			]),
+		).toContain("Cannot find Astro component");
 		release();
+	});
+
+	test("in astro dev, what a component a link leads to repeats itself is reported of the page, once the link is removed", async () => {
+		await write({
+			"shared/Twice.astro": `<p id="twice"></p><b id="twice"></b>`,
+			"src/pages/index.astro": `---\nimport Twice from "../../shared/Twice.astro";\n---\n<Twice />`,
+		});
+		await symlink(
+			path.join(root, "shared/Twice.astro"),
+			path.join(srcDir, "Twice.astro"),
+			"file",
+		);
+		const { errors } = await astroDev();
+		expect(errors).toEqual([
+			'src/Twice.astro:1: `id="twice"` on <b> repeats the id of <p> on line 1: both always render, and an id must be unique.',
+		]);
+		errors.length = 0;
+		await remove("src/Twice.astro");
+		await eventually(() => {
+			expect(errors).toEqual([
+				`src/pages/index.astro:4: id "twice" renders twice on this page: <p> at shared/Twice.astro:1 through <Twice> on line 4, and <b> at shared/Twice.astro:1 through <Twice> on line 4.`,
+			]);
+		});
 	});
 
 	/** The templates the checks ask the server for from now on, by name, each time. */
@@ -2969,6 +3102,59 @@ import Missing from "../components/ui/nested.ts"; import Tree from "../component
 		]);
 	});
 
+	describe("in astro dev, a page is checked again as an edit changes what its route decides", () => {
+		const page = (more = "") => ({
+			"src/pages/index.astro": `---\nimport Mode from "../components/Mode.astro";\n${more}\n---\n<b id="live"></b><Mode />`,
+		});
+		const files = {
+			"src/components/Mode.astro": `{Astro.isPrerendered ? null : <i id="live"></i>}`,
+			...page(),
+		};
+		const TWICE = `src/pages/index.astro:5: id "live" renders twice on this page: <b> on line 5, and <i> at src/components/Mode.astro:1 through <Mode> on line 5.`;
+
+		test("alone", async () => {
+			await write(files);
+			const { errors } = await astroDev();
+			expect(errors).toEqual([]);
+			await write(page("export const prerender = false;"));
+			await eventually(() => {
+				expect(errors).toEqual([TWICE]);
+			});
+		});
+
+		test("which Astro tells of once the check of the edit has ended", async () => {
+			await write(files);
+			let isHeld = false;
+			const { held, release } = hold();
+			const slow: AstroIntegration = {
+				name: "slow",
+				hooks: {
+					"astro:routes:resolved": async () => {
+						if (isHeld) await held;
+					},
+				},
+			};
+			const { errors, server } = await astroDev({ integrations: [slow] });
+			isHeld = true;
+			await write(page("export const prerender = false;"));
+			await settled();
+			await checksEnded(server);
+			expect(errors).toEqual([]);
+			release();
+			await eventually(() => {
+				expect(errors).toEqual([TWICE]);
+			});
+		});
+	});
+
+	test("a page that is no template, as one of Markdown, is none that is checked", async () => {
+		await write({
+			"src/pages/index.astro": "<p></p>",
+			"src/pages/about.md": `# About\n\n<p id="twice"></p><p id="twice"></p>\n`,
+		});
+		expect(await astroBuild()).toEqual([]);
+	});
+
 	test("an edited page outside srcDir is checked again: one Vite watches, not in node_modules", async () => {
 		const OUTSIDE = `---\nimport Widget from "pkg/Widget.astro";\n---\n<Widget />`;
 		await write({ "outside/Page.astro": OUTSIDE });
@@ -3025,6 +3211,15 @@ import Missing from "../components/ui/nested.ts"; import Tree from "../component
 			await expect(astroBuild()).rejects.toThrow(
 				`[starbind] ${twice("field")}`,
 			);
+		});
+
+		test("is not reported again of a page that renders it", async () => {
+			await write({
+				...FILES,
+				"src/pages/index.astro": `---\nimport Form from "../components/Form.astro";\n---\n<Form />`,
+			});
+			const { errors } = await astroDev();
+			expect(errors).toEqual([twice("field")]);
 		});
 
 		test("is logged in astro dev, where its module loads, and checked again as one it renders changes", async () => {

@@ -87,6 +87,7 @@ const { data } = Astro.props as { data: ${type} };
 			'"<b>"',
 			`\`a\${string}\``,
 			`\`<\${number}\``,
+			`\`\${number}\${string}\``,
 			"Uppercase<string>",
 			"{ toJSON: string }",
 			"Record<string, number>",
@@ -113,6 +114,9 @@ const { data } = Astro.props as { data: ${type} };
 			"Count",
 			"{ at: Date; n: number[] }",
 			"number & { brand: true }",
+			'number[] & { "<b>": true }',
+			// What the library's types declare is not told of.
+			"DOMStringMap",
 		];
 		expect(await messagesOfTypes(types)).toEqual(each(types, []));
 	});
@@ -241,6 +245,17 @@ interface Deep<T> { next: Deep<T[]> }`;
 		});
 	});
 
+	test("are found ten deep, and not deeper", async () => {
+		const nested = (depth: number): string =>
+			depth === 0 ? "Map<string, number>" : `{ a: ${nested(depth - 1)} }`;
+		expect(await messagesOfTypes([nested(10), nested(11)])).toEqual({
+			[nested(10)]: [
+				'"a.a.a.a.a.a.a.a.a.a" is a Map, which JSON writes as {}.',
+			],
+			[nested(11)]: [],
+		});
+	});
+
 	test("are not a bigint where the project declares its toJSON, whose type stands for it", async () => {
 		const template = (type: string) =>
 			writes(
@@ -263,7 +278,16 @@ const data: ${type} = JSON.parse(bind(document).data.text);
 	});
 
 	test("are not where toJSON writes others, nor is a type that goes on without end", async () => {
-		const types = ["Tags", "Date", "URL", "Deep<number>", "any", "string"];
+		const types = [
+			"Tags",
+			"Date",
+			"URL",
+			"Deep<number>",
+			"any",
+			"string",
+			// It may be a list, or what JSON writes as {}.
+			"Iterable<Map<string, number>>",
+		];
 		expect(await messagesOfTypes(types)).toEqual(each(types, []));
 	});
 });
@@ -320,6 +344,8 @@ describe("data read as any", () => {
 			"const data = JSON.parse(document.querySelector('script')!.text);",
 			"const data = JSON.parse(ui.data.id);",
 			"const data = JSON.parse(ui.data.text.trim());",
+			"const data = JSON.parse(ui.data.text + '');",
+			"const data = Date.parse(ui.data.text); // not of JSON",
 			"const data = JSON.stringify(ui.data.text);",
 			"{ const JSON = { parse: (text: string) => text }; const data = JSON.parse(ui.data.text); }",
 			"const a: string = b; const b: string = a; const data = JSON.parse(a);",
@@ -333,6 +359,20 @@ describe("data read as any", () => {
 				named(Object.fromEntries(codes.map((c) => [c, reads(c)]))),
 			),
 		).toEqual(each(codes, []));
+	});
+
+	test("is not of a <script> that a function gives, or another module's Refs", async () => {
+		expect(
+			await reports({
+				"C.astro": writes("{ n: number }"),
+				"found.ts": `function script(): HTMLScriptElement { return document.querySelector("script")!; }
+export const data = JSON.parse(script().text);`,
+				"other.d.ts":
+					'declare module "other" { export interface Refs { data: HTMLScriptElement } }',
+				"read.ts": `import type { Refs } from "other";
+export const read = (refs: Refs) => { const data = JSON.parse(refs.data.text); };`,
+			}),
+		).toEqual([]);
 	});
 
 	test("is not where the project declares that JSON.parse gives unknown", async () => {
@@ -433,6 +473,7 @@ const data = JSON.parse(bind(document).data.text) as ${type};
 	test("are not where a property that may be absent is not written", async () => {
 		const pairs: [string, string][] = [
 			["{ n: number }", "{ n: number; at?: Date }"],
+			["{ n: number } | string", "{ n: number; length?: Date } | string"],
 			["{ n: number }", "Partial<{ n: number; run(): void; at: Date }>"],
 			["{ a: { n: number } }[]", "{ a: { n: number; at?: Date } }[]"],
 			["{ a: { n: number } }", "Record<string, { n: number; at?: Date }>"],
@@ -518,6 +559,9 @@ describe("data of another type than the script reads", () => {
 			`interface ReadonlyTree { readonly name: string; readonly children: readonly ReadonlyTree[] }
 interface Item { id: string & { brand: true }; at: Date }
 interface Deep<T> { next: Deep<T[]>; at: Date }
+interface List<T> { next: List<T[]>[]; at: Date }
+interface Rec<T> { [k: string]: Rec<T[]> | Date }
+interface Json<T> { toJSON(): Json<T[]> }
 class Point { x = 1; at = new Date(); private y = 2; move() {} }
 enum Level { Low = "low", High = "high" }`,
 			`<script>
@@ -525,6 +569,9 @@ import { bind } from "starbind:NAME";
 interface Tree { name: string; children: Tree[] }
 interface Numbers { name: number; children: Numbers[] }
 interface Deep<T> { next: Deep<T[]>; at: string }
+interface List<T> { next: List<T[]>[]; at: string }
+interface Rec<T> { [k: string]: Rec<T[]> | string }
+interface One<T> { a: One<T[]> | string }
 enum Level { Low = "low", High = "high" }
 function read<T>() {
 	const data: ${given} = JSON.parse(bind(document).data.text);
@@ -572,6 +619,25 @@ function read<T>() {
 			["Date[]", "ArrayLike<string>"],
 			["{ at: Date; e: Error }", "{ at: string; e: { a: 1 } }"],
 			["Deep<number>", "Deep<number>"],
+			["List<number>", "List<number>"],
+			["Rec<number>", "Rec<number>"],
+			["Rec<number>", "One<number>"],
+			["Json<number>", "{ a: string }"],
+			["{ a: Date }", "{ b: string } & T"],
+			["{ a: 1 | Date }", "{ a: number | string }"],
+			["Record<string, Date | undefined>", "{ a: string }"],
+			["Record<string, number>", "{ [i: number]: string }"],
+			["{ at: Date }", "{ at: string; note?: string }"],
+			["{ at: Date; id: 1 }[]", "{ at: string; id: number; note?: string }[]"],
+			["{ at: Date } | undefined", "{ at: string }"],
+			["[number, Date]", "[number, string]"],
+			["[number, Date][]", "[number, string][]"],
+			["Date[]", "{ [n: number]: string; length: number; a?: string }"],
+			["{ 0: Date; name: number }", "{ [i: number]: string }"],
+			// Types of the library that JSON is not said to lose, whatever their names have in them.
+			["{ q: URLSearchParams }", "{ q: URLSearchParams }"],
+			["{ d: DOMStringMap }", "{ d: DOMStringMap }"],
+			["{ d: MapIterator<number> }", "{ d: object }"],
 			[
 				'{ kind: "a" | "b"; at: Date }',
 				'{ kind: "a"; at: string } | { kind: "b"; at: string } | null',
@@ -653,6 +719,19 @@ function read<T>() {
 			["number[] & { brand: true; }", "string[]"],
 			["{ s: String; }", "{ s: number; }"],
 			["boolean | null", "true"],
+			["{ a: number; } | null", "{ a?: number | undefined; }"],
+			["{ a: string; n: number; }", "Record<string, string>"],
+			["Date[]", "{ length: number; a: string; }"],
+			["{ [k: string]: any; }", "string[]"],
+			["{ [k: string]: any; a: 1 | 2; }", "string"],
+			// Its property is a symbol's, which a string index says nothing of.
+			["{ [k: string]: any; }", "Iterable<number>"],
+			["{ [k: string]: any; a: 1 | 2; }", "Iterable<number>"],
+			["string", "{ length: 1; }"],
+			[
+				'[Date, "a" | "b"]',
+				"{ length: 2; a: string; } | { length: 3; b: string; }",
+			],
 		];
 		expect(await messagesOfPairs(pairs)).toEqual(
 			Object.fromEntries(
@@ -662,6 +741,33 @@ function read<T>() {
 				]),
 			),
 		);
+	});
+
+	test("is reported of what is nested ten deep, and not deeper", async () => {
+		const nested = (depth: number, type: string): string =>
+			depth === 0 ? type : `{ a: ${nested(depth - 1, type)}; }`;
+		const found = await messagesOf(
+			named({
+				ten: pair([nested(10, "number"), nested(10, "string")]),
+				eleven: pair([nested(11, "number"), nested(11, "string")]),
+			}),
+		);
+		expect(found).toEqual({
+			ten: [expect.stringMatching(/^the template writes /)],
+			eleven: [],
+		});
+	});
+
+	test("is not reported of a string where the project declares its toJSON, which JSON.stringify calls of no primitive but a bigint", async () => {
+		expect(
+			await reports({
+				"string.d.ts": "interface String { toJSON(): number }",
+				"A.astro": pair([
+					"{ s: string; at: Date }",
+					'{ s: "a"; at: string }',
+				]).replace("NAME", "A"),
+			}),
+		).toEqual([]);
 	});
 
 	test("is not reported of what is written in an object or a list, read as just that", async () => {
@@ -829,6 +935,8 @@ describe("ways to read the data of an element", () => {
 			"const read = JSON.parse(ui.data.text) satisfies Prices;",
 			"const read = JSON.parse(ui.data.text) as unknown as Prices;",
 			"const read = (JSON.parse(ui.data.text))! as Prices;",
+			"const read = (JSON.parse(ui.data.text)) as unknown as Prices;",
+			"const read: object = JSON.parse(ui.data.text) as Prices;",
 			"use(JSON.parse(ui.data.text));",
 			"let read: Prices; read = JSON.parse(ui.data.text);",
 			"const read = (): Prices => JSON.parse(ui.data.text);",
@@ -866,6 +974,34 @@ const read: { s: string; } = JSON.parse(${code});
 				"the template writes { n: number; }, not { s: string; }.",
 			]),
 		);
+	});
+
+	test("each of two elements to what is written in it", async () => {
+		const template = (a: string, b: string) => `---
+const a = null as unknown as { n: number; };
+const b = null as unknown as { s: string; };
+---
+<script type="application/json" id="a" set:html={JSON.stringify(a)} />
+<script type="application/json" id="b" set:html={JSON.stringify(b)} />
+<script>
+import { bind } from "starbind:NAME";
+const ui = bind(document);
+const a: ${a} = JSON.parse(ui.a.text);
+const b: ${b} = JSON.parse(ui.b.text);
+</script>`;
+		const N = "{ n: number; }";
+		const S = "{ s: string; }";
+		expect(
+			await messagesOf(
+				named({ own: template(N, S), exchanged: template(S, N) }),
+			),
+		).toEqual({
+			own: [],
+			exchanged: [
+				`the template writes ${N}, not ${S}.`,
+				`the template writes ${S}, not ${N}.`,
+			],
+		});
 	});
 
 	test("in another file, given the Refs", async () => {

@@ -83,6 +83,7 @@ const HOLDS_ITEMS: ReadonlySet<string> = new Set([
 	"header",
 	"hgroup",
 	"li",
+	"listing",
 	"main",
 	"menu",
 	"nav",
@@ -214,9 +215,8 @@ function strayIn(
 		return tag === "col" || tag === "template" ? null : ends(inside.length - 1);
 	if (isPart) {
 		if (current !== undefined && isTemplate(current)) return null;
-		const cell = last(["caption", "td", "th"], (e) =>
-			isHtml(e, "table", "template"),
-		);
+		// In a table in a cell, it would be in a part of that table, or in what is moved before it.
+		const cell = last(["caption", "td", "th"], isTemplate);
 		return cell === -1 ? { how: "drops", from: null } : ends(cell);
 	}
 

@@ -117,12 +117,11 @@ function distinct(states: State[]): State[] {
 	];
 }
 
-/** Whether a state is another with more elements open after the same ones. */
+/** Whether a state is another, or another with more elements open after the same ones. */
 function opensMore(state: State, other: State): boolean {
 	const rest = (s: State) => JSON.stringify([s.text, s.tail, s.lost]);
 	return (
 		rest(state) === rest(other) &&
-		state.open.length > other.open.length &&
 		JSON.stringify(state.open.slice(0, other.open.length)) ===
 			JSON.stringify(other.open)
 	);
@@ -150,9 +149,7 @@ function mayBeSame(a: string[], b: string[]): boolean {
 			result = match(i + 1, j) || (j < y.length && match(i, j + 1));
 		else if (y[j] === null)
 			result = match(i, j + 1) || (i < x.length && match(i + 1, j));
-		else
-			result =
-				i < x.length && j < y.length && x[i] === y[j] && match(i + 1, j + 1);
+		else result = x[i] === y[j] && match(i + 1, j + 1);
 		known.set(at, result);
 		return result;
 	};
@@ -418,22 +415,19 @@ function read(rendered: Rendered, isPage: boolean, found?: FoundElements) {
 	): Occurrence | null => {
 		const id = tag.attrs.find((a) => a.name === "id");
 		if (id === undefined || id.text === null) return null;
+		// A spread before its id may set the id the browser keeps.
+		if (marks.some((m) => isSpread(m) && m.at < id.start)) return null;
 		const site = siteOf(tag);
-		// An element written in the template: a spread before its id may set the id the
-		// browser keeps.
-		if (site !== undefined && marks.some((m) => isSpread(m) && m.at < id.start))
-			return null;
 		const value = idOf(tag, marks);
 		const { module, at } = writtenAt(site, value?.hole ?? ctx.hole);
 		const { positions } = compiledOf(module);
 		const lines =
-			site === undefined
-				? 0
-				: (linesToId(module, at) ??
-					clean.slice(tag.start, id.start).split("\n").length - 1);
+			linesToId(module, at) ??
+			clean.slice(tag.start, id.start).split("\n").length - 1;
 		const written = unquote(id.text);
-		// An id written in HTML: `&` may start a character reference, which this does not read.
-		if (value === null && written.includes("&")) {
+		// An id written in HTML, as one of a value is in the table: `&` may start a character
+		// reference, which this does not read.
+		if (written.includes("&")) {
 			pending.push({
 				module,
 				at,
@@ -543,13 +537,8 @@ function read(rendered: Rendered, isPage: boolean, found?: FoundElements) {
 		ctx: Walking,
 		read: Reads,
 	): State[] => {
-		// Markup not finished spans this part again: all of what renders any number of times.
-		const again = ({ tail }: State) =>
-			tail.some(([from, to]) => from >= item.from && to === item.to);
 		/** The states to go on in, by where in the part. */
-		const reading = new Map([
-			[item.from, before.flatMap((s) => (again(s) ? UNKNOWN : [s]))],
-		]);
+		const reading = new Map([[item.from, before]]);
 		const after: State[] = [];
 		while (reading.size > 0) {
 			const from = Math.min(...reading.keys());

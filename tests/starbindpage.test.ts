@@ -67,6 +67,19 @@ describe("what it reports", () => {
 		},
 	);
 
+	test("is by file, also where a page decides what is wrong in the first", async () => {
+		await write({
+			"src/components/Button.astro": OPEN,
+			"src/pages/index.astro": PAGE.replace("Open.astro", "Button.astro"),
+		});
+		await expect(build(configOf([starbind(), starbindpage()]))).rejects.toThrow(
+			errorOf([
+				...OPEN_REPORTS.map((r) => r.replace("Open.astro", "Button.astro")),
+				FORM_REPORT,
+			]),
+		);
+	});
+
 	test("fails `astro sync` as its process ends", async () => {
 		await sync(configOf([starbind(), starbindpage()]));
 		const written = stderrOf();
@@ -206,16 +219,10 @@ test("it needs starbind()", async () => {
 });
 
 describe("what starbind hands over", () => {
-	const OF_PAGE = [
-		"src/components/Form.astro",
-		"src/components/Open.astro",
-		"src/pages/index.astro",
-		"src/pages/index.astro",
-	];
 	const namesOf = (pages: RenderedPage[] | undefined) =>
 		pages?.map(({ name }) => name);
 
-	test("is what each template renders alone, a component with those it renders, and each page", async () => {
+	test("is what each component renders alone, and with those it renders, and each page", async () => {
 		await write({
 			"src/components/Both.astro": `---
 import Form from "./Form.astro";
@@ -229,13 +236,13 @@ import Form from "./Form.astro";
 		expect(handed.map(namesOf)).toEqual([
 			[
 				"src/components/Both.astro",
-				...OF_PAGE.slice(0, 3),
+				"src/components/Form.astro",
+				"src/components/Open.astro",
 				"src/components/Both.astro",
 				"src/pages/index.astro",
 			],
 		]);
 		expect(handed[0]?.map(({ isWhole }) => isWhole)).toEqual([
-			false,
 			false,
 			false,
 			false,
@@ -276,16 +283,12 @@ import Form from "./Form.astro";
 			"Both.astro",
 			"Form.astro",
 			"Open.astro",
-			"index.astro",
-			"other.astro",
 			"other.astro",
 			"index.astro",
 		]);
 		expect(await handedOf(() => remove("src/components/Both.astro"))).toEqual([
 			"Form.astro",
 			"Open.astro",
-			"index.astro",
-			"other.astro",
 			"other.astro",
 			"index.astro",
 		]);
@@ -293,6 +296,11 @@ import Form from "./Form.astro";
 			await handedOf(() =>
 				write({ "src/pages/other.astro": "---\nconst = ;\n---" }),
 			),
-		).toEqual(["Form.astro", "Open.astro", "index.astro", "index.astro"]);
+		).toEqual(["Form.astro", "Open.astro", "index.astro"]);
+		expect(
+			await handedOf(() =>
+				write({ "src/components/Form.astro": "---\nconst = ;\n---" }),
+			),
+		).toEqual(["Open.astro", "index.astro"]);
 	});
 });

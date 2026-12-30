@@ -181,6 +181,24 @@ describe("a button that names another element", () => {
 			["dialog modal"],
 			[],
 		],
+		...["hide-popover", "toggle-popover"].map(
+			(command): [string, string[], string[]] => [
+				`<button id="b" commandfor="plain" command="${command}">x</button>`,
+				[command],
+				[`1: command="${command}" has no popover to act on: ${NO_POPOVER}`],
+			],
+		),
+		[
+			`<button id="b" commandfor="plain" command="request-close">x</button>`,
+			[],
+			[`1: command="request-close" does nothing: ${NO_DIALOG("plain", 5)}`],
+		],
+		// An <input> has no commands.
+		[
+			`<form><input id="b" type="button" commandfor="dialog" command="open"></form>`,
+			[],
+			[],
+		],
 		// The command.
 		[
 			`<button id="b" commandfor="plain" command="--spin">x</button>`,
@@ -220,10 +238,29 @@ describe("a button that names another element", () => {
 		expect(await reported(source)).toEqual(problems);
 	});
 
-	test("an <input> of text is no button, nor is an element in SVG", async () => {
+	test("not an element in SVG after HTML not known in it, nor one whose popover is not known", async () => {
 		expect(
 			await reported(
-				`<form><input popovertarget="plain"><input type={Astro.props.t} popovertarget="plain"><svg><button popovertarget="plain" /></svg></form>${TARGETS}`,
+				`<svg><Fragment set:html={Astro.props.html} /><button popovertarget="plain" /></svg>${TARGETS}`,
+			),
+		).toEqual([]);
+		expect(
+			await reported(
+				`<button popovertarget="p">x</button><my-el id="p" popover={Astro.props.open}></my-el>`,
+			),
+		).toEqual([]);
+	});
+
+	test("a command on a button that has nothing else", async () => {
+		expect(await reported(`<button command="show-modal">x</button>`)).toEqual([
+			"1: command on <button> does nothing without a commandfor. Add one, with the id of the element the command is for.",
+		]);
+	});
+
+	test("an <input> of text is no button, nor is an element in SVG, nor another with the type of one", async () => {
+		expect(
+			await reported(
+				`<form><div type="button" popovertarget="plain"></div><input popovertarget="plain"><input type="submits" popovertarget="plain"><input type="my-submit" popovertarget="plain"><input type={Astro.props.t} popovertarget="plain"><svg><button popovertarget="plain" /></svg></form>${TARGETS}`,
 			),
 		).toEqual([]);
 	});
@@ -250,6 +287,14 @@ const { type, id, form, popover, rest } = Astro.props;
 <div id="spread" {...rest}></div>
 <div id={id}></div>
 ${TARGETS}`),
+		).toEqual([]);
+	});
+
+	test("an attribute with a `&`, which may start a character reference", async () => {
+		expect(
+			await reported(
+				`<button commandfor="plain" command="&#45;-spin">x</button>\n${TARGETS}`,
+			),
 		).toEqual([]);
 	});
 
@@ -315,6 +360,30 @@ const Box = "div";
 			["a component not known", "<Astro.props.C />"],
 		])("which one may in a page with %s", async (_, unknown) => {
 			expect(await reported(`${MAYBE}\n${unknown}`)).toEqual([]);
+		});
+
+		test("but one that always renders is certain in any page, and in a component", async () => {
+			const NAMES = `<button popovertarget="a">x</button>`;
+			const UNKNOWN = "<p>{Astro.props.t}</p>";
+			for (const always of [
+				`<div id="a"></div>`,
+				`{true && <div id="a"></div>}`,
+			]) {
+				const source = `${NAMES}\n${always}${UNKNOWN}`;
+				expect(await reported(source), always).toEqual([`1: ${WRONG}`]);
+				expect(await astro.references({ "A.astro": source }), always).toEqual([
+					`1: ${WRONG.replace("page.astro", "A.astro")}`,
+				]);
+			}
+			for (const maybe of [
+				`{Astro.props.items.map(() => <div id="a"></div>)}`,
+				`{Astro.props.a ? <div id="a"></div> : <p></p>}`,
+				// It is text where the <textarea> renders.
+				`{Astro.props.a && <Fragment set:html="<textarea>" />}<div id="a"></div>`,
+			])
+				expect(await reported(`${NAMES}\n${maybe}${UNKNOWN}`), maybe).toEqual(
+					[],
+				);
 		});
 
 		/** A page with a component whose elements are not read where its tag is. */
@@ -406,10 +475,9 @@ test("one in a <template> names one in it, or in the page, but none of another <
 	const IN_ONE = `<template><button form="f" popovertarget="p">x</button></template>`;
 	const OTHERS = `<form id="f"></form><p id="p"></p>`;
 	const NO_POPOVER_ON = `popovertarget="p" does nothing: <p id="p"> at page.astro:2 has no popover attribute. Add popover to it.`;
-	// The form is made for certain only once the page is read: it is in no other.
 	expect(await reported(`${IN_ONE}\n${OTHERS}`)).toEqual([
-		`1: ${NO_POPOVER_ON}`,
 		`1: ${IN_FORM("popovertarget")}`,
+		`1: ${NO_POPOVER_ON}`,
 	]);
 	expect(await reported(`${IN_ONE}\n<template>${OTHERS}</template>`)).toEqual(
 		[],
@@ -420,6 +488,12 @@ test("one in a <template> names one in it, or in the page, but none of another <
 			`${IN_ONE}\n${OTHERS}<template><p id="p" popover></p></template>`,
 		),
 	).toEqual([`1: ${IN_FORM("popovertarget")}`]);
+	// One outside names none inside.
+	expect(
+		await reported(
+			`<button popovertarget="p">x</button>\n${OTHERS}<template><p id="p" popover></p></template>`,
+		),
+	).toEqual([`1: ${NO_POPOVER_ON}`]);
 });
 
 describe("an element that names another", () => {
@@ -435,7 +509,18 @@ describe("an element that names another", () => {
 
 	test.each<[html: string, names: string[], problems: string[]]>([
 		[`<label id="b" for="a">x</label><input id="a">`, ["a"], []],
-		[`<label id="b" for="a">x</label><select id="a"></select>`, ["a"], []],
+		...["button", "meter", "output", "progress", "select", "textarea"].map(
+			(tag): [string, string[], string[]] => [
+				`<label id="b" for="a">x</label><${tag} id="a"></${tag}>`,
+				["a"],
+				[],
+			],
+		),
+		[
+			`<label id="b" for="a">x</label><button id="a" type="hidden"></button>`,
+			["a"],
+			[],
+		],
 		[
 			`<label id="b" for="a">x</label><div id="a"></div>`,
 			[],
@@ -467,6 +552,15 @@ describe("an element that names another", () => {
 				'1: form="f" leaves <input> in no form: <div id="f"> at page.astro:1 is no <form>. Name one.',
 			],
 		],
+		...["button", "fieldset", "object", "output", "select", "textarea"].map(
+			(tag): [string, string[], string[]] => [
+				`<div id="f"></div><form id="g"><${tag} id="b" form="f"></${tag}></form>`,
+				[],
+				[
+					`1: form="f" leaves <${tag}> in no form: <div id="f"> at page.astro:1 is no <form>. Name one.`,
+				],
+			],
+		),
 		[`<input id="b" list="l"><datalist id="l"></datalist>`, ["l"], []],
 		[
 			`<input id="b" list="l"><ul id="l"></ul>`,
@@ -488,9 +582,11 @@ describe("an element that names another", () => {
 <button commandfor="a" command="--b">x</button>
 <label for="a">x</label>
 <input form="a" list="b">
-<p aria-labelledby=" a  p " aria-describedby="b" id="p"></p>
-<table><tr><td headers="a">x</td></tr></table>
-<svg aria-labelledby="a"></svg>`),
+<p aria-labelledby=" a  p " aria-describedby="p b" id="p"></p>
+<table><tr><td headers="p a">x</td></tr></table>
+<svg aria-labelledby="a"></svg>
+<input type="button" popovertarget="a">
+<table><tr><th headers="a">x</th></tr></table>`),
 		).toEqual([
 			`warning 1: ${NONE("popovertarget", "button", "a")}`,
 			`warning 2: ${NONE("commandfor", "button", "a")}`,
@@ -501,6 +597,8 @@ describe("an element that names another", () => {
 			`warning 5: ${NONE("aria-describedby", "p", "b")}`,
 			`warning 6: ${NONE("headers", "td", "a")}`,
 			`warning 7: ${NONE("aria-labelledby", "svg", "a")}`,
+			`warning 8: ${NONE("popovertarget", "input", "a")}`,
+			`warning 9: ${NONE("headers", "th", "a")}`,
 		]);
 	});
 

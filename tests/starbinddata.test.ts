@@ -109,6 +109,8 @@ describe("what starbind hands over", () => {
 			await next(() => write({ [client]: "export const a = 1;" })),
 		).toEqual(ALL);
 		expect(await next(() => remove(client))).toEqual(ALL);
+		for (const file of ["src/a.mts", "src/a.cjs"])
+			expect(await next(() => write({ [file]: "" }))).toEqual(ALL);
 		expect(
 			await next(() => write({ "src/components/B.astro": "<b></b>" })),
 		).toEqual(["src/components/B.astro", ...ALL]);
@@ -125,7 +127,12 @@ describe("what starbind hands over", () => {
 		const handed: Written[][] = [];
 		const server = await astroDev([starbind(), starbinddata(), kept(handed)]);
 		const before = handed.length;
-		await write({ "src/a.css": "p {}", "src/a.md": "a", "src/a.vue": "" });
+		await write({
+			"src/a.css": "p {}",
+			"src/a.json5": "{}",
+			"src/a.md": "a",
+			"src/a.vue": "",
+		});
 		await settled();
 		await checksEnded(server);
 		expect(handed).toHaveLength(before);
@@ -272,12 +279,10 @@ describe("what the project lacks stops Astro as it has its config", () => {
 		"%s",
 		async (name) => {
 			await rm(path.join(project.root, "node_modules", name));
-			await expect(build(both())).rejects.toThrow(
-				`[starbinddata] ${DEPENDENCIES}`,
-			);
-			await expect(sync(both())).rejects.toThrow(
-				`[starbinddata] ${DEPENDENCIES}`,
-			);
+			// `toThrow` takes one that rejects with `undefined` too.
+			const message = `[starbinddata] ${DEPENDENCIES}`;
+			await expect(build(both())).rejects.toMatchObject({ message });
+			await expect(sync(both())).rejects.toMatchObject({ message });
 		},
 	);
 
@@ -552,6 +557,20 @@ describe("what it reports", () => {
 			expect(written).toEqual([`[WARN] [starbinddata] ${A}\n`]);
 		});
 
+		test("the dev server hands over nothing after a change of a script, which is not read", async () => {
+			const handed: Written[][] = [];
+			const server = await astroDev([
+				starbind(),
+				starbinddata({ types: false }),
+				kept(handed),
+			]);
+			const before = handed.length;
+			await write({ "src/scripts/client.ts": "export {};" });
+			await settled();
+			await checksEnded(server);
+			expect(handed).toHaveLength(before);
+		});
+
 		test("starbind() is needed all the same", async () => {
 			await expect(
 				build(configOf([starbinddata({ types: false })])),
@@ -689,6 +708,25 @@ console.log(untyped, other, date);
 		},
 	);
 
+	test.each(["scriptEnd", "unsupported", "any", "mismatch"] as const)(
+		"all of the types but types.%s",
+		async (option) => {
+			const types = {
+				scriptEnd: false,
+				unsupported: false,
+				any: false,
+				mismatch: false,
+			};
+			expect(
+				await reported({
+					types: { ...types, [option]: true },
+					dataAttributes: false,
+					defineVars: false,
+				}),
+			).toEqual(LINES[option]);
+		},
+	);
+
 	test("each of the types: it needs no TypeScript then, as with `types: false`", async () => {
 		await rm(path.join(project.root, "node_modules/typescript"));
 		const types = {
@@ -787,7 +825,10 @@ console.log(prices);
 		);
 		const config = () => configOf([starbind(), starbinddata(), throwing]);
 		const started = processes();
-		await expect(build(config())).rejects.toThrow("the check throws");
+		await expect(build(config())).rejects.toMatchObject({
+			message: expect.stringContaining("TypeScript failed: the check throws"),
+			cause: { message: "the check throws" },
+		});
 		expect(started.length).toBeGreaterThan(0);
 		expect(run(started)).toBe(0);
 		await sync(config());

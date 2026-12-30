@@ -46,7 +46,7 @@ export interface RenderedPage {
 
 /**
  * The name of a Vite plugin whose `api` (`Receiver`) starbind hands what renders, after each check:
- * the templates on their own, then with their components, then the pages.
+ * the components on their own, then with those they render, then the pages.
  */
 export const PAGE_RECEIVER = "vite-plugin-starbindpage";
 
@@ -220,7 +220,7 @@ function* wrongInNames(
 		const text = attributes.get(attribute);
 		if (!text || (tags !== null && !(isHtml && tags.includes(tag)))) continue;
 		const ids = LISTS.includes(attribute)
-			? text.split(/[\t\n\f\r ]+/).filter((id) => id !== "")
+			? text.split(/[\t\n\f\r ]/).filter((id) => id !== "")
 			: [text];
 		for (const id of ids)
 			if (isMissing(id))
