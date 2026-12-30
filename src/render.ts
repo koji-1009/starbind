@@ -52,6 +52,7 @@ export interface Context {
 	page: boolean | "component";
 	/** The files of the components rendering, outermost first. */
 	ancestry: string[];
+	/** Null but for a page. */
 	route: Route | null;
 }
 const context = new AsyncLocalStorage<Context>();
@@ -73,7 +74,6 @@ export interface RenderedId {
 interface Frame {
 	hole: number;
 	assignment: Map<number, boolean>;
-	used: Set<number>;
 	fork: number | undefined;
 	/** Whether a call runs that is not known, whichever way the tests in it go: none is forked on. */
 	calls: boolean;
@@ -215,7 +215,6 @@ export class Renderer {
 
 	/** Puts the marks and the helpers into the code of an `.astro` module. */
 	#instrument(module: Module, scope: object) {
-		Object.defineProperty(scope, "$$scope", { value: scope });
 		this.#scopes.set(module, scope);
 		if (module.template === null) return;
 		const { sites, holes, json, pieces } = this;
@@ -274,19 +273,17 @@ export class Renderer {
 
 	/**
 	 * The values each way the tests not known of a hole may go gives, or null where not known, with
-	 * whether text not known is in them; and those tests, by where they end. `isEmptyOrUnknown`:
-	 * whether each way gives nothing that renders, or what is not known, which may be nothing: after
-	 * one that is not known, the others say no more.
+	 * whether text not known is in them; and those tests, by where they end. After one that is not
+	 * known, which may be anything, the others say no more.
 	 */
-	#worlds(k: number, fn: () => unknown, isEmptyOrUnknown = false) {
+	#worlds(k: number, fn: () => unknown) {
 		const worlds: ({ value: unknown; text: boolean } | null)[] = [];
-		const forked: number[] = [];
+		const forked = new Set<number>();
 		const visit = (assignment: Map<number, boolean>) => {
-			if (isEmptyOrUnknown && worlds.includes(null)) return;
+			if (worlds.includes(null)) return;
 			const frame: Frame = {
 				hole: k,
 				assignment,
-				used: new Set(),
 				fork: undefined,
 				calls: false,
 				together: false,
@@ -301,13 +298,13 @@ export class Renderer {
 			this.#frames.pop();
 			const t = frame.fork;
 			if (t === undefined) return void worlds.push(outcome);
-			if (!forked.includes(t)) forked.push(t);
+			forked.add(t);
 			const { first } = (this.holes[k] as Hole).tests.get(t) as Test;
 			visit(new Map(assignment).set(t, first));
 			visit(new Map(assignment).set(t, !first));
 		};
 		visit(new Map());
-		return { worlds, forked };
+		return { worlds, forked: [...forked] };
 	}
 
 	/**
@@ -318,7 +315,6 @@ export class Renderer {
 		const parts = await Promise.all(
 			templates.map(async ({ node, shadowed }) => {
 				const inner = Object.create(scope);
-				Object.defineProperty(inner, "$$scope", { value: inner });
 				// Astro passes a slot's function the request, which the scope has.
 				for (const name of shadowed.filter((n) => n !== REQUEST))
 					Object.defineProperty(inner, name, { get: unknown, set: unknown });
@@ -353,19 +349,11 @@ export class Renderer {
 	}
 
 	readonly #helpers = {
-		/** `passed`: for an array that may have no item, the functions each item goes through. */
-		hole: (
-			k: number,
-			fn: (() => unknown) | null,
-			scope: object,
-			passed?: () => unknown[],
-		) => {
+		hole: (k: number, fn: (() => unknown) | null, scope: object) => {
 			const hole = this.holes[k] as Hole;
 			const place = this.realm.waits.place();
 			const { worlds, forked } =
-				fn === null
-					? { worlds: [null], forked: [] }
-					: this.#worlds(k, fn, passed && isAnyUnknown(passed));
+				fn === null ? { worlds: [null], forked: [] } : this.#worlds(k, fn);
 			const rendered = worlds.map(
 				(w) => w && this.#renderValue(w.value, place),
 			);
@@ -402,14 +390,12 @@ export class Renderer {
 		test: (t: number, isText: (() => boolean) | null, fn: () => unknown) => {
 			const frame = this.#frames.at(-1) as Frame;
 			return attempt(fn, () => {
-				if (frame.calls || frame.used.has(t) || frame.fork !== undefined)
-					unknown();
+				if (frame.calls || frame.fork !== undefined) unknown();
 				const forced = frame.assignment.get(t);
 				if (forced === undefined) {
 					frame.fork = t;
 					unknown();
 				}
-				frame.used.add(t);
 				if (!forced) return null;
 				return isText?.() ? TEXT : opaque({});
 			});
@@ -455,12 +441,11 @@ export class Renderer {
 			k: number,
 			fn: () => unknown,
 			scope: object,
-			passed?: () => unknown[],
 			still: (() => unknown)[] = [],
 		) =>
 			(this.#frames.at(-1) as Frame).together || !this.#isStill(still)
 				? fn()
-				: this.#helpers.hole(k, fn, scope, passed),
+				: this.#helpers.hole(k, fn, scope),
 		/** The `Boolean` an array's items are filtered by; not known if it is the template's own. */
 		boolean: (read: () => unknown) =>
 			read() === this.realm.helpers.Boolean ? Boolean : unknown(),
@@ -550,9 +535,9 @@ export class Renderer {
 					value: this.#views.get(values[i] as object) ?? values[i],
 				});
 			this.#patch(values[0] as Record<string, unknown>);
-			if (ctx.page && ctx.ancestry.length > 0)
-				for (const prop of Object.values(values[1] as object))
-					this.#knowAll(prop);
+			// None but of a component a page renders.
+			for (const prop of Object.values(values[1] as object))
+				this.#knowAll(prop);
 			const inner = { ...ctx, ancestry: [...ctx.ancestry, module.file] };
 			return context.run(inner, async () => {
 				const last = statements.at(-1) as Node;
@@ -617,7 +602,6 @@ export class Renderer {
 		seen.add(value);
 		return attempt(
 			() => {
-				if (this.#known.has(value as object)) return [value];
 				const prototype = Object.getPrototypeOf(value);
 				return Array.isArray(value) ||
 					(prototype && Object.getPrototypeOf(prototype) === null)
@@ -641,14 +625,14 @@ export class Renderer {
 			const { props, self, ...page } = create.apply(result, args) as {
 				props: unknown;
 				self: unknown;
-				slots: { render(name: unknown, args?: unknown): unknown };
+				slots: { render(name: unknown): unknown };
 			};
 			const { slots } = page;
 			const render = slots.render.bind(slots);
-			// Astro renders a slot given what is not an array as given none, and warns of it.
+			// What it is given with the name is for a function in the slot, whose call is not known;
+			// Astro warns of what is not an array.
 			Object.defineProperty(slots, "render", {
-				value: (name: unknown, args: unknown) =>
-					render(name, Array.isArray(args) ? args : []),
+				value: (name: unknown) => render(name),
 			});
 			// As in a page, where the rest is of the page's, not the object's own.
 			const astro = Object.assign(Object.create(page), { props, self });
@@ -656,7 +640,7 @@ export class Renderer {
 			const known: Record<PropertyKey, unknown> = {
 				// The runtime names its own version.
 				generator: GENERATOR,
-				...(ctx.page ? ctx.route : {}),
+				...ctx.route,
 				...(ctx.ancestry.length === 1 ? { props: opaque({}) } : {}),
 				...(!ctx.page || (ctx.page === "component" && ctx.ancestry.length === 1)
 					? { slots: opaque({}) }
@@ -689,11 +673,6 @@ export class Renderer {
 		];
 		return {
 			...namespace,
-			render: (...args: never[]) => {
-				const template = real.render(...args) as object;
-				this.#known.add(template);
-				return template;
-			},
 			// Without what it adds to the page's head (`server:defer`, `transition:*`), which Astro would
 			// run it for before the page, outside the tag that renders it.
 			createComponent: (factory: never, file: never) => {

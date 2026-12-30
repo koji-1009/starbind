@@ -139,11 +139,14 @@ import named from "./function";
 import { NOWHERE } from "./missing";
 import * as ONE from "./class";
 import * as TWO from "./class";
+import * as path from "node:path";
+import * as again from "node:path";
 ---
 <p id={Named.id}></p>
 <p id={typeof named}></p>
 <p id={NOWHERE}></p>
-<p id={\`same-\${ONE === TWO}\`}></p>`,
+<p id={\`same-\${ONE === TWO}\`}></p>
+<p id={\`path-\${path === again}\`}></p>`,
 			modules,
 		);
 		expect(ids(parsed)).toEqual([
@@ -151,6 +154,7 @@ import * as TWO from "./class";
 			["function", "function"],
 			["NOWHERE", "{NOWHERE}"],
 			["sameTrue", "same-true"],
+			["pathTrue", "path-true"],
 		]);
 	});
 
@@ -590,6 +594,48 @@ describe("Vite plugins", () => {
 		}
 	});
 
+	test("a module a Vite plugin gives, with its map, by the name of an `.astro` file with a query is not read as a template", async () => {
+		const code = `export const IDS = { a: "a" }; export const B = "b";`;
+		const queried = await project({
+			vite: {
+				plugins: [
+					{
+						name: "queried",
+						enforce: "pre",
+						resolveId: (id) => (id.endsWith("?raw&ids") ? id : null),
+						load: (id) =>
+							id.endsWith("?raw&ids")
+								? {
+										code,
+										map: {
+											version: 3,
+											names: [],
+											sources: ["ids.js"],
+											sourcesContent: [code],
+											mappings: "AAAA",
+										},
+									}
+								: null,
+					},
+				],
+			},
+		});
+		try {
+			expect(
+				ids(
+					await queried.parse(
+						`---\nimport { IDS, B } from "/src/Ids.astro?raw&ids";\n---\n<p id={IDS.a}></p><p id={B}></p>`,
+					),
+				),
+			).toEqual([
+				["IDSA", "{IDSA}"],
+				["b", "b"],
+			]);
+		} finally {
+			await queried.close();
+		}
+	});
+
 	test("a Vite plugin that puts an import before those Astro's compile wrote, as Starlight's does, changes nothing", async () => {
 		const importing = await project({
 			vite: {
@@ -840,9 +886,11 @@ const { V } = await import("./waits.ts");
 <p id={V}></p>`,
 					{
 						...GATE,
-						"waits.ts": `import { gate } from "./gate.ts";\nexport const V = await gate.promise;`,
+						// The wait of `V` begins before that of `never`, whichever module Vite gives first.
+						"begun.ts": `export const begun = Object.freeze(Promise.withResolvers<void>());`,
+						"waits.ts": `import { gate } from "./gate.ts";\nimport { begun } from "./begun.ts";\nexport const V = await (begun.resolve(), gate.promise);`,
 						"settles.ts": `import { gate } from "./gate.ts";\nimport { K } from "./z.ts";\ngate.resolve(K);`,
-						"z.ts": `const never = await Promise.race([]);\nexport const K = "k";`,
+						"z.ts": `import { begun } from "./begun.ts";\nawait begun.promise;\nconst never = await Promise.race([]);\nexport const K = "k";`,
 					},
 				),
 			).toEqual(["k"]);

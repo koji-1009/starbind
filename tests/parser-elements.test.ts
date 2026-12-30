@@ -287,6 +287,22 @@ describe("HTML, SVG and MathML", () => {
 			["inSvg", [dom("font", "svg")], false],
 			["endsSvg", [dom("font")], false],
 		]);
+		// It is of its own element alone, not of one after it, finished in the same HTML or not.
+		expect(
+			(
+				await parse(
+					`<svg><Fragment set:html="<font " />><g color={c}></g><a id="in-svg"></a></svg>`,
+				)
+			).bindings.map((b) => b.domTypes),
+		).toEqual([[dom("a", "svg")]]);
+		const each = (write: (i: number) => string) =>
+			Array.from({ length: 9 }, (_, i) => write(i)).join("");
+		const { bindings } = await parse(
+			`${each(() => "<p color={c}></p>")}<svg>${each((i) => `<font id={"in-" + ${i}}></font>`)}</svg>`,
+		);
+		expect(bindings.map((b) => b.domTypes)).toEqual(
+			Array(9).fill([dom("font", "svg")]),
+		);
 	});
 
 	test("only HTML elements hold their content as text or out of the document: in SVG, <textarea>, <title> and <template> are elements", async () => {

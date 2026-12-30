@@ -144,6 +144,7 @@ const ON = true;
 <p set:html={a && "<i>known</i>"}></p>
 {(ON, b && <p id="last"></p>)}
 {((a && b) || (b && a)) && ((a && <p id="either"></p>) || <i id="either"></i>)}
+{(a || ON) ? <p id="always-on"></p> : <i id="never"></i>}
 <b id="after"></b>`);
 		expect(parsed.bindings.map((b) => [b.propName, b.isNullable])).toEqual([
 			["item", true],
@@ -152,6 +153,7 @@ const ON = true;
 			["always", false],
 			["last", true],
 			["either", true],
+			["alwaysOn", false],
 			["after", false],
 		]);
 	});
@@ -202,6 +204,39 @@ const order = () => 0;
 			["known", false],
 			["after", false],
 		]);
+	});
+
+	test("a call with a test in it is not known for a function that it calls whichever way the test goes, and only for one", async () => {
+		for (const [call, expected] of [
+			// It calls none: the array has no item, or the method compares its items.
+			[`[...(a ? [] : [])].some(fn)`, [["no", false]]],
+			[`[a ? fn : fn].includes(fn)`, [["yes", false]]],
+			[
+				`[a ? 1 : 2].some(fn)`,
+				[
+					["yes", true],
+					["no", true],
+				],
+			],
+		] as const)
+			expect(
+				await bound(
+					`{${call} ? <p id="yes"></p> : <p id="no"></p>}`,
+					`const { a } = Astro.props;
+const fn = () => true;`,
+				),
+				call,
+			).toEqual(expected);
+	});
+
+	test("a call of what may change something, with a test in it, is known where what it gives is", async () => {
+		for (const call of [
+			`[a ? "x" : "y", String.raw\`z\`].join("")`,
+			`Object.values([a ? "x" : "y", String.raw\`z\`])`,
+		])
+			expect(await bound(`{${call}}<b id="after"></b>`), call).toEqual([
+				["after", false],
+			]);
 	});
 
 	test("what a comma gives is its last expression, read as it is on its own", async () => {
@@ -330,14 +365,25 @@ const cx = (...names) => names.join(" ");`,
 			).toEqual([["x", false]]);
 	});
 
-	test("many tests in one `{…}` are read in time in proportion to them, each way each goes: in an array, one filtered, joined or mapped, and in a call not known", async () => {
+	test("an item with no test in it, and the last, leave the others apart, whatever they call", async () => {
+		const each = `a ? <p id="each"></p> : <i id="each"></i>`;
+		for (const items of [
+			`${each}, b && f[0]()`,
+			`String.raw\`z\`, ${each}, f[0]()`,
+		])
+			expect(await bound(`{[${items}]}`), items).toEqual([["each", false]]);
+	});
+
+	test("many tests in one `{…}` are read in time in proportion to them, each way each goes: in text, in an array, one filtered, joined or mapped, and in a call not known", async () => {
 		const each = (write: (i: number) => string) =>
 			Array.from({ length: 40 }, (_, i) => write(i)).join(", ");
 		const texts = each((i) => `f.c${i} && "c${i}"`);
 		const items = each((i) => `f.c${i} && <p id="p${i}"></p>`);
 		const spreads = each((i) => `...(f.c${i} ? [<p id="p${i}"></p>] : [])`);
 		const all = Array.from({ length: 40 }, (_, i) => [`p${i}`, true]);
+		const text = Array.from({ length: 40 }, (_, i) => `\${f.c${i} ? 1 : 2}`);
 		for (const [source, bound, after] of [
+			[`{\`${text.join(" ")}\`}`, [], false],
 			[`{[${items}]}`, all, false],
 			[`{[${items}].filter(Boolean)}`, all, false],
 			[`{[${spreads}]}`, all, false],
@@ -458,6 +504,11 @@ ${source}<b id="after"></b>`,
 				`[[a && Object.assign(globalThis, { y: 1 })].join(), globalThis.y === 1 && <p id="x"></p>]`,
 				[["x", true]],
 			],
+			// What a tag may change.
+			[
+				`[a && globalThis.p.push\`k\`, globalThis.p.length === 1 && <p id="x"></p>]`,
+				[["x", true]],
+			],
 			// What an object made may change.
 			[
 				`[a && new Set([1]).forEach((x) => Object.assign(globalThis, { i: x })), globalThis.i === 1 && <p id="x"></p>]`,
@@ -468,6 +519,14 @@ ${source}<b id="after"></b>`,
 				[["x", true]],
 			],
 			// What a function, or a method, it is passed or called on changes.
+			...[
+				`[globalThis.d].forEach(Object.freeze), Object.isFrozen(globalThis.d)`,
+				`[globalThis.d].forEach(b ? Object.freeze : Object.freeze), Object.isFrozen(globalThis.d)`,
+				`[{ k: 2 }, globalThis.d].sort(Object.assign), globalThis.d.k === 2`,
+			].map(
+				(items) =>
+					[`[a && ${items} && <p id="x"></p>]`, [["x", true]]] as const,
+			),
 			...[
 				`[1, 2].sort(hit)`,
 				`"a b".split(" ").sort(hit)`,
@@ -502,6 +561,8 @@ const { a, b, f } = Astro.props;
 const hit = () => ((globalThis.hits = 1), 0);
 const COUNTER = Object.freeze({ hit });
 globalThis.d = { k: 1 };
+globalThis.p = [];
+for (const name of "eijklmorstvwyz") globalThis[name] = 0;
 ---
 {${source}}`);
 			expect(
@@ -563,6 +624,7 @@ const pick = () => Array;
 			`[a && new Date(f).getFullYear(), f].join(" ")`,
 			`[new Counter(), f].join(" ")`,
 			`[count(), f].filter(Boolean).join(" ")`,
+			`[f.list[0](), f].join(" ")`,
 		]) {
 			const parsed = await parse(`---
 const { a, f } = Astro.props;
@@ -617,6 +679,13 @@ const Boolean = (x) => ${own};
 				["after", true],
 			]);
 		}
+		// One of JavaScript's by that name: it reads each item, not what stands for it.
+		expect(
+			await bound(
+				`{[[<p id="p"></p>]].filter(Boolean)}`,
+				"const Boolean = Object.freeze(Array.isArray);",
+			),
+		).toEqual([["p", true]]);
 	});
 });
 

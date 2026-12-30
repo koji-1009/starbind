@@ -500,6 +500,36 @@ const ARR = [, "hole"] as const;
 		]);
 	});
 
+	test("what a pattern takes of a value not known is not known, each name of it; a class, a rest or text written `as const` as well", async () => {
+		const parsed = await parse(`---
+const { client: [one, two] } = Astro;
+const { it: { params: { ...params } } } = { it: Astro } as const;
+class Derived extends Astro.props.Base {}
+const { text } = { text: Astro.props.text } as const, label = \`\${Astro.props.label}-text\` as const;
+class Indexed { static readonly [key: string]: string; static readonly in = "indexed"; }
+const Named = class { static readonly own = this.name; }, last = "last";
+---
+<p id={\`one-\${one}\`}></p>
+<p id={\`two-\${two}\`}></p>
+<p id={\`params-\${params.x}\`}></p>
+{Derived ? <p id="derived"></p> : <p id="none"></p>}
+<p id={Indexed.in}></p>
+<p id={Named.own}></p>
+{label}<p id={last}></p>`);
+		expect(parsed.diagnostics).toEqual([]);
+		expect(parsed.bindings.map((b) => [idOf(b), b.isNullable])).toEqual([
+			// One of a value set at run time is looked for: there may be none.
+			["one-{one}", true],
+			["two-{two}", true],
+			["params-{paramsX}", true],
+			["derived", true],
+			["none", true],
+			["indexed", false],
+			["Named", false],
+			["last", false],
+		]);
+	});
+
 	test("a value bound to a name and bound again is the same value: an object or a function known as itself, a class with its `static readonly` properties", async () => {
 		const parsed = await parse(
 			`---
@@ -508,7 +538,10 @@ const A = {}, B = A;
 const C = A;
 class K { static readonly k = "kk"; }
 const L = K;
+const early = hoisted;
+function hoisted() {}
 ---
+<p id={\`early-\${early === hoisted}\`}></p>
 <p id={\`b-\${A === B}\`}></p>
 <p id={\`c-\${A === C}\`}></p>
 <p id={\`f-\${def === f}\`}></p>
@@ -516,6 +549,7 @@ const L = K;
 			{ "m.ts": "export function f() {}\nexport default f;\n" },
 		);
 		expect(ids(parsed)).toEqual([
+			["earlyTrue", "early-true"],
 			["bTrue", "b-true"],
 			["cTrue", "c-true"],
 			["fTrue", "f-true"],
@@ -974,17 +1008,22 @@ describe("less usual code", () => {
 				}),
 				value,
 			).toEqual([expected]);
+		// As written, or as TypeScript's own, which Vite's transform calls.
 		for (const source of [
 			`const dec = (x) => x;
 @dec class Ids { static readonly card = "c"; }`,
 			`const dec = (x, y) => undefined;
 class Ids { @dec static readonly card = "c"; }`,
 		])
-			expect(
-				await bound(`<p id={Ids.card}></p>`, `import { Ids } from "./ids";`, {
-					"ids.ts": `${source}\nexport { Ids };`,
-				}),
-				source,
-			).toEqual([["IdsCard", true]]);
+			for (const experimentalDecorators of [false, true])
+				expect(
+					await bound(`<p id={Ids.card}></p>`, `import { Ids } from "./ids";`, {
+						"ids.ts": `${source}\nexport { Ids };`,
+						"tsconfig.json": JSON.stringify({
+							compilerOptions: { experimentalDecorators },
+						}),
+					}),
+					source,
+				).toEqual([["IdsCard", true]]);
 	});
 });

@@ -91,10 +91,10 @@ export interface Tables {
 }
 
 /**
- * What reads a value: the `{…}`, which renders it, or a test: whether it is truthy, whether it is
- * `null` or `undefined`, or more; null for other code, in no test.
+ * What reads a value: the `{…}`, which renders it, or a test: whether it is truthy, or more; null
+ * for other code, in no test.
  */
-type Reads = "html" | "truth" | "nullish" | "more" | null;
+type Reads = "html" | "truth" | "more" | null;
 
 /**
  * The operators that may go each way where that is not known, by what is read of their value. That
@@ -105,7 +105,6 @@ type Reads = "html" | "truth" | "nullish" | "more" | null;
 const DECIDED: Record<NonNullable<Reads>, string[]> = {
 	html: ["&&", "||", "??"],
 	truth: ["&&", "||"],
-	nullish: ["||", "??"],
 	more: [],
 };
 
@@ -410,12 +409,9 @@ class Instrumenter {
 
 	/** Statements the realm runs, which binds their names: a `{…}` may write that of a `const`. */
 	#statements(statements: Node[]) {
-		for (const statement of statements)
-			for (const d of statement.type === "VariableDeclaration" &&
-			statement.kind === "const"
-				? (statement.declarations as Node[])
-				: [])
-				this.#constant(d);
+		for (const { kind, declarations } of statements)
+			if (kind === "const")
+				for (const d of declarations as Node[]) this.#constant(d);
 	}
 
 	/** Has the name of a `const` that may be text say so, where its value is not known. */
@@ -503,11 +499,10 @@ class Instrumenter {
 				json: this.#jsonIn(source(), shadowed),
 			});
 		// A value a hole awaits is the request's: the hole is not known.
-		const isAwaited = this.#awaits(e);
-		if (isAwaited)
+		if (this.#awaits(e))
 			this.#edits.replace(e.start, e.end, `$sb.hole(${k},null,$$scope)`);
 		else this.#edits.wrap(e.start, e.end, `$sb.hole(${k},()=>(`, "),$$scope)");
-		this.#put(e, hole, shadowed, isAwaited ? null : "html");
+		this.#put(e, hole, shadowed, "html");
 	}
 
 	/** Visits the code from outside in, each node given what it is in. */
@@ -575,7 +570,7 @@ class Instrumenter {
 		}
 		const text = reads === "html" ? textIf(test) : "null";
 		this.#guard(test, `$sb.test(${test.end},${text},`);
-		this.#put(test, inHole, shadowed, operator === "??" ? "nullish" : "truth");
+		this.#put(test, inHole, shadowed, operator === "??" ? "more" : "truth");
 		for (let hole: Hole | null = inHole; hole; hole = hole.outer)
 			hole.tests.set(test.end, {
 				test,
@@ -616,15 +611,13 @@ class Instrumenter {
 			return;
 		const still = this.#code.stillIf([node]);
 		if (!still) return;
-		const passed =
-			reads === "html" ? this.#code.functionsOf(passedTo(node) ?? []) : null;
-		if (passed) {
+		if (reads === "html" && this.#code.functionsOf(passedTo(node) ?? [])) {
 			const { k, hole } = this.#itemHole(inHole);
 			this.#edits.wrap(
 				node.start,
 				node.end,
 				`$sb.inner(${k},()=>(`,
-				`),$$scope,${passed},${still})`,
+				`),$$scope,${still})`,
 			);
 			this.#put(node, hole, shadowed);
 			return;
@@ -636,8 +629,7 @@ class Instrumenter {
 				(item) => item && item.type !== "SpreadElement",
 			);
 		const functions = this.#code.functionsOf([
-			// One written where it is called runs as it is written.
-			...(isFunction(called) ? [] : [called]),
+			called,
 			...(hasItem && CALLS.test(method.name) ? args.slice(0, 1) : []),
 		]);
 		if (functions)
@@ -654,8 +646,6 @@ class Instrumenter {
 		if (!this.#code.run.includes(node)) return;
 		for (let hole = inHole; hole; hole = hole.outer)
 			hole.nested.push({ node, shadowed });
-		// The templates and tests in it are those of its own `{…}`.
-		this.#put(node, null, shadowed);
 		const quasi = node.quasi as Node;
 		for (const q of quasi.quasis as Node[])
 			for (const m of this.#edits.code
@@ -682,13 +672,12 @@ class Instrumenter {
 		const still = this.#code.stillIf(
 			items.slice(0, -1).filter((i) => this.#code.hasTest(i)),
 		);
-		if (around.inHole && still !== "[]")
-			this.#edits.wrap(
-				node.start,
-				node.end,
-				`$sb.array(${still},${isFiltered},()=>(`,
-				"))",
-			);
+		this.#edits.wrap(
+			node.start,
+			node.end,
+			`$sb.array(${still},${isFiltered},()=>(`,
+			"))",
+		);
 		for (const item of items) this.#item(item, around, isFiltered);
 	}
 

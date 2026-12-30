@@ -15,8 +15,7 @@ export const compiledOf = (module: Module) =>
 
 /**
  * The node of a type in the template that an offset of the code Astro's compile wrote was
- * compiled from: the one that starts where the map's segment at or before the offset points,
- * or after only the HTML whitespace there, which the compiler leaves out before an element.
+ * compiled from: the one that starts where the map's segment at or before the offset points.
  * The offset is of a `{…}` or in one, whose `${` has a segment.
  */
 export function sourceNode(
@@ -24,70 +23,25 @@ export function sourceNode(
 	codeAt: number,
 	type: keyof NonNullable<Module["template"]>,
 ): Node | null {
-	const { positions } = compiledOf(module);
-	const at = afterSpace(positions.source, positions.sourceOf(codeAt) as number);
+	const at = compiledOf(module).positions.segmentBefore(codeAt).source;
 	const nodes = (module.template as NonNullable<Module["template"]>)[type];
 	return nodes.find((n) => n.start === at) ?? null;
 }
 
-/** Where the HTML whitespace at `from` ends: the compiler leaves it out before an element. */
-function afterSpace(source: string, from: number): number {
-	const space = /[ \t\n\f\r]*/y;
-	space.lastIndex = from;
-	space.exec(source);
-	return space.lastIndex;
-}
-
 /**
- * Where a source opens an element with `open` (`<` and its name): at `from`, or after the
- * HTML whitespace there; else null, as for no `from`.
+ * Where an element the code Astro's compile wrote writes starts in the source, by the map: as many
+ * tags after where the segment before it points as the code has between them. The segment is the
+ * element's own; or the slot's object before the first element of a slot's function; or, in markup
+ * Astro renders as written (`is:raw`), which the map does not place, one before that markup.
+ * Undefined if there are not so many, where a Vite plugin changed the source and gave no map.
  */
-function opensAt(
-	source: string,
-	from: number | null | undefined,
-	open: string,
-): number | null {
-	if (from == null) return null;
-	const at = afterSpace(source, from);
-	const end = at + open.length;
-	// The source writes `{` after a name for an attribute.
-	return source.startsWith(open, at) &&
-		/^[\s/>{]/.test(source.slice(end, end + 1))
-		? at
-		: null;
-}
-
-/**
- * Where an element the code Astro's compile wrote writes starts in the source, by the map:
- * where the segment on its line at or before its `<` points; null if the source does not open
- * it there.
- */
-export function sourceElement({ module, at }: Site): number | null {
+export function sourceElement({ module, at }: Site): number | undefined {
 	const { code, positions } = compiledOf(module);
-	const { source } = positions;
-	// The code writes `${` after a name for an attribute.
-	const name = /<[^\s/>$]*/y;
-	name.lastIndex = at;
-	const open = (name.exec(code) as RegExpExecArray)[0];
-	/**
-	 * Markup Astro renders as written (`is:raw`), which the map does not place, is the text of
-	 * the source but for line ends, which the compiler makes LF, and the characters it escapes
-	 * (`` ` ``, `${`, `\`): the element is as many tags after where the segment before it points.
-	 */
-	const copied = () => {
-		const segment = positions.segmentBefore(at);
-		const tag = /<[A-Za-z]/g;
-		const before = [...code.slice(segment.code, at).matchAll(tag)].length;
-		return [...source.matchAll(tag)].filter((m) => m.index >= segment.source)[
-			before
-		]?.index;
-	};
-	// For the first element of a slot's function, the segment is the slot's object before it,
-	// which only its own code follows.
-	return (
-		opensAt(source, positions.sourceOf(at), open) ??
-		opensAt(source, copied(), open)
-	);
+	const segment = positions.segmentBefore(at);
+	const tag = /<[A-Za-z]/g;
+	const before = [...code.slice(segment.code, at).matchAll(tag)].length;
+	tag.lastIndex = segment.source;
+	return [...positions.source.matchAll(tag)][before]?.index;
 }
 
 /**

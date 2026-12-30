@@ -222,7 +222,7 @@ export class TemplateCode {
 				// It may be the body of the function around it: `(a) => (b) => …`.
 				this.#bodies.filter((b) => b !== fn.body && b !== fn),
 			).flatMap((n) =>
-				n.type === "CatchClause" && n.param
+				n.param
 					? patternNames(this.#walker, n.param as Node)
 					: declaredNames(this.#walker, n),
 			),

@@ -577,6 +577,11 @@ ${html}`),
 			"<select>{Astro.props.a && <input>}<select></select></select>",
 			[`1: ${ENDS("input", "select")}`],
 		],
+		// In two of the ways it is in the one ended before it, and in the other it ends it.
+		[
+			`<p>{Astro.props.a ? <div></div> : Astro.props.b ? <i></i> : <><section></section><Fragment set:html={"<b>"} /></>}<ul></ul></p>`,
+			["div", "section", "ul"].map((tag) => `1: ${ENDS(tag, "p")}`),
+		],
 		// Where the one before it does not end it, both are.
 		[
 			"<table>\n<tr>\n<div></div>\n<div></div></tr></table>",
@@ -601,6 +606,13 @@ ${html}`),
 			await reported(`<Fragment set:html={"<form>"} /><form></form>`),
 		).toEqual([
 			"1: the browser makes no <form> in the <form> at page.astro:1. Move it out.",
+		]);
+		expect(
+			await reported(`<p>{"text"}</p>
+<Fragment set:html={"<form>"} />
+<form></form>`),
+		).toEqual([
+			"3: the browser makes no <form> in the <form> at page.astro:2. Move it out.",
 		]);
 	});
 

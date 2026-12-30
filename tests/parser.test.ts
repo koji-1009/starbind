@@ -275,6 +275,7 @@ describe("ids known at build time", () => {
 <p id={\`template-\${"with"}-\${("strings")}\`}></p>
 <p id={"plus-" + "sign"}></p>
 <p id={("all-" + \`of-\${"them" + \`-\${"nested"}\`}\`)}></p>
+<p id={("left" || "right") + "-in-parens"}></p>
 <p id={\`a&amp;b\`}></p>`);
 		expect(parsed.diagnostics).toEqual([]);
 		expect(ids(parsed)).toEqual([
@@ -283,6 +284,7 @@ describe("ids known at build time", () => {
 			["templateWithStrings", "template-with-strings"],
 			["plusSign", "plus-sign"],
 			["allOfThemNested", "all-of-them-nested"],
+			["leftInParens", "left-in-parens"],
 			// Astro escapes it, as it does `{"…"}`: the browser reads it as written.
 			["aAmpB", "a&amp;b"],
 		]);
@@ -551,6 +553,18 @@ describe("the attributes beside an id", () => {
 			`<p {...rest} id="after-spread"></p><p id="before-spread" {...rest}></p>`,
 		);
 		expect(parsed.bindings.map((b) => b.propName)).toEqual(["beforeSpread"]);
+	});
+
+	test("of two ids of a custom element, Astro renders the last", async () => {
+		const parsed = await parse(
+			`---
+const { x, y } = Astro.props;
+---
+<my-el id={\`a-\${x}\`} id={\`b-\${y}\`}></my-el>`,
+		);
+		expect(parsed.bindings.map((b) => [b.parts, b.params])).toEqual([
+			[["b-", ""], ["y"]],
+		]);
 	});
 
 	test("a spread after the id of a custom element may set another", async () => {
