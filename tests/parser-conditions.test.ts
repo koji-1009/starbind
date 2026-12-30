@@ -92,6 +92,10 @@ const ON = true; const OFF = 0; const NONE = null;
 			["z", false],
 			["w", true],
 		]);
+		// An element in what a test gives is not rendered.
+		expect(
+			await bound(`{(a ? [<i id="tested"></i>] : 1) && <p id="x"></p>}`),
+		).toEqual([["x", false]]);
 	});
 
 	test("`&&`, `||` and `??` whose left side is not known are not known where more is read of them than that side decides", async () => {
@@ -229,6 +233,23 @@ const fn = () => true;`,
 			).toEqual(expected);
 	});
 
+	test("an array a method passes what is not known leaves the other way of a test around it known: an <a> there is of HTML", async () => {
+		for (const items of [
+			`[b && 1].filter(Boolean).map(f)`,
+			`[b && 1].filter(Boolean).map((x) => f(x))`,
+			`[b ? 1 : 2].map(f)`,
+		]) {
+			const parsed = await parse(`---
+const { a, b, f } = Astro.props;
+---
+{a ? <a id="x"></a> : ${items}}`);
+			expect(
+				parsed.bindings.map((x) => [x.propName, x.domTypes, x.isNullable]),
+				items,
+			).toEqual([["x", [dom("a")], true]]);
+		}
+	});
+
 	test("a call of what may change something, with a test in it, is known where what it gives is", async () => {
 		for (const call of [
 			`[a ? "x" : "y", String.raw\`z\`].join("")`,
@@ -336,6 +357,7 @@ const { a, f } = Astro.props;
 			`a && f.name.slice(1).trim()`,
 			`a && f.name.split(" ").join("-")`,
 			`a && "text".trim().toUpperCase()`,
+			`a && "text".concat(b + 1)`,
 			`a && cx(1)`,
 			`a && (() => "t")()`,
 			`a && (0, 0, String)(1)`,
@@ -378,6 +400,7 @@ const cx = (...names) => names.join(" ");`,
 		const each = (write: (i: number) => string) =>
 			Array.from({ length: 40 }, (_, i) => write(i)).join(", ");
 		const texts = each((i) => `f.c${i} && "c${i}"`);
+		const either = each((i) => `f.c${i} ? 1 : 2`);
 		const items = each((i) => `f.c${i} && <p id="p${i}"></p>`);
 		const spreads = each((i) => `...(f.c${i} ? [<p id="p${i}"></p>] : [])`);
 		const all = Array.from({ length: 40 }, (_, i) => [`p${i}`, true]);
@@ -399,10 +422,16 @@ const cx = (...names) => names.join(" ");`,
 				true,
 			],
 			[`{cx(${items})}`, all, true],
-			...[texts, `...(a ? [] : []), ${texts}`].map(
-				(some) =>
+			...[
+				`[${texts}].map(f)`,
+				`[...(a ? [] : []), ${texts}].map(f)`,
+				`[${either}].map(f)`,
+				`[${either}].map(f.each)`,
+				`[${either}].map((x) => f(x))`,
+			].map(
+				(mapped) =>
 					[
-						`{[${some}].map(f).length > 0 && <p id="x"></p>}`,
+						`{${mapped}.length > 0 && <p id="x"></p>}`,
 						[["x", true]],
 						false,
 					] as const,
