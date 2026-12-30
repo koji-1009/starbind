@@ -11,7 +11,7 @@ import {
 } from "./ast.ts";
 import type { Edits } from "./code.ts";
 import { type JsonExpression, jsonOf } from "./json.ts";
-import { mark } from "./marks.ts";
+import { type Absence, mark } from "./marks.ts";
 import { CALLS, calledBy, isJoin, methodOf, passedTo } from "./methods.ts";
 import type { Dependencies, Module } from "./module.ts";
 import { type Site, sourceNode } from "./source.ts";
@@ -53,7 +53,15 @@ export interface Hole extends Site {
 	isHtml: boolean;
 	/** For a `set:html`: the JSON it writes; null where it writes other than JSON. */
 	json: JsonAttribute | null;
+	/** Why what is in it may not render, where it is not known: a tag is compiled to a `{…}` too. */
+	absence: Absence;
 }
+
+/** Why what is in a tag may not render, by the runtime function the tag is compiled to a call of. */
+const TAG_ABSENCES: Record<string, Absence> = {
+	renderComponent: "component",
+	renderSlot: "fallback",
+};
 
 /** JSON that a `set:html` or a `data-…` of an HTML element writes. */
 export interface JsonAttribute extends JsonExpression {
@@ -276,6 +284,7 @@ class Instrumenter {
 			expression,
 			isHtml: false,
 			json: null,
+			absence: "expression",
 		};
 		return { k: this.#tables.holes.push(hole) - 1, hole };
 	}
@@ -496,6 +505,7 @@ class Instrumenter {
 			return this.#put(e, null, shadowed);
 		}
 		const { k, hole } = this.#newHole(start, "");
+		hole.absence = TAG_ABSENCES[name ?? ""] ?? hole.absence;
 		// The compiler writes it for `set:html` alone.
 		if (name === "unescapeHTML")
 			Object.assign(hole, {

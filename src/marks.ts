@@ -4,6 +4,20 @@
 export const MARK = /\uE000([a-zA-Z])(\d*)\uE001/g;
 export const mark = (kind: string, n: number | "" = "") =>
 	`\uE000${kind}${n}\uE001`;
+/**
+ * Why what is in a region may not render: a `{…}` whose value or tests are not known, a frontmatter
+ * that may return, a component it is passed to, or a `<slot>` whose fallback it is.
+ */
+export const ABSENCES = [
+	"expression",
+	"return",
+	"component",
+	"fallback",
+] as const;
+export type Absence = (typeof ABSENCES)[number];
+/** The mark that starts a region that may not render (`m`), a fork (`f`) or a component (`k`). */
+export const absent = (kind: "m" | "f" | "k", why: Absence) =>
+	mark(kind, ABSENCES.indexOf(why));
 /** Whether some of a rendered HTML is not known. */
 export const hasUnknown = (html: string) => html.includes(mark("x"));
 /** A value not known in an id's text, which a binding's function is passed: its piece. */

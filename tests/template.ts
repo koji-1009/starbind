@@ -2,7 +2,7 @@
 // (tests/project.ts): a test file that imports this has the project opened before its tests, and
 // closed after them.
 
-import { afterAll, beforeAll } from "vitest";
+import { afterAll, beforeAll, expect } from "vitest";
 import { type Namespace, resolveDomType } from "../src/dom-types.ts";
 import type { ElementBinding, ParsedAstroBindings } from "../src/parser.ts";
 import { type Project, project } from "./project.ts";
@@ -13,9 +13,18 @@ beforeAll(async () => {
 }, 60_000);
 afterAll(() => astro.close());
 
-/** A template, rendered on its own and read; `files` are written beside it. */
-export const parse = (source: string, files?: Record<string, string>) =>
-	astro.parse(source, files);
+/**
+ * A template, rendered on its own and read; `files` are written beside it. Whatever it is, it has a
+ * reason for each element that is nullable, and for no other.
+ */
+export const parse = async (source: string, files?: Record<string, string>) => {
+	const parsed = await astro.parse(source, files);
+	for (const { propName, isNullable, params, reasons } of parsed.bindings)
+		expect(reasons.length > 0, `the reasons of ${propName}: ${source}`).toBe(
+			isNullable && params.length === 0,
+		);
+	return parsed;
+};
 
 export const dom = (tag: string, namespace: Namespace = "html") =>
 	resolveDomType(tag, namespace);
