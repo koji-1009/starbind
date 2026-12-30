@@ -78,27 +78,41 @@ pnpm build    # dist/
 
 ## Map
 
-| Path                              | Role                                                                                                                          |
-| --------------------------------- | ----------------------------------------------------------------------------------------------------------------------------- |
-| `tests/dom-types.test.ts`         | tag names to DOM interfaces, ids to identifiers                                                                               |
-| `tests/html.test.ts`              | markup read into tags, the element each makes, and the end of a `<script>`, as Chromium reads them                            |
-| `tests/json.test.ts`              | which expressions are JSON, and whether its text may end a `<script>`                                                         |
-| `tests/project.ts`                | an Astro project in a temporary folder and its dev server, where templates run and render as the integration runs them        |
-| `tests/app.ts`                    | an Astro project that Astro's commands run in: its files, its dev server told of changes, what a test waits for               |
-| `tests/parser.test.ts`            | what a template binds and every diagnostic; the names of Astro's runtime that templates call                                  |
-| `tests/codegen.test.ts`           | the generated module and declaration, whole                                                                                   |
-| `tests/generated.browser.test.ts` | generated modules run in Chromium against the HTML Astro renders for `tests/fixtures/components/*.astro`                      |
-| `tests/generated.test.ts`         | the declaration of the same template, and others, compiled by `tsc` against code using them                                   |
-| `tests/page.test.ts`              | the check of a page, and of a component, with its components, in the frames their tags pass                                   |
-| `tests/index.test.ts`             | the integration in Astro's `dev` and `build`, on projects in temporary folders; the pages' diagnostics                        |
-| `tests/check.test.ts`             | what starbind hands starbinddata of a template                                                                                |
-| `tests/types.test.ts`             | what starbinddata reports of the types of the data templates write and scripts read                                           |
-| `tests/starbinddata.test.ts`      | starbinddata beside starbind in Astro's commands: what it is handed and when, and what the project lacks                      |
-| `tests/references.test.ts`        | what starbindpage reports of elements that name others by an id, beside what Chromium does with the same HTML                 |
-| `tests/nesting.test.ts`           | which elements are not where they are written, beside Chromium for each tag in each other, and what starbindpage reports      |
-| `tests/starbindpage.test.ts`      | starbindpage beside starbind in Astro's commands: what it is handed, and when it reports                                      |
-| `tests/package.test.ts`           | what is published: entry points built from `src/`, and the peers                                                              |
-| `tests/astro.test.ts`             | `astro check` of `astro-app/`, `astro sync` and `tsc` of `check-app/`, the reports of `mpa-app/`, and their pages in Chromium |
+| Path                               | Role                                                                                                                          |
+| ---------------------------------- | ----------------------------------------------------------------------------------------------------------------------------- |
+| `tests/dom-types.test.ts`          | tag names to DOM interfaces, ids to identifiers                                                                               |
+| `tests/html.test.ts`               | markup read into tags, the element each makes, and the end of a `<script>`, as Chromium reads them                            |
+| `tests/json.test.ts`               | which expressions are JSON, and whether its text may end a `<script>`                                                         |
+| `tests/project.ts`                 | an Astro project in a temporary folder and its dev server, where templates run and render as the integration runs them        |
+| `tests/app.ts`                     | an Astro project that Astro's commands run in: its files, its dev server told of changes, what a test waits for               |
+| `tests/template.ts`                | what a template binds, of the one project a `parser*.test.ts` file opens                                                      |
+| `tests/parser.test.ts`             | which elements a template binds, and their ids; the names of Astro's runtime that templates call                              |
+| `tests/parser-constants.test.ts`   | the build-time constants of a template's own code                                                                             |
+| `tests/parser-library.test.ts`     | those the standard library computes, and what it leaves to run time                                                           |
+| `tests/parser-modules.test.ts`     | those a template imports, with what Vite plugins give or change, and promises                                                 |
+| `tests/parser-html.test.ts`        | `set:html`, values not known, `is:raw` and `<template>`: what each leaves of the elements after it                            |
+| `tests/parser-conditions.test.ts`  | what a `{…}` renders each way its tests go, a value awaited, and a frontmatter that returns                                   |
+| `tests/parser-elements.test.ts`    | elements in what components, slots and functions render, and in HTML, SVG or MathML                                           |
+| `tests/parser-diagnostics.test.ts` | every diagnostic of a template, and its line                                                                                  |
+| `tests/codegen.test.ts`            | the generated module and declaration, whole                                                                                   |
+| `tests/generated.browser.test.ts`  | generated modules run in Chromium against the HTML Astro renders for `tests/fixtures/components/*.astro`                      |
+| `tests/generated.test.ts`          | the declaration of the same template, and others, compiled by `tsc` against code using them                                   |
+| `tests/page.test.ts`               | the check of a page, and of a component, with its components, in the frames their tags pass                                   |
+| `tests/integration.ts`             | the Astro project in a temporary folder that each test of an `index*.test.ts` file runs `dev` and `build` in                  |
+| `tests/index.test.ts`              | the integration's Vite plugin: the ids it resolves and the modules it loads                                                   |
+| `tests/index-declarations.test.ts` | the declarations and diagnostics in `astro build`, `astro sync` and as `astro dev` starts                                     |
+| `tests/index-servers.test.ts`      | dev servers that start, start again, or are an adapter's or a tool's, and a check that fails                                  |
+| `tests/index-checks.test.ts`       | what the browser is given as a check goes on, and how many times the templates are checked                                    |
+| `tests/index-edits.test.ts`        | what the page, the types and the diagnostics follow as files change                                                           |
+| `tests/index-pages.test.ts`        | the diagnostics of pages, and of components with those they render                                                            |
+| `tests/check.test.ts`              | what starbind hands starbinddata of a template                                                                                |
+| `tests/types.test.ts`              | what starbinddata reports of the types of the data templates write and scripts read                                           |
+| `tests/starbinddata.test.ts`       | starbinddata beside starbind in Astro's commands: what it is handed and when, and what the project lacks                      |
+| `tests/references.test.ts`         | what starbindpage reports of elements that name others by an id, beside what Chromium does with the same HTML                 |
+| `tests/nesting.test.ts`            | which elements are not where they are written, beside Chromium for each tag in each other, and what starbindpage reports      |
+| `tests/starbindpage.test.ts`       | starbindpage beside starbind in Astro's commands: what it is handed, and when it reports                                      |
+| `tests/package.test.ts`            | what is published: entry points built from `src/`, and the peers                                                              |
+| `tests/astro.test.ts`              | `astro check` of `astro-app/`, `astro sync` and `tsc` of `check-app/`, the reports of `mpa-app/`, and their pages in Chromium |
 
 ## Rules
 
