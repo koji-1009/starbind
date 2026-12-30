@@ -170,8 +170,6 @@ export class OrderFormController {
 
 The declarations are written to `.astro/integrations/starbind/bindings.d.ts` whenever Astro starts Vite (`astro dev`, `astro build`, `astro check`, `astro sync`), because starbind needs Vite to run what the templates import. The file is written only when a declaration changes.
 
-`astro dev` does not wait for them. starbind reads the templates once the server has started, and again when a `.astro` file, a module a template imports, or a file its `import.meta.glob` finds is edited, added or removed, or an env file is edited, once Vite has sent the browser the update. After an edit it reads only the templates that import the file, themselves or through what they import, and those Astro could not build before.
-
 starbind injects `.astro/integrations/starbind/types.d.ts`, which references that file, and Astro references it from `.astro/types.d.ts`, which Astro's tsconfigs include:
 
 ```json
@@ -181,6 +179,16 @@ starbind injects `.astro/integrations/starbind/types.d.ts`, which references tha
 ```
 
 Astro writes those two files after it has started Vite. An `astro build` that a [diagnostic](diagnostics.md) fails stops before that, so in a new clone, `starbind:` modules are not found until a build succeeds, or `astro sync`, `astro check` or `astro dev` runs, which no diagnostic stops.
+
+### In `astro dev`
+
+`astro dev` does not wait for the types. starbind reads the templates once the server has started, and again after a change, once Vite has sent the browser the update:
+
+- A template is read again when it, a file it imports, itself or through another, or one its `import.meta.glob` finds is edited, added or removed. One that Astro could not build is read again at any edit.
+- All are read again when a template is added or removed, or an env file is edited, on which Astro starts its server again.
+- A component or a page is [checked](diagnostics.md#in-a-page) again with the components it renders in the same way, and a page also when its route changes.
+
+The browser's request for a component's module has its template read next, and waits only for that; where an edit was made meanwhile that the template reads, for its reading after the edit. A page that failed to load a component's module on a diagnostic is reloaded by an edit to a file the template reads.
 
 ## A type you did not expect
 

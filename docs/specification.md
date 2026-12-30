@@ -1,6 +1,6 @@
 # Template specification
 
-Exact rules for how starbind reads a `.astro` template and types its `Refs`. For an overview, see [README.md](../README.md); for usage, the [guide](guide.md); for what fails a build, [Diagnostics](diagnostics.md).
+Exact rules for how starbind reads a `.astro` template and types its `Refs`. For an overview, see [README.md](../README.md); for usage, the [guide](guide.md); for what fails a build, [Diagnostics](diagnostics.md). The rules of the integrations beside it are in [starbinddata](starbinddata.md) and [starbindpage](starbindpage.md).
 
 Terms used throughout:
 
@@ -69,7 +69,12 @@ Ids, as the browser reads them, become camelCase identifiers:
 
 ## Required and nullable references
 
-- **Required** (looked up once when `bind(root)` runs; throws if missing): an element that always renders, with no unknown HTML before it. An element always renders when it is in the markup, in what a `{…}` is known to give (`{<p id="x" />}`, `{[<p id="x" />, <b id="y" />]}`, each item of an array it writes being as a `{…}` of its own, also where `.filter(Boolean)` filters the array, unless an item with a test in it may change what another reads: it assigns, or calls what is not known to change nothing, such as a function of the template or a method of what another call gives), or in every branch of a ternary (`{a ? <input id="x" /> : <textarea id="x" />}` is `HTMLInputElement | HTMLTextAreaElement`), even if it also appears elsewhere where it may not. `<Fragment>`, by any name, always renders its default slot: its children but those with a `slot` ([Slots](#slots) says which children pass which slot).
+- **Required** (looked up once when `bind(root)` runs; throws if missing): an element that always renders, with no unknown HTML before it, even if it also appears elsewhere where it may not. An element always renders when it is:
+  - in the markup;
+  - in what a `{…}` is known to give (`{<p id="x" />}`);
+  - in an item of an array a `{…}` writes (`{[<p id="x" />, <b id="y" />]}`), each being as a `{…}` of its own, also where `.filter(Boolean)` filters the array. Not so where an item with a test in it may change what another reads: it assigns, or calls what is not known to change nothing, such as a function of the template or a method of what another call gives;
+  - in every branch of a ternary (`{a ? <input id="x" /> : <textarea id="x" />}` is `HTMLInputElement | HTMLTextAreaElement`);
+  - in the default slot of a `<Fragment>`, by any name: its children but those with a `slot` ([Slots](#slots) says which children pass which slot).
 - **Nullable** (looked up on every access via a live getter; `T | null`): an element that may be absent. That is an element:
   - in an expression that may not give it (`{a && …}`, `{a ?? …}`), or whose value is not known (such as what a function written in the source, or one that is not known, is passed or returns);
   - among a component's children, which the component renders only through a `<slot>`;
@@ -292,39 +297,7 @@ A template under `srcDir` that is no page and renders components is checked as a
 
 When a template under `srcDir` renders one id twice in its own elements, rendered once, that is the template's own diagnostic, and the page check counts only the first of the two. So it does with what a component [checked as a page](#components-checked-as-pages) renders twice with those it renders, and so does the check of each component that renders it. What a template renders from its props or its slots, or as markup another passed it, is no template's own, and the page check checks it. A template outside `srcDir`, or in a `node_modules` in it (a page an integration adds, a package's component), has no check of its own: the page check checks the ids it renders twice (`<i id="x" /><b id="x" />` in a package's component the page renders).
 
-Each is reported in the lines of the page, or of the component, for example:
-
-- `<Layout><h1 id="site-title" /></Layout>`, where the layout renders `<h1 id="site-title" />`;
-- `<Card /><Card />`, where the card renders `<h2 id="title" />`;
-- `<Toast id={Ids.toast} />` beside `<p id="toast" />`;
-- `<Cond open />` beside `<dialog id="dlg" />`, where `Cond` renders `{Astro.props.open && <dialog id="dlg" />}`.
-
-`astro build` fails with all of them, after those of the templates. `astro sync`, which `astro check` runs first, logs them. `astro dev` logs them, and checks a component or a page again when it, or a file it imports, itself or through another, is edited, when a template is added or removed, and a page when its route changes.
-
-## Data in scripts
-
-What `starbinddata()` compares ([Diagnostics](diagnostics.md#from-starbinddata)): what a template writes in the `set:html` of a `<script>`, as [JSON](#json) or without the `.replace`s, with the type a script gives it. What a function the source declares returns is no JSON here either: nothing is known of what it writes, and only the type it is read as is checked.
-
-A script **reads** the data of an element where it calls `JSON.parse` with the element's `textContent` or `text`, and the element is a property of a component's `Refs` whose type has `HTMLScriptElement`:
-
-- `ui.prices`, `ui["prices"]`, `bind(document).prices`, and what an [id set at run time](#ids-set-at-run-time) finds: `ui.row(id)`.
-- A name it is destructured into (`const { prices } = ui;`, `({ prices }: Refs) => …`), and a `const` that is the element or its text.
-- In any file of the project, by the type `Refs` ([Using the types elsewhere](guide.md#using-the-types-elsewhere)).
-- With `!`, `?.`, `( )`, `as` or `?? "null"` for an element that may not be there.
-
-The **type it is given** is that of the variable, parameter, return or assignment it is written to, or that of an `as T` or `satisfies T` on it (`as unknown as T` is `T`). A destructuring gives none. Where none is given, it is what `JSON.parse` is declared to return: `any`, or `unknown` where the project declares that. Where several elements have the name, the data of each is compared.
-
-Types are compared as JSON has their values, and only a value that no such type has is reported:
-
-- What `toJSON` returns stands for the type that has it: a `Date` is a `string`, and so is a `bigint` where the project declares `interface BigInt { toJSON(): string }`.
-- `readonly` changes nothing.
-- A `string` may be of any type of strings (`"bar" | "line"`), a `number` of any of numbers, and a `boolean` may be `true`: TypeScript gives `{ kind: "bar" }` the type `{ kind: string }`. So may a string of a pattern (`` `a${string}` ``, `Uppercase<string>`) be one that matches it (`"ab"`), or of any other pattern.
-- A property that may be `undefined`, a function or a symbol may be absent: it fits `note?: string`, and not `note: string`. An item of a list that may be one is `null`.
-- A tuple is also a list of the types of its items, and a list is an `Iterable` of them, which `new Set(…)` and `new Map(…)` take.
-- Any property may be of a `Record<string, T>`, and is a `T`.
-- `string & { … }` is a `string`, and an enum's member its value.
-- A type that `JSON.parse` never gives back (a `Date`, a function) is reported wherever the type read has it, but for a property that may be absent (`run?: () => void`) and that the type written does not have, or has only as what JSON leaves out.
-- A type parameter, a conditional type, `any`, `unknown` and `object`, and a type of TypeScript's own library that is none of these, fit any type, as does what is nested more than ten deep.
+Each is reported in the lines of the page, or of the component ([examples](diagnostics.md#in-a-page)). `astro build` fails with all of them, after those of the templates.
 
 ## Build-time constants
 
@@ -460,6 +433,5 @@ Imports are followed into the modules they name:
 - A module whose name has no JavaScript or TypeScript extension (a virtual module a plugin loads, `virtual:ids`) runs as Vite gives it, and what it imports is its own. Of what it exports, a primitive or a frozen value is known; an object, which may change, is known only as an object.
 - Templates run in Node, in the Vite environment `astro`, which is Astro's own, not in `ssr`, where the pages run. They resolve imports, and have `define`, as Vite's config sets them for `ssr`; a plugin that applies to `ssr` alone, or gives another module there, does not reach them.
 - They do so also where an adapter runs the server's code in a runtime of its own (`@astrojs/cloudflare`): then with what the config sets for `astro`. What a module built into that runtime holds (`cloudflare:workers`) is not known, and `astro dev` resolves a package by its `node` condition, where a build takes the runtime's.
-- `astro dev` reads the templates once its server has started, and one of them again when it, a file it imports, or one its `import.meta.glob` finds is edited, added or removed, once Vite has sent the browser the update; one that Astro could not build, at any edit; all of them when a template is added or removed. The browser's request for a component's module has its template read next, and waits only for that; where an edit was made meanwhile that a template reads, for its reading after the edit. A page that failed to load a component's module on a diagnostic is reloaded by an edit to a file the template reads.
-- A component whose import finds no file is Astro's to report, and binds nothing until the file is created and the component is edited: Vite then transforms it again, and starbind reads it. A file that was there, removed and added again, needs no edit, unless the component was edited in between, or the file is outside the project's root: there Vite's watcher may let go of a removed file, and adding it again is then seen with the next change that has the templates read.
+- `astro dev` reads a template again as what it imports changes ([In `astro dev`](guide.md#in-astro-dev)).
 - Not followed: type-only imports and exports (`import type`, `{ type X }`, `export type`); a module not found, one that cannot be parsed, or one with an invalid regular expression, which Astro reports ([Reported by Astro](diagnostics.md#reported-by-astro)).
