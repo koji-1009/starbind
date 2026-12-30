@@ -596,11 +596,9 @@ class Reader {
 		return this.#inline.slice(this.#firstAfter(from), this.#firstAfter(to - 1));
 	}
 
-	/** The mark of an element written in a template. */
+	/** The mark of an element written in a template: the only one where a tag starts. */
 	#siteOf(tag: Tag): Mark | undefined {
-		return this.#marksIn(tag.start - 1, tag.start + 1).find(
-			(m) => m.kind === "e",
-		);
+		return this.#marksIn(tag.start - 1, tag.start + 1)[0];
 	}
 
 	/** Whether a mark in a tag is of a spread not known. */
@@ -621,9 +619,8 @@ class Reader {
 		const id = tag.attrs.find((a) => a.name === "id");
 		if (id === undefined || id.text === null) return null;
 		const to = id.start + id.text.length;
-		const v = marks.find(
-			(m) => m.kind === "v" && m.at >= id.start && m.at <= to,
-		);
+		// The first `id` is the one the browser keeps: no other is before it.
+		const v = marks.find((m) => m.kind === "v" && m.at <= to);
 		return v === undefined ? null : (this.#renderer.ids[v.n] as RenderedId);
 	}
 
@@ -648,7 +645,7 @@ class Reader {
 		const { module, at } = this.#renderer.holes[hole] as Hole;
 		return {
 			module,
-			at: compiledOf(module).positions.sourceOf(at) as number,
+			at: compiledOf(module).positions.segmentBefore(at).source,
 		};
 	}
 
@@ -705,7 +702,7 @@ class Reader {
 			propName: "",
 			tagName: placed.tag,
 			domTypes: [],
-			spread: site === undefined && marks.some((m) => m.kind === "s"),
+			spread: marks.some((m) => m.kind === "s"),
 			maybe: ctx.maybe,
 			forks: ctx.forks,
 			partial: false,

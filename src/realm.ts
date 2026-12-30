@@ -136,13 +136,11 @@ function instrumentFunctions(
 	);
 	const all = (...types: Parameters<typeof find>) =>
 		outside(find(...types), compilers);
-	/** The statements in blocks. */
+	/** The statements in blocks: those in a block after the statement it is in. */
 	const inner = all("BlockStatement", "StaticBlock", "SwitchCase").flatMap(
 		(n) => (n.body ?? n.consequent) as Node[],
 	);
-	const statements = [...(program.body as Node[]), ...inner].sort(
-		(a, b) => a.start - b.start,
-	);
+	const statements = [...(program.body as Node[]), ...inner];
 	const calls = all("CallExpression");
 	/** The functions not to make unknown, as what they are passed to, or called by, writes them. */
 	const given = new Set(
@@ -364,15 +362,7 @@ export class Realm {
 				new Map(names.map((name, i) => [name, binders[i] as Binder])),
 			);
 		let into = scope;
-		const expression = statement.expression as Node | undefined;
-		const call =
-			expression?.type === "AssignmentExpression"
-				? (expression.right as Node)
-				: expression;
-		const source =
-			call?.type === "CallExpression"
-				? typeScriptDeclaration(module, statement)
-				: undefined;
+		const source = typeScriptDeclaration(module, statement);
 		if (source !== undefined) {
 			// A namespace, or an enum declared again, assigns the `let` its first declaration
 			// declares (`A` of `namespace A.B`), as TypeScript writes it.
@@ -442,7 +432,7 @@ export class Realm {
 	readonly #passed = new WeakSet<Node>();
 	/** Puts a call around what a pattern takes its names from, and around each of its defaults. */
 	#passIn({ edits }: Module, { id, init }: Node) {
-		if (!init || this.#passed.has(init as Node)) return;
+		if (this.#passed.has(init as Node)) return;
 		this.#passed.add(init as Node);
 		for (const { right } of patternNodes(
 			this.dependencies,
@@ -517,8 +507,7 @@ export class Realm {
 		const own = (value: unknown) => objects.get(value as object) ?? value;
 		/** An object as V8 takes names from it: each property not known is `PART`. */
 		const partsOf = (object: unknown): unknown => {
-			if (typeof object !== "object" || object === null || object === PART)
-				return object;
+			if (typeof object !== "object" || object === null) return object;
 			const parts = new Proxy(
 				{},
 				{
@@ -593,13 +582,11 @@ export class Realm {
 				},
 			});
 		}
-		for (const d of declarators) {
+		// One with no value is given it later, if at all.
+		for (const d of declarators.filter((d) => d.init)) {
 			this.#passIn(module, d);
 			const code = module.edits.slice(d.start, d.end);
-			const ran = await this.run(
-				into,
-				`(${code}${d.init ? "" : "=undefined"})`,
-			);
+			const ran = await this.run(into, `(${code})`);
 			if (!ran.known) lost();
 		}
 		bindGiven();
@@ -617,7 +604,6 @@ export class Realm {
 	#frozen: Binder = (value) => {
 		if (
 			typeof value === "object" &&
-			value !== null &&
 			value !== SOME_TEXT &&
 			!Object.isFrozen(value)
 		) {
@@ -654,7 +640,9 @@ export class Realm {
 			const imported = (statement.declarations as Node[] | undefined)?.every(
 				(d) => runnerImport(module, d) !== undefined,
 			);
-			return names.map(() => (imported ? asIs : this.#bound));
+			if (imported) return names.map(() => asIs);
+			const mayChange = statement.kind === "let" || statement.kind === "var";
+			return names.map(() => (mayChange ? notKnown : this.#bound));
 		}
 		const source = module.declarations.get(statement.start);
 		switch (source?.type) {

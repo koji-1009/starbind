@@ -77,7 +77,6 @@ export class Edits {
 		const edits = this.#edits
 			.filter(
 				(edit) =>
-					edit.from >= from &&
 					edit.to <= to &&
 					edit.to > from &&
 					edit.from < to &&
@@ -85,7 +84,7 @@ export class Edits {
 			)
 			.sort((a, b) => a.from - b.from);
 		for (const { from, to, before, after } of edits) {
-			// In code that another is in place of.
+			// Around code that starts before `from`, or in code that another is in place of.
 			if (from < at) continue;
 			if (after !== undefined) {
 				text.appendRight(from, before);
@@ -132,37 +131,18 @@ export class Positions {
 	}
 
 	/**
-	 * The offset in the source that `at` maps to, by the segment at or before it on its line; null
-	 * if there is none.
-	 */
-	sourceOf(at: number): number | null {
-		const { line, entry } = this.#entry(at);
-		return "originalLine" in entry && entry.generatedLine === line
-			? this.#sourceOffset(entry)
-			: null;
-	}
-
-	/**
 	 * The segment at or before `at`, on any line: where it starts in the code, and where it
-	 * points in the source.
+	 * points in the source. One is before all the code writes of the template.
 	 */
 	segmentBefore(at: number): { code: number; source: number } {
-		const entry = this.#entry(at).entry as SourceMapping;
-		return {
-			code: (this.#code[entry.generatedLine] as number) + entry.generatedColumn,
-			source: this.#sourceOffset(entry),
-		};
-	}
-
-	/** The line of an offset of the code, and the map's segment at or before the offset. */
-	#entry(at: number) {
 		const line = lineOf(this.#code, at);
 		const column = at - (this.#code[line] as number);
-		return { line, entry: this.map.findEntry(line, column) };
-	}
-
-	#sourceOffset(entry: SourceMapping): number {
-		return (this.#source[entry.originalLine] as number) + entry.originalColumn;
+		const entry = this.map.findEntry(line, column) as SourceMapping;
+		return {
+			code: (this.#code[entry.generatedLine] as number) + entry.generatedColumn,
+			source:
+				(this.#source[entry.originalLine] as number) + entry.originalColumn,
+		};
 	}
 
 	/** The line of an offset in the source, from 1. */

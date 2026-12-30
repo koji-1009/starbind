@@ -139,11 +139,14 @@ import named from "./function";
 import { NOWHERE } from "./missing";
 import * as ONE from "./class";
 import * as TWO from "./class";
+import * as path from "node:path";
+import * as again from "node:path";
 ---
 <p id={Named.id}></p>
 <p id={typeof named}></p>
 <p id={NOWHERE}></p>
-<p id={\`same-\${ONE === TWO}\`}></p>`,
+<p id={\`same-\${ONE === TWO}\`}></p>
+<p id={\`path-\${path === again}\`}></p>`,
 			modules,
 		);
 		expect(ids(parsed)).toEqual([
@@ -151,6 +154,7 @@ import * as TWO from "./class";
 			["function", "function"],
 			["NOWHERE", "{NOWHERE}"],
 			["sameTrue", "same-true"],
+			["pathTrue", "path-true"],
 		]);
 	});
 
@@ -558,7 +562,7 @@ import C, { FROM_ASTRO, local } from "./C.astro";
 describe("Vite plugins", () => {
 	test("a module a Vite plugin gives by an id with no extension is run by Vite: what it exports is a value, what it imports is the module's, and one not readonly not known", async () => {
 		const modules: Record<string, string> = {
-			"\0virtual:ids": `import { B } from "virtual:base"; export const V = "virtual"; export const W = B; export const O = { id: "o" };`,
+			"\0virtual:ids": `import { B } from "virtual:base"; export const V = "virtual"; export const W = B; export const O = { id: "o" }; export const P = await Promise.resolve({ id: "p" }); let none, some = "some"; none = "set"; var later = "later"; later = "set"; export { none, some, later };`,
 			"\0virtual:base": `export const B = "base";`,
 		};
 		const virtual = await project({
@@ -574,15 +578,61 @@ describe("Vite plugins", () => {
 		});
 		try {
 			const parsed = await virtual.parse(
-				`---\nimport { V, W, O } from "virtual:ids";\n---\n<p id={V}></p><p id={W}></p><p id={O.id}></p>`,
+				`---\nimport { V, W, O, P, none, some, later } from "virtual:ids";\n---\n<p id={V}></p><p id={W}></p><p id={O.id}></p><p id={P.id}></p><p id={none}></p><p id={some}></p><p id={later}></p>`,
 			);
 			expect(ids(parsed)).toEqual([
 				["virtual", "virtual"],
 				["base", "base"],
 				["OId", "{OId}"],
+				["PId", "{PId}"],
+				["none", "{none}"],
+				["some", "{some}"],
+				["later", "{later}"],
 			]);
 		} finally {
 			await virtual.close();
+		}
+	});
+
+	test("a module a Vite plugin gives, with its map, by the name of an `.astro` file with a query is not read as a template", async () => {
+		const code = `export const IDS = { a: "a" }; export const B = "b";`;
+		const queried = await project({
+			vite: {
+				plugins: [
+					{
+						name: "queried",
+						enforce: "pre",
+						resolveId: (id) => (id.endsWith("?raw&ids") ? id : null),
+						load: (id) =>
+							id.endsWith("?raw&ids")
+								? {
+										code,
+										map: {
+											version: 3,
+											names: [],
+											sources: ["ids.js"],
+											sourcesContent: [code],
+											mappings: "AAAA",
+										},
+									}
+								: null,
+					},
+				],
+			},
+		});
+		try {
+			expect(
+				ids(
+					await queried.parse(
+						`---\nimport { IDS, B } from "/src/Ids.astro?raw&ids";\n---\n<p id={IDS.a}></p><p id={B}></p>`,
+					),
+				),
+			).toEqual([
+				["IDSA", "{IDSA}"],
+				["b", "b"],
+			]);
+		} finally {
+			await queried.close();
 		}
 	});
 
@@ -836,9 +886,11 @@ const { V } = await import("./waits.ts");
 <p id={V}></p>`,
 					{
 						...GATE,
-						"waits.ts": `import { gate } from "./gate.ts";\nexport const V = await gate.promise;`,
+						// The wait of `V` begins before that of `never`, whichever module Vite gives first.
+						"begun.ts": `export const begun = Object.freeze(Promise.withResolvers<void>());`,
+						"waits.ts": `import { gate } from "./gate.ts";\nimport { begun } from "./begun.ts";\nexport const V = await (begun.resolve(), gate.promise);`,
 						"settles.ts": `import { gate } from "./gate.ts";\nimport { K } from "./z.ts";\ngate.resolve(K);`,
-						"z.ts": `const never = await Promise.race([]);\nexport const K = "k";`,
+						"z.ts": `import { begun } from "./begun.ts";\nawait begun.promise;\nconst never = await Promise.race([]);\nexport const K = "k";`,
 					},
 				),
 			).toEqual(["k"]);

@@ -79,9 +79,7 @@ export function isAsConst(node: unknown): boolean {
 		n = n.expression as Node;
 	const type = n?.typeAnnotation as Node | undefined;
 	return (
-		(n?.type === "TSAsExpression" || n?.type === "TSTypeAssertion") &&
-		type?.type === "TSTypeReference" &&
-		(type.typeName as Node).name === "const"
+		type?.type === "TSTypeReference" && (type.typeName as Node).name === "const"
 	);
 }
 

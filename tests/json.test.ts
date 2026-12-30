@@ -69,6 +69,16 @@ test("whether it does is not known where neither is certain", () => {
 		expect(read(`JSON.stringify(d)${replaces}`)?.[0], replaces).toBe("unknown");
 });
 
+test("JSON of a type TypeScript is told is JSON as it is without", () => {
+	for (const code of [
+		"<string>JSON.stringify(d)",
+		"(JSON.stringify(d) as string)",
+		"JSON.stringify(d)!",
+		"JSON.stringify(d) satisfies string",
+	])
+		expect(read(code), code).toEqual(["unsafe", "JSON.stringify(d)"]);
+});
+
 test("other code is no JSON", () => {
 	for (const code of [
 		"d",

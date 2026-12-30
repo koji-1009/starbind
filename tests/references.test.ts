@@ -459,6 +459,23 @@ ${TARGETS}`),
 	).toEqual([`1: ${IN_FORM("popovertarget")}`]);
 });
 
+test("a <form> the browser makes none of is not what a button names, whatever HTML is before it in the <form> around it", async () => {
+	expect(
+		await reported(
+			`<form><div><Fragment set:html={Astro.props.html} /><form id="x"></form></div></form><button popovertarget="x">x</button>`,
+		),
+	).toEqual([]);
+});
+
+test("reports are in the order of the page, also of markup the browser may read as text", async () => {
+	expect(
+		await reported(`{Astro.props.a ? <Fragment set:html="<textarea>" /> : <b></b>}<div is:raw>
+<form><button popovertarget="popover">x</button></form></textarea>
+<form><button popovertarget="popover">x</button></form></div>
+${TARGETS}`),
+	).toEqual([2, 3].map((line) => `${line}: ${IN_FORM("popovertarget")}`));
+});
+
 test("the content of a <template> is not what an element outside it names, but is what one in it does", async () => {
 	expect(
 		await reported(`<button popovertarget="row">x</button>

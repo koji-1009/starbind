@@ -16,7 +16,10 @@ export interface Walker {
 	Visitor: typeof import("vite").Visitor;
 }
 
-/** The nodes of some types in a program, or in a template but its frontmatter, in the order they start. */
+/**
+ * The nodes of some types in a program, or in a template but its frontmatter, in the order they
+ * start, as Vite's visitor comes to them.
+ */
 export function nodesOf(
 	{ Visitor }: Walker,
 	types: keyof VisitorObject | (keyof VisitorObject)[],
@@ -27,7 +30,7 @@ export function nodesOf(
 	new Visitor(
 		Object.fromEntries([types].flat().map((type) => [type, add])),
 	).visit(tree as unknown as ESTree.Program);
-	return nodes.sort((a, b) => a.start - b.start);
+	return nodes;
 }
 
 /** Finds those of each of some types in a tree, as `nodesOf` does, which it walks once. */

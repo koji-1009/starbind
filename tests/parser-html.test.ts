@@ -677,6 +677,14 @@ describe("is:raw", () => {
 		]);
 	});
 
+	test("`<![CDATA[` starts a comment up to `>` where no element is open", async () => {
+		expect(
+			await bound(
+				`<Fragment set:html="<![CDATA[a><textarea>]]>" /><p id="p"></p>`,
+			),
+		).toEqual([]);
+	});
+
 	test("a CDATA section is skipped in SVG and MathML; in HTML, `<![CDATA[` starts a comment up to `>`", async () => {
 		const parsed = await parse(
 			`<div is:raw><p><svg><![CDATA[a>b<i id="in-cdata"></i>]]></svg></p><![CDATA[a>b<i id="after-comment"></i>]]></div>`,
@@ -855,6 +863,8 @@ describe("markup left unfinished, or closed, each time a loop renders", () => {
 			`<div><div><div>${loop("</div>")}</div></div></div>`,
 			`{a ? <Fragment set:html="<section>" /> : <Fragment set:html="<div>" />}${loop("<section>")}`,
 			`{a ? <Fragment set:html="<div><div><div>" /> : <Fragment set:html="<section>" />}${loop("</div>")}`,
+			// Each time it opens the <textarea>, or closes the one opened before.
+			`<div>${loop(`<img title="</textarea><img title='"><textarea>'>`)}<Fragment set:html="</textarea>" /></div>`,
 		]) {
 			const { bindings } = await parse(`${source}<output id="after"></output>`);
 			expect(

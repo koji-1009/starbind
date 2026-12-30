@@ -924,6 +924,22 @@ const { a } = Astro.props;
 		expect(await check(page("[1].map((x) => items.push(x))"))).toEqual([]);
 	});
 
+	test("a copy of the props is made of them where each is known", async () => {
+		expect(
+			await check({
+				"C.astro": `---
+const { id } = structuredClone(Astro.props);
+---
+<p id={id}></p>`,
+				"page.astro": `---
+import C from "./C.astro";
+---
+<C id="x" />
+<b id="x"></b>`,
+			}),
+		).toEqual([twice("x", "p", "C.astro:4", "C", 4)]);
+	});
+
 	test("`Astro.slots.has` tells whether the page passes the slot", async () => {
 		expect(
 			await check({
@@ -968,7 +984,7 @@ describe("what Astro warns of as it renders a page is Astro's to print: a check 
 	beforeEach(() => void warn.mockClear());
 	afterAll(() => warn.mockRestore());
 
-	test("`Astro.slots.render` with arguments not in an array renders the slot without them; with an array, with them", async () => {
+	test("`Astro.slots.render` with arguments, in an array or not, renders the slot: what a function in it, which they are for, gives is not known", async () => {
 		expect(
 			await check({
 				"C.astro": `---

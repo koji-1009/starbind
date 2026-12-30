@@ -200,6 +200,7 @@ try { new URL("no url"); } catch (err) { if (!(err instanceof TypeError)) return
 <p id={\`namespace-\${path instanceof Object}\`}></p>
 <p id={\`url-\${new URL("https://a.example") instanceof URL}-\${new URL("https://a.example") instanceof Object}\`}></p>
 <p id={\`copy-\${structuredClone(["a"]) instanceof Array}-\${structuredClone(["a"]) instanceof Map}\`}></p>
+<p id={\`derived-\${structuredClone(new Map()) instanceof (class extends Map {})}\`}></p>
 <p id={\`own-\${[] instanceof Array}-\${[] instanceof Map}-\${"a" instanceof String}-\${URL instanceof Function}\`}></p>
 {structuredClone(["a"]) instanceof Array ? <ul id="list"></ul> : <p id="text"></p>}`);
 		expect(parsed.diagnostics).toEqual([]);
@@ -209,6 +210,7 @@ try { new URL("no url"); } catch (err) { if (!(err instanceof TypeError)) return
 			["namespaceFalse", "namespace-false", false],
 			["urlTrueTrue", "url-true-true", false],
 			["copyTrueFalse", "copy-true-false", false],
+			["derivedFalse", "derived-false", false],
 			["ownTrueFalseFalseTrue", "own-true-false-false-true", false],
 			["list", "list", false],
 		]);
