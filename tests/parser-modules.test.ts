@@ -110,12 +110,15 @@ import { A } from "./cycle-a";
 			`---
 import K from "./k.ts";
 import O from "./o.ts";
+import { InParens } from "./parens.ts";
 ---
 <p id={K.fixed}></p>
 <p id={K.loose}></p>
-<p id={O.id}></p>`,
+<p id={O.id}></p>
+<p id={InParens.id}></p>`,
 			{
 				"k.ts": `export default class { static readonly fixed = "fixed"; static loose = "loose"; }`,
+				"parens.ts": `export const InParens = (class { static readonly id = "in-parens"; });`,
 				"o.ts": `export default { id: "from-object" } as const;`,
 			},
 		);
@@ -123,7 +126,19 @@ import O from "./o.ts";
 			["fixed", "fixed"],
 			["KLoose", "{KLoose}"],
 			["fromObject", "from-object"],
+			["inParens", "in-parens"],
 		]);
+	});
+
+	test("a function a module exports by the name of one of Astro's runtime is the module's", async () => {
+		const parsed = await parse(
+			`---
+import { render } from "./lib";
+---
+<p id="x"></p>{render\`text\`}`,
+			{ "lib.ts": `export const render = ([text]) => text;` },
+		);
+		expect(ids(parsed)).toEqual([["x", "x"]]);
 	});
 
 	test("a module's default export may be a named class or function; a namespace imported twice is one object; an export of a name not declared is not known", async () => {
@@ -633,6 +648,46 @@ describe("Vite plugins", () => {
 			]);
 		} finally {
 			await queried.close();
+		}
+	});
+
+	test("a module a Vite plugin makes, with its map, of a file not JavaScript is as one with none: an object it exports is not known", async () => {
+		const converting = await project({
+			vite: {
+				plugins: [
+					{
+						name: "json5",
+						transform: (source, id) =>
+							id.endsWith(".json5")
+								? {
+										code: `export const IDS = ${source}; export const B = "b";`,
+										map: {
+											version: 3,
+											names: [],
+											sources: ["ids.json5"],
+											sourcesContent: [source],
+											mappings: "AAAA",
+										},
+									}
+								: null,
+					},
+				],
+			},
+		});
+		try {
+			expect(
+				ids(
+					await converting.parse(
+						`---\nimport { IDS, B } from "./ids.json5";\n---\n<p id={IDS.a}></p><p id={B}></p>`,
+						{ "ids.json5": `{ a: "a" }` },
+					),
+				),
+			).toEqual([
+				["IDSA", "{IDSA}"],
+				["b", "b"],
+			]);
+		} finally {
+			await converting.close();
 		}
 	});
 
