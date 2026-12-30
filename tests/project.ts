@@ -1,5 +1,5 @@
 // An Astro project in a temporary folder and its dev server: templates written into it are run
-// and rendered as the integration runs them (src/render.ts, `openTemplates`), then read.
+// and rendered as the integration runs them (src/templates.ts, `openTemplates`), then read.
 
 import {
 	mkdir,
@@ -21,26 +21,25 @@ import {
 import * as vite from "vite";
 import { type Written, writtenOf } from "../src/check.ts";
 import { generateTypeDeclarationBlock } from "../src/codegen.ts";
+import type { Counted, FoundElements } from "../src/elements.ts";
 import { type PageChecks, problemsOf, type RenderedPage } from "../src/page.ts";
 import {
 	type Combined,
-	type Counted,
 	combine,
-	type FoundElements,
 	type ParsedAstroBindings,
 	pageOf,
 	parseAstroBindings,
 	repeatedIds,
 } from "../src/parser.ts";
+import type { Route } from "../src/render.ts";
 import {
 	astroEnvironment,
 	type Compiled,
 	compiledTemplates,
 	openTemplates,
 	type Rendered,
-	type Route,
 	templateEnvironment,
-} from "../src/render.ts";
+} from "../src/templates.ts";
 
 const modules = fileURLToPath(new URL("../node_modules", import.meta.url));
 

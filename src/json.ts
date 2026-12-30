@@ -1,8 +1,8 @@
 // `JSON.stringify(…)` and the `.replace`s after it, as the source writes them → whether its text
 // may end the `<script>` it is written in (docs/specification.md, "Unknown HTML").
 
+import { type Node, strip } from "./ast.ts";
 import { endsScript } from "./html.ts";
-import { type Node, strip } from "./realm.ts";
 
 /**
  * Whether JSON may end the `<script>` it is written in: "safe", no value leaves a `<` in it;

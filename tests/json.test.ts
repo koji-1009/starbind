@@ -2,8 +2,8 @@
 
 import { parseSync } from "vite";
 import { expect, test } from "vitest";
+import type { Node } from "../src/ast.ts";
 import { jsonOf } from "../src/json.ts";
-import type { Node } from "../src/realm.ts";
 
 /** An expression as JSON: whether it may end its `<script>`, and the code of its call. */
 function read(code: string) {
