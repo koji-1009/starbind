@@ -28,6 +28,22 @@ test("the package ships the entry points", () => {
 		);
 });
 
+test("the README links the docs the package ships, by relative paths", () => {
+	const readme = readFileSync(new URL("README.md", root), "utf8");
+	assert.doesNotMatch(readme, /github\.com\/koji-1009\/starbind\/blob\//);
+	const linked = readme.match(/(?<=\]\()(?!https?:|#)[^)#]+/g);
+	const docs = [
+		"docs/diagnostics.md",
+		"docs/guide.md",
+		"docs/specification.md",
+		"docs/starbinddata.md",
+		"docs/starbindpage.md",
+	];
+	assert.deepEqual([...new Set(linked)].sort(), docs);
+	for (const path of docs) assert.ok(existsSync(new URL(path, root)), path);
+	assert.ok(pkg.files.includes("docs"));
+});
+
 test("the main entry exports the three integrations only: parser and codegen are internal", async () => {
 	assert.deepEqual(Object.keys(await import("../src/index.ts")).sort(), [
 		"default",
