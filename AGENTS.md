@@ -23,7 +23,7 @@ What Astro, Vite and Node do is called, not written again: starbind runs and ren
 
 ## Layout
 
-The repository is the package. `src/` is the whole library, compiled one to one into `dist/` by `tsconfig.build.json`; every `exports` entry is a file there. The package ships `dist/`.
+The repository is the package. `src/` is the whole library, compiled one to one into `dist/` by `tsconfig.build.json`; every `exports` entry is a file there. The package ships `dist/` and `docs/`, which `README.md` links by relative paths.
 
 | Module                 | What it holds                                                                                                                                                                               | Imports from                                                                                                                                               |
 | ---------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -115,7 +115,7 @@ pnpm build    # dist/
 | `tests/references.test.ts`         | what starbindpage reports of elements that name others by an id, beside what Chromium does with the same HTML                 |
 | `tests/nesting.test.ts`            | which elements are not where they are written, beside Chromium for each tag in each other, and what starbindpage reports      |
 | `tests/starbindpage.test.ts`       | starbindpage beside starbind in Astro's commands: what it is handed, and when it reports                                      |
-| `tests/package.test.ts`            | what is published: entry points built from `src/`, and the peers                                                              |
+| `tests/package.test.ts`            | what is published: entry points built from `src/`, the docs the README links, and the peers                                   |
 | `tests/astro.test.ts`              | `astro check` of `astro-app/`, `astro sync` and `tsc` of `check-app/`, the reports of `mpa-app/`, and their pages in Chromium |
 
 ## Rules
