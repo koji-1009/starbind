@@ -26,6 +26,7 @@ const { show, items } = Astro.props;
 				tagNames: ["div"],
 				domTypes: [dom("div")],
 				isNullable: true,
+				reasons: ["expression"],
 			},
 			{
 				propName: "planType",
@@ -34,6 +35,7 @@ const { show, items } = Astro.props;
 				tagNames: ["select"],
 				domTypes: [dom("select")],
 				isNullable: false,
+				reasons: [],
 			},
 			{
 				propName: "photoCards",
@@ -42,6 +44,7 @@ const { show, items } = Astro.props;
 				tagNames: ["ul"],
 				domTypes: [dom("ul")],
 				isNullable: false,
+				reasons: [],
 			},
 			// After the value of `items.map(…)`, not known, which may be HTML that leaves markup
 			// unfinished: the browser may make an element in HTML, SVG or MathML, or none.
@@ -52,6 +55,7 @@ const { show, items } = Astro.props;
 				tagNames: ["my-el"],
 				domTypes: [dom("my-el"), dom("my-el", "svg"), dom("my-el", "mathml")],
 				isNullable: true,
+				reasons: ["unknown"],
 			},
 			{
 				propName: "literalInBraces",
@@ -60,6 +64,7 @@ const { show, items } = Astro.props;
 				tagNames: ["input"],
 				domTypes: [dom("input"), dom("input", "svg"), dom("input", "mathml")],
 				isNullable: true,
+				reasons: ["unknown"],
 			},
 		]);
 	});
@@ -265,6 +270,112 @@ const Heading = { level: "h2" } as const;
 			counted: new Map(),
 			elements: new Map(),
 		});
+	});
+});
+
+describe("why an element is nullable", () => {
+	/** The reasons of each binding, of a template whose component `<L>` is `layout`. */
+	const why = async (source: string, layout = "<main><slot /></main>") => {
+		const { bindings, diagnostics } = await parse(
+			`---\nimport L from "./L.astro";\nconst { a, items, Unread } = Astro.props;\n---\n${source}`,
+			{ "L.astro": layout },
+		);
+		expect(diagnostics, source).toEqual([]);
+		return Object.fromEntries(bindings.map((b) => [b.propName, b.reasons]));
+	};
+
+	test("what it is in may not render it: a `{…}`, a component it is passed to, the fallback of a <slot>", async () => {
+		for (const source of [
+			`{a && <p id="x"></p>}`,
+			`{a ?? <p id="x"></p>}`,
+			`{items.map(() => <p id="x"></p>)}`,
+			`{a(<p id="x"></p>) && <i></i>}`,
+			`{a && <L><p id="x"></p></L>}`,
+			`{a && (a ? <p id="x"></p> : <i id="x"></i>)}`,
+		])
+			expect(await why(source), source).toEqual({ x: ["expression"] });
+		for (const [source, layout] of [
+			[`<Unread><p id="x"></p></Unread>`],
+			[`<Astro.self><p id="x"></p></Astro.self>`],
+			[`<L><p id="x" slot={a}></p></L>`],
+			[`<L side={<p id="x"></p>} />`],
+			[`<L><p id="x"></p></L>`, `<main></main>`],
+			[`<L><p id="x"></p></L>`, `{Astro.props.a && <slot />}`],
+			[`<L><p id="x"></p></L>`, `{Astro.props.a.map(() => <slot />)}`],
+			[`<L a={a}><p id="x"></p></L>`, `{Astro.props.a && <slot />}`],
+			[
+				`<L a={a}><p id="x"></p></L>`,
+				`---\nif (Astro.props.a) return;\n---\n<slot />`,
+			],
+		] as [string, string?][])
+			expect(await why(source, layout), `${source} ${layout}`).toEqual({
+				x: ["component"],
+			});
+		for (const source of [
+			`<slot><p id="x"></p></slot>`,
+			`<slot name={a}><p id="x"></p></slot>`,
+			`<slot name={await a}><p id="x"></p></slot>`,
+		])
+			expect(await why(source), source).toEqual({ x: ["fallback"] });
+		expect(await why(`{a && <Unread><p id="x"></p></Unread>}`)).toEqual({
+			x: ["component", "expression"],
+		});
+	});
+
+	test("the frontmatter may return, beside what else may not render it", async () => {
+		const { bindings } = await parse(`---
+const { a } = Astro.props;
+if (a) return;
+---
+<p id="x"></p>{a && <p id="y"></p>}`);
+		expect(bindings.map((b) => [b.propName, b.reasons])).toEqual([
+			["x", ["return"]],
+			["y", ["return", "expression"]],
+		]);
+	});
+
+	test("the browser may not have it, though it renders: HTML before it, what a component has around it, or a spread", async () => {
+		for (const source of [
+			`{a}<p id="x"></p>`,
+			`<slot /><p id="x"></p>`,
+			// Each way the test goes renders one.
+			`{items}{a ? <p id="x"></p> : <i id="x"></i>}`,
+			`{a ? <p id="x"></p> : <>{items}<i id="x"></i></>}`,
+			`{items}<L><p id="x"></p></L>`,
+		])
+			expect(await why(source), source).toEqual({ x: ["unknown"] });
+		expect(
+			await why(
+				`<L a={a}><p id="x"></p></L>`,
+				`<title>{Astro.props.a}</title><body><slot /></body>`,
+			),
+		).toEqual({ x: ["unknown"] });
+		expect(
+			await why(`{a && <Fragment set:html="<!--" />}<p id="x"></p>`),
+		).toEqual({ x: ["unfinished"] });
+		for (const layout of [
+			`<template><slot /></template>`,
+			`<form><slot /></form>`,
+		])
+			expect(await why(`<L><form id="x"></form></L>`, layout), layout).toEqual({
+				x: ["around"],
+			});
+		expect(await why(`<L><tr id="x"></tr></L>`)).toEqual({ x: ["around"] });
+		expect(await why(`<my-el id="x" {...a}></my-el>`)).toEqual({
+			x: ["spread"],
+		});
+	});
+
+	test("an id on many elements has the reasons of each, once; one required, or a function, has none", async () => {
+		expect(
+			await why(
+				`{a && <p id="x"></p>}{a && <p id="x"></p>}<slot><p id="x"></p></slot>`,
+			),
+		).toEqual({ x: ["expression", "fallback"] });
+		expect(await why(`{a && <p id="x"></p>}<p id="x"></p>`)).toEqual({
+			x: [],
+		});
+		expect(await why(`{a && <p id={a}></p>}`)).toEqual({ a: [] });
 	});
 });
 

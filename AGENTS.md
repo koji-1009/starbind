@@ -86,7 +86,7 @@ pnpm build    # dist/
 | `tests/project.ts`                 | an Astro project in a temporary folder and its dev server, where templates run and render as the integration runs them        |
 | `tests/app.ts`                     | an Astro project that Astro's commands run in: its files, its dev server told of changes, what a test waits for               |
 | `tests/template.ts`                | what a template binds, of the one project a `parser*.test.ts` file opens                                                      |
-| `tests/parser.test.ts`             | which elements a template binds, and their ids; the names of Astro's runtime that templates call                              |
+| `tests/parser.test.ts`             | which elements a template binds, their ids, and why one is nullable; the names of Astro's runtime that templates call         |
 | `tests/parser-constants.test.ts`   | the build-time constants of a template's own code                                                                             |
 | `tests/parser-library.test.ts`     | those the standard library computes, and what it leaves to run time                                                           |
 | `tests/parser-modules.test.ts`     | those a template imports, with what Vite plugins give or change, and promises                                                 |

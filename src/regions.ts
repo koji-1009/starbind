@@ -22,11 +22,15 @@ export interface Span {
  */
 export interface Region {
 	kind: string;
+	/** For what may not render, a fork or a component: why what is in it may not (`ABSENCES`). */
 	n: number;
 	items: Item[];
 	worlds: Item[][];
-	/** For a fork: the ids every way it may go renders; for a component, those it renders. */
-	certain?: Set<string>;
+	/**
+	 * For a fork: the ids every way it may go renders; for a component, those it renders. With each,
+	 * whether the browser has its element for certain.
+	 */
+	renders?: Map<string, boolean>;
 }
 
 export type Item = Span | Region;

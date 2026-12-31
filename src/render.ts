@@ -27,7 +27,16 @@ import {
 	type Template,
 	type Test,
 } from "./instrument.ts";
-import { BARE_PARAM, hasParam, mark, SPREAD, TEXT, UNNAMED } from "./marks.ts";
+import {
+	type Absence,
+	absent,
+	BARE_PARAM,
+	hasParam,
+	mark,
+	SPREAD,
+	TEXT,
+	UNNAMED,
+} from "./marks.ts";
 import type { Dependencies, Module } from "./module.ts";
 import { Realm } from "./realm.ts";
 import type { Site } from "./source.ts";
@@ -316,7 +325,8 @@ export class Renderer {
 	 * What may render where a hole is: each of its templates, the names the functions around it
 	 * declare not known.
 	 */
-	async #maybe({ module }: Hole, scope: object, templates: Template[]) {
+	async #maybe(hole: Hole, scope: object, templates: Template[]) {
+		const { module, absence } = hole;
 		const parts = await Promise.all(
 			templates.map(async ({ node, shadowed }) => {
 				const inner = Object.create(scope);
@@ -332,7 +342,7 @@ export class Renderer {
 				return this.#renderValue(value, place);
 			}),
 		);
-		return mark("m") + parts.join("") + mark("M");
+		return absent("m", absence) + parts.join("") + mark("M");
 	}
 
 	/**
@@ -387,7 +397,7 @@ export class Renderer {
 				const body =
 					parts.length === 1
 						? parts[0]
-						: mark("f") + parts.join(mark("w")) + mark("F");
+						: absent("f", hole.absence) + parts.join(mark("w")) + mark("F");
 				return this.#html(mark("h", k) + before + body + mark("H"));
 			})();
 		},
@@ -561,7 +571,7 @@ export class Renderer {
 				// Rendered, or not.
 				return mayReturn
 					? this.runtime.render(
-							[mark("f"), mark("w") + mark("F")] as never,
+							[absent("f", "return"), mark("w") + mark("F")] as never,
 							value as never,
 						)
 					: value;
@@ -670,11 +680,15 @@ export class Renderer {
 	#external(namespace: Record<string, unknown>) {
 		const real = this.runtime;
 		if (namespace !== (real as object)) return null;
-		const maybe = (...content: unknown[]) => [mark("m"), ...content, mark("M")];
+		const maybe = (why: Absence, ...content: unknown[]) => [
+			absent("m", why),
+			...content,
+			mark("M"),
+		];
 		/** HTML not known, which may leave markup unfinished, around what may render in it. */
-		const unknownHTML = (...content: unknown[]) => [
+		const unknownHTML = (why: Absence, ...content: unknown[]) => [
 			mark("x"),
-			...maybe(...content),
+			...maybe(why, ...content),
 		];
 		return {
 			...namespace,
@@ -704,7 +718,7 @@ export class Renderer {
 					return real.renderSlot(...args);
 				// A slot of the template checked: what is passed to it is not known, and its fallback
 				// may render.
-				return unknownHTML(args[2]);
+				return unknownHTML("fallback", args[2]);
 			},
 			renderComponent: (...args: never[]) => {
 				const [result, name, component, props, given = {}] = args as unknown[];
@@ -721,7 +735,7 @@ export class Renderer {
 							n,
 							i > unnamed || i === names.length - 1
 								? slot
-								: (r: unknown) => maybe(slot(r)),
+								: (r: unknown) => maybe("component", slot(r)),
 						];
 					}),
 				);
@@ -760,6 +774,7 @@ export class Renderer {
 						isIsland
 					)
 						return unknownHTML(
+							"component",
 							...Object.values(slots).map((slot) => slot(result)),
 							...contents,
 						);
@@ -780,7 +795,7 @@ export class Renderer {
 						passed.map(({ name, place }) => [name, () => this.#html(place)]),
 					);
 					return [
-						mark("k"),
+						absent("k", "component"),
 						...passed.map(({ html }) => html),
 						...contents,
 						mark("w"),

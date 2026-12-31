@@ -23,7 +23,7 @@ import {
 	type Written,
 } from "./html.ts";
 import type { Hole } from "./instrument.ts";
-import { PARAM } from "./marks.ts";
+import { ABSENCES, type Absence, PARAM } from "./marks.ts";
 import type { Module } from "./module.ts";
 import { type Stray, strays } from "./nesting.ts";
 import type { RenderedElement } from "./page.ts";
@@ -51,16 +51,26 @@ import type { Rendered } from "./templates.ts";
 /** How many elements with an id a check has render for certain, by the id (`Occurrence.key`). */
 export type Counted = Map<string, number>;
 
+/**
+ * Why the browser may have no element of what renders, or one with another id: HTML before it that is
+ * not known, or that may leave markup unfinished; what a component has around it; or a spread.
+ */
+type Doubt = "unknown" | "unfinished" | "around" | "spread";
+
+/** Why an element is nullable. */
+export type Reason = Absence | Doubt;
+
 /** What a part of the HTML renders in: a region that may not render, forks, a `{…}`, components. */
 interface Walking {
-	maybe: boolean;
+	/** Why it may not render, of each region that may not, outermost first. */
+	maybe: Absence[];
 	/** Whether it is what `set:html` renders, which the browser reads, but which binds nothing. */
 	raw: boolean;
 	/** Whether another template writes it, in the types of this one: it binds nothing here. */
 	isOther: boolean;
 	/** Whether it is what a component whose template the types read is passed. */
 	isPassed: boolean;
-	/** The regions that render an element for certain only if its id is in their `certain`. */
+	/** The regions that render an element for certain only if their `renders` says so of its id. */
 	forks: Region[];
 	hole: number;
 	instances: number[];
@@ -84,14 +94,19 @@ export interface Occurrence {
 	domTypes: string[];
 	/** Whether a spread not known may set its id, which makes it nullable. */
 	spread: boolean;
-	maybe: boolean;
+	maybe: Absence[];
 	forks: Region[];
-	/** Whether the browser may read its tag as text: it is an element in some states only. */
-	partial: boolean;
+	/** Why the browser may read its tag as text, if it may: it is an element in some states only. */
+	partial: Set<Doubt>;
 	/** Whether it is in or after a component whose template the types read (`State.past`). */
 	past: boolean;
 	/** Whether it may not render: nullable. */
 	conditional: boolean;
+	/**
+	 * Why it is: what it is in that may not render it, or, where there is none, why the browser may
+	 * not have it. None where that is so of another element with its id, in another way a fork goes.
+	 */
+	reasons: Reason[];
 	/** The module that writes it, and where its tag starts in the source. */
 	module: Module;
 	at: number;
@@ -159,13 +174,19 @@ interface Reading extends Pick<State, "open" | "text" | "lost" | "past"> {
 }
 
 /**
- * What some items render: the states they leave the browser in, the ids of the elements they render
- * for certain, and those of them that count as rendering an id.
+ * What some items render: the states they leave the browser in, the ids of the elements they always
+ * render, each with whether the browser has one for certain, and those that count as rendering an id.
  */
 interface Walked {
 	states: State[];
-	keys: Set<string>;
+	keys: Map<string, boolean>;
 	list: Occurrence[];
+}
+
+/** Adds the ids some items render to those of others: the browser has one that either has. */
+function join(keys: Walked["keys"], more: Iterable<[string, boolean]>): void {
+	for (const [key, isSure] of more)
+		keys.set(key, isSure || keys.get(key) === true);
 }
 
 function count<T>(counts: Map<T, number>, item: T): void {
@@ -188,6 +209,9 @@ function fewest(lists: Occurrence[][]): Occurrence[] {
 		return counts.every((count) => (count.get(o.key) ?? 0) >= n);
 	});
 }
+
+/** Why what is in a region may not render. */
+const absenceIn = ({ n }: Region) => ABSENCES[n] as Absence;
 
 /** An attribute's value as written: without its quotes. */
 function unquote(text: string): string {
@@ -261,7 +285,7 @@ class Reader {
 			this.#root.items,
 			[{ open: [], text: null, tail: [], lost: false }],
 			{
-				maybe: false,
+				maybe: [],
 				raw: false,
 				isOther: false,
 				isPassed: false,
@@ -276,17 +300,29 @@ class Reader {
 		const all = [...this.#occurrences]
 			.sort(([a], [b]) => a - b)
 			.map(([, o]) => o);
-		for (const o of all)
+		for (const o of all) {
+			const renders = o.forks.map((f) =>
+				(f.renders as Walked["keys"]).get(o.key),
+			);
 			o.conditional =
 				o.spread ||
-				o.partial ||
-				o.maybe ||
-				o.forks.some((f) => !(f.certain as Set<string>).has(o.key));
+				o.partial.size > 0 ||
+				o.maybe.length > 0 ||
+				renders.some((isSure) => !isSure);
+			const absences = [
+				...o.maybe,
+				...o.forks.filter((_, i) => renders[i] === undefined).map(absenceIn),
+			];
+			o.reasons =
+				absences.length > 0
+					? absences
+					: [...(o.spread ? ["spread" as const] : []), ...o.partial];
+		}
 		return { all, list, pending: this.#pending };
 	}
 
 	#walk(items: Item[], states: State[], ctx: Walking): Walked {
-		const walked: Walked = { states, keys: new Set(), list: [] };
+		const walked: Walked = { states, keys: new Map(), list: [] };
 		for (const item of items) {
 			if (!("kind" in item)) this.#part(item, walked, ctx);
 			else if (item.kind === "x")
@@ -311,12 +347,11 @@ class Reader {
 		walked.states = this.#tokenize(item, walked.states, ctx, read);
 		for (const [e, times] of read.elements) e.isCertain &&= times >= before;
 		for (const [o, times] of read.ids) {
-			o.partial ||= times < before;
-			if (!o.spread && !o.partial) {
-				walked.keys.add(o.key);
-				if (o.params.length === 0 && !o.droppable && !o.past)
-					walked.list.push(o);
-			}
+			if (times < before) o.partial.add("unfinished");
+			const isSure = !o.spread && o.partial.size === 0;
+			join(walked.keys, [[o.key, isSure]]);
+			if (isSure && o.params.length === 0 && !o.droppable && !o.past)
+				walked.list.push(o);
 		}
 	}
 
@@ -336,10 +371,15 @@ class Reader {
 	 * what it leaves open keeps changing, and where the browser is after it the build does not
 	 * decide.
 	 */
-	#anyTimes({ items }: Region, before: State[], ctx: Walking): State[] {
+	#anyTimes(region: Region, before: State[], ctx: Walking): State[] {
+		const { items } = region;
 		const innermost = before.map((s) => s.open.at(-1)?.at);
 		const within = new Set([...ctx.within, ...innermost]);
-		const maybe = { ...ctx, maybe: true, within };
+		const maybe = {
+			...ctx,
+			maybe: [...ctx.maybe, absenceIn(region)],
+			within,
+		};
 		const passes = Math.max(...before.map((s) => s.open.length)) + 1;
 		let states = before;
 		let entering = before;
@@ -371,12 +411,15 @@ class Reader {
 		);
 		walked.states = distinct(results.flatMap((r) => r.states));
 		const [first, ...others] = results.map((r) => r.keys);
-		item.certain = new Set(
-			[...(first as Set<string>)].filter((key) =>
-				others.every((o) => o.has(key)),
-			),
+		item.renders = new Map(
+			[...(first as Walked["keys"])]
+				.filter(([key]) => others.every((o) => o.has(key)))
+				.map(([key, isSure]) => [
+					key,
+					isSure && others.every((o) => o.get(key)),
+				]),
 		);
-		for (const key of item.certain) walked.keys.add(key);
+		join(walked.keys, item.renders);
 		walked.list.push(...fewest(results.map((r) => r.list)));
 	}
 
@@ -404,8 +447,8 @@ class Reader {
 			isUnfinished(before) ? UNKNOWN : before,
 			{ ...ctx, isOther: true },
 		);
-		item.certain = keys;
-		for (const key of keys) walked.keys.add(key);
+		item.renders = keys;
+		join(walked.keys, keys);
 		const items = passed.filter(
 			(i) => !slots.includes(i) || !this.#given.get((i as Region).n)?.isPlaced,
 		);
@@ -426,7 +469,7 @@ class Reader {
 		given.isPlaced ||= walked.states.every(isInMarkup);
 		const { states, keys } = this.#walk(given.items, walked.states, given.ctx);
 		walked.states = states;
-		for (const key of keys) walked.keys.add(key);
+		join(walked.keys, keys);
 	}
 
 	/** A `{…}`, a component, a slot, or what `set:html` renders. */
@@ -438,7 +481,7 @@ class Reader {
 			instances: kind === "c" ? [...ctx.instances, n] : ctx.instances,
 		});
 		walked.states = states;
-		for (const key of keys) walked.keys.add(key);
+		join(walked.keys, keys);
 		walked.list.push(...list);
 	}
 
@@ -579,11 +622,13 @@ class Reader {
 		count(read.ids, o);
 		// In a component, the elements it has around may have the browser make none of it, or put it
 		// in no document: that is no error of this template.
-		o.partial ||=
-			now.lost ||
+		if (now.lost) o.partial.add("unknown");
+		else if (
 			templates.length > 0 ||
-			!!placed.isOther ||
-			(ctx.isPassed && placed.droppable && !/^(form|select)$/.test(placed.tag));
+			placed.isOther ||
+			(ctx.isPassed && placed.droppable && !/^(form|select)$/.test(placed.tag))
+		)
+			o.partial.add("around");
 		o.past ||= ctx.isPassed || !!now.past;
 		o.droppable ||= placed.droppable;
 		o.refusedIn ??= placed.refusedIn;
@@ -794,9 +839,10 @@ class Reader {
 			spread: marks.some((m) => m.kind === "s"),
 			maybe: ctx.maybe,
 			forks: ctx.forks,
-			partial: false,
+			partial: new Set(),
 			past: false,
 			conditional: false,
+			reasons: [],
 			module,
 			at,
 			lines,
@@ -832,7 +878,7 @@ class Reader {
 			mayHaveMore: this.#mayHaveMore(marks),
 			isInForm: true,
 			template: undefined,
-			isCertain: !ctx.maybe && ctx.forks.length === 0,
+			isCertain: ctx.maybe.length === 0 && ctx.forks.length === 0,
 			isRaw: ctx.raw,
 			stray: null,
 			ended: null,

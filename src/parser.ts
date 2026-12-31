@@ -10,6 +10,7 @@ import {
 	type Found,
 	type FoundElements,
 	type Occurrence,
+	type Reason,
 	read,
 	strayOf,
 } from "./elements.ts";
@@ -33,6 +34,8 @@ export interface ElementBinding {
 	tagNames: string[];
 	domTypes: string[];
 	isNullable: boolean;
+	/** Why an element known at build time is nullable; none for one required, or a function. */
+	reasons: Reason[];
 }
 
 export interface BindingDiagnostic {
@@ -239,6 +242,7 @@ export function parseAstroBindings(
 		if (!binding.tagNames.includes(o.tagName)) binding.tagNames.push(o.tagName);
 		for (const domType of o.domTypes)
 			if (!binding.domTypes.includes(domType)) binding.domTypes.push(domType);
+		binding.reasons.push(...o.reasons);
 	};
 
 	const bindings = new Map<
@@ -258,6 +262,7 @@ export function parseAstroBindings(
 					domTypes: [...o.domTypes],
 					// A function may be passed values no element's id is made of.
 					isNullable: o.conditional || o.params.length > 0,
+					reasons: [...o.reasons],
 				},
 				first: o,
 				elements: [o.at],
@@ -293,7 +298,13 @@ export function parseAstroBindings(
 		);
 
 	return {
-		bindings: [...bindings.values()].map((m) => m.binding),
+		bindings: [...bindings.values()].map(({ binding }) => ({
+			...binding,
+			reasons:
+				binding.isNullable && binding.params.length === 0
+					? [...new Set(binding.reasons)]
+					: [],
+		})),
 		diagnostics: [...errors.values()],
 		counted: countedIn(list),
 		elements: new Map(
