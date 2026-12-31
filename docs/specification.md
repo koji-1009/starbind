@@ -82,6 +82,17 @@ Ids, as the browser reads them, become camelCase identifiers:
   - in a component's props (`<Layout sidebar={<nav id="side-nav" />} />`), also in an array or an object there (`<Tabs items={[{ label: "A", content: <p id="panel" /> }]} />`), which the component renders where and if it chooses;
   - in a `<slot>`'s fallback content;
   - after unknown HTML ([Unknown HTML](#unknown-html)).
+- **Reasons.** The doc comment of a nullable reference, in the declaration, says why it is: `(nullable: …)`, with each reason once, separated by `;`. For an id on many elements, they are the reasons of all of them. An element has those of the first group that hold for it, or, where none does, those of the second:
+  - what it is in may not render it:
+    - ``in a `{…}` that may not render it``;
+    - `passed to a component that may not render it`: among its children or in its props;
+    - `` in the fallback of a `<slot>` ``;
+    - `the frontmatter may return` ([A frontmatter `return`](#a-frontmatter-return));
+  - it renders, but the browser may have no element of it, or one with another id:
+    - `after unknown HTML`, in the template or in the component it is passed to;
+    - `after HTML that may leave markup unfinished`: HTML that is known, but renders only one way a test goes (`{a && <Fragment set:html="<!--" />}`);
+    - `where a component's HTML may keep it out of the document`: in a `<template>`, or where the browser makes none of it ([Components in the types](#components-in-the-types));
+    - `` a spread may set another `id` ``.
 - **Live getters.** An element rendered after `bind` is found on access, and no reference to a removed one is kept.
 - **Functions** (looked up on each call; `T | null`): an id set at run time ([Ids set at run time](#ids-set-at-run-time)).
 
