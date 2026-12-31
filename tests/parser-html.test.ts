@@ -171,7 +171,10 @@ const { esc, items } = Astro.props;
 ${frontmatter}
 ---
 ${source}<button id="after"></button>`,
-			{ "json.ts": "export default { stringify: (d) => d };" },
+			{
+				"json.ts": `export default { stringify: (d) => d };
+export const scriptJson = (d) => d;`,
+			},
 		);
 		expect(parsed.diagnostics, source).toEqual([]);
 		return parsed.bindings.map((b) => [b.propName, b.domTypes, b.isNullable]);
@@ -207,6 +210,32 @@ ${source}<button id="after"></button>`,
 			`<Fragment set:html={${SAFE}} />`,
 		])
 			expect(await following("", source), source).toEqual(REQUIRED);
+	});
+
+	test("is text where `scriptJson` of starbind/json writes it, by the name it is imported as", async () => {
+		const IMPORT = 'import { scriptJson } from "starbind/json";';
+		for (const [frontmatter, json] of [
+			[IMPORT, "scriptJson(d)"],
+			[IMPORT, "(scriptJson(await esc(d)) as string)"],
+			[IMPORT, 'scriptJson("</script>")'],
+			[`${IMPORT}\nconst json = scriptJson(d);`, "json"],
+			['import { scriptJson as write } from "starbind/json";', "write(d)"],
+		] as const)
+			expect(await following(frontmatter, script(json)), json).toEqual(
+				REQUIRED,
+			);
+		for (const [frontmatter, source] of [
+			['import { scriptJson } from "./json.ts";', script("scriptJson(d)")],
+			["const scriptJson = esc;", script("scriptJson(d)")],
+			["", script("esc(d)")],
+			[IMPORT, `{items.map((scriptJson) => ${script("scriptJson(d)")})}`],
+			[IMPORT, script('scriptJson(d).replaceAll("u", "<")')],
+			[`${IMPORT}\nconst write = scriptJson;`, script("write(d)")],
+		] as const)
+			expect(
+				await following(frontmatter, source),
+				`${frontmatter} ${source}`,
+			).toEqual(NULLABLE);
 	});
 
 	test("is unknown HTML where one may be", async () => {

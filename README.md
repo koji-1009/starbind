@@ -77,6 +77,7 @@ The data a script needs from the server goes through the template too: write it 
 ```astro
 ---
 // src/components/PriceTable.astro
+import { scriptJson } from "starbind/json";
 import type { Price } from "../prices"; // { name: string; price: number }
 
 interface Props {
@@ -84,7 +85,7 @@ interface Props {
 }
 const { prices } = Astro.props;
 ---
-<script type="application/json" id="prices" set:html={JSON.stringify(prices).replaceAll("<", "\\u003c")} />
+<script type="application/json" id="prices" set:html={scriptJson(prices)} />
 <output id="total"></output>
 
 <script>
@@ -97,7 +98,7 @@ const { prices } = Astro.props;
 </script>
 ```
 
-The `.replaceAll` keeps a `</script>` in the data from ending the element ([JSON in a script](https://github.com/koji-1009/starbind/blob/main/docs/guide.md#json-in-a-script)).
+`scriptJson` is `JSON.stringify` with every `<` escaped, which keeps a `</script>` in the data from ending the element ([JSON in a script](https://github.com/koji-1009/starbind/blob/main/docs/guide.md#json-in-a-script)).
 
 TypeScript does not compare the two ends: `JSON.parse` returns `any`. A second integration, `starbinddata()`, does. It reports data that is read as another type than the template writes, or as `any`, values that JSON loses (a `Map`) or turns into others (a `Date`), JSON that may end its `<script>`, and data in `data-…` attributes and `define:vars`. It reports only what is certain, and each kind can be turned off.
 
@@ -158,7 +159,7 @@ With either, `astro build` and `astro sync` fail where it finds an error, and `a
 
 ## What ships to the browser
 
-Only the generated modules: each is its `bind`, which imports nothing. Templates are read at build time, with your app's own Astro, Vite and compiler, and none of it is bundled. starbind has no dependencies of its own.
+Only the generated modules: each is its `bind`, which imports nothing. `scriptJson` runs on the server, in the template that calls it. Templates are read at build time, with your app's own Astro, Vite and compiler, and none of it is bundled. starbind has no dependencies of its own.
 
 ## Requirements
 

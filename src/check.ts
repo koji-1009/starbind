@@ -13,7 +13,10 @@ export interface WrittenData {
 	names: string[];
 	/** The line of its expression, from 1. */
 	line: number;
-	/** Where its `JSON.stringify(` starts in the source; null with a second argument. */
+	/**
+	 * Where its `JSON.stringify(`, or its call of `scriptJson`, starts in the source; null with a
+	 * second argument.
+	 */
 	call: number | null;
 	/** Whether what renders may end the `<script>`. */
 	breaks: boolean;
