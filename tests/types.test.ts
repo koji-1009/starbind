@@ -5,7 +5,7 @@ import { mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { afterAll, describe, expect, test } from "vitest";
 import { openTypes, type TypeScript, typescriptOf } from "../src/types.ts";
-import { project } from "./project.ts";
+import { project, SCRIPT_JSON } from "./project.ts";
 
 const astro = await project();
 afterAll(() => astro.close());
@@ -22,7 +22,10 @@ async function reports(files: Record<string, string>) {
 		JSON.stringify({
 			extends: "astro/tsconfigs/strict",
 			include: ["."],
-			compilerOptions: { types: ["astro/client"] },
+			compilerOptions: {
+				types: ["astro/client"],
+				paths: { "starbind/json": [SCRIPT_JSON] },
+			},
 			contentMappers: [
 				{ package: "@astrojs/ts-content-mapper", extensions: [".astro"] },
 			],
@@ -66,7 +69,7 @@ const each = (names: string[], messages: string[]) =>
 
 describe("JSON that may end the <script> it is written in", () => {
 	const MAY_END =
-		'the data may end the <script> it is written in: add .replaceAll("<", "\\\\u003c") to the JSON.';
+		"the data may end the <script> it is written in: write it with scriptJson(…) of starbind/json.";
 	const TYPES = `class Name { toJSON() { return "a" as string; } }
 class Count { name = "a"; toJSON() { return 1; } }
 enum Level { Low, High = "high" }`;
@@ -836,6 +839,42 @@ const data: ${given} = JSON.parse(bind(document).data.text);
 			nested: [
 				"the template writes { [k: string]: { [k: string]: string; }; }, not Record<string, Record<string, number>>.",
 			],
+		});
+	});
+
+	test("is reported of what scriptJson writes, as of JSON.stringify", async () => {
+		const template = (type: string, code: string) => `---
+import { scriptJson, scriptJson as write } from "starbind/json";
+const data = null as unknown as ${type};
+const text = scriptJson(data);
+---
+<script type="application/json" id="data" set:html={${code}} />
+<script>
+import { bind } from "starbind:NAME";
+const data: { s: string; } = JSON.parse(bind(document).data.text);
+</script>`;
+		const OTHER = "the template writes { n: number; }, not { s: string; }.";
+		expect(
+			await messagesOf(
+				named({
+					same: template("{ s: string }", "scriptJson(data)"),
+					other: template("{ n: number }", "scriptJson(data)"),
+					renamed: template("{ n: number }", "write(data)"),
+					constant: template("{ n: number }", "text"),
+					replaced: template(
+						"{ n: number }",
+						'scriptJson(data).replaceAll("&", "")',
+					),
+					lost: template("{ s: Set<string> }", "scriptJson(data)"),
+				}),
+			),
+		).toEqual({
+			same: [],
+			other: [OTHER],
+			renamed: [OTHER],
+			constant: [OTHER],
+			replaced: [OTHER],
+			lost: ['"s" is a Set, which JSON writes as {}.'],
 		});
 	});
 

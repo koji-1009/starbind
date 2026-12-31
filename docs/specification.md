@@ -138,12 +138,15 @@ These are nullable and typed in each namespace, as after any unknown HTML:
 
 ### JSON
 
-`set:html={JSON.stringify(value).replaceAll("<", "\\u003c")}` renders text whatever `value` is, like the text above: what follows it is as if the text were written, and after markup [left unfinished](#markup-left-unfinished), which it may finish, it is unknown HTML. It is so where the expression is `JSON.stringify(…)` with one or more `.replace(…)` or `.replaceAll(…)` after it, and they leave no `<`:
+`set:html={scriptJson(value)}`, with the `scriptJson` of `starbind/json`, renders text whatever `value` is, like the text above: what follows it is as if the text were written, and after markup [left unfinished](#markup-left-unfinished), which it may finish, it is unknown HTML. `scriptJson(value)` is `JSON.stringify(value).replaceAll("<", "\\u003c")`, and is known by the import of the frontmatter that declares its name: `import { scriptJson } from "starbind/json"`, or `{ scriptJson as write }`. One imported from another module, which exports it again, or called through a namespace (`import * as json`) or a `const` (`const write = scriptJson;`) is a function like any other.
+
+So does `JSON.stringify(…)` with one or more `.replace(…)` or `.replaceAll(…)` after it, where they leave no `<`:
 
 - One of them replaces each `<`: `.replaceAll("<", …)`, or `.replace` or `.replaceAll` of a regular expression with the flag `g`, without `y` or `v`, whose pattern is `<`, `\x3c`, `\u003c`, or one class that matches it (`/[<>&]/g`).
 - Neither what it writes nor what one after it writes has a `<`. `` $` ``, `$&` and `$'` write a part of the JSON, which may have one.
 - The arguments of each are a string or a regular expression, then a string, written as literals.
-- `( )`, `as`, `satisfies`, `!` and `<T>` change nothing. A name is followed to what it is written as where it is a `const` the frontmatter declares at its top as a name alone, and no function around the expression declares it. `JSON` is JavaScript's own, not a name the frontmatter or such a function declares.
+
+In both, a `.replace(…)` or `.replaceAll(…)` after it that writes a `<` may put one back, and `( )`, `as`, `satisfies`, `!` and `<T>` change nothing. A name is followed to what it is written as where it is a `const` the frontmatter declares at its top as a name alone, and no function around the expression declares it. `JSON` is JavaScript's own, not a name the frontmatter or such a function declares, and `scriptJson` is the imported one, not a name such a function declares.
 
 Any other `set:html` whose value is not known renders unknown HTML: `JSON.stringify(value)` alone, one that replaces only the first `<` (`.replace("<", …)`) or only `</`, and what a function the source declares returns. The value of the expression is not known all the same: in `{JSON.stringify(value).length > 2 ? a : b}`, either may render.
 

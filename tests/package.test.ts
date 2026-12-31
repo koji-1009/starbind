@@ -36,6 +36,13 @@ test("the main entry exports the three integrations only: parser and codegen are
 	]);
 });
 
+test("starbind/json exports scriptJson only, and imports nothing", async () => {
+	assert.equal(pkg.exports["./json"], "./dist/script-json.js");
+	const source = new URL("src/script-json.ts", root);
+	assert.deepEqual(Object.keys(await import(source.href)), ["scriptJson"]);
+	assert.doesNotMatch(readFileSync(source, "utf8"), /^import /m);
+});
+
 test("the package depends on Astro as a peer, as the README states", () => {
 	assert.equal(pkg.peerDependencies.astro, "^7.5.0");
 	assert.equal(pkg.dependencies, undefined);

@@ -41,7 +41,7 @@ export interface Module {
 	template: Record<"JSXOpeningElement" | "JSXAttribute", Node[]> | null;
 	/**
 	 * The names an `.astro` source's frontmatter declares at its top: what a `const` that is a name
-	 * alone is written as; null for any other.
+	 * alone is written as; the declaration that imports an imported one; null for any other.
 	 */
 	constants: Map<string, Node | null>;
 	/** For an `.astro` source: the code Astro's compile wrote, and where it is in the source. */
@@ -218,12 +218,16 @@ function constantsOf(
 ): Module["constants"] {
 	const imported = statements
 		.filter((s) => s.type === "ImportDeclaration")
-		.flatMap((s) => s.specifiers as Node[])
-		.map((s) => (s.local as Node).name as string);
+		.flatMap((s) =>
+			(s.specifiers as Node[]).map(
+				({ local }) => [(local as Node).name as string, s] as const,
+			),
+		);
 	const declared = declaredIn(statements).map(({ node }) => node);
 	const names = declared.flatMap((node) => declaredNames(dependencies, node));
 	return new Map<string, Node | null>([
-		...[...imported, ...names].map((name) => [name, null] as const),
+		...imported,
+		...names.map((name) => [name, null] as const),
 		...declared
 			.filter((node) => node.kind === "const")
 			.flatMap((node) => node.declarations as Node[])

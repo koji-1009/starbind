@@ -76,6 +76,26 @@ const text = JSON.stringify(Astro.props.prices);
 		]);
 	});
 
+	test("may be made by `scriptJson`, by the name it is imported as: it ends no script", async () => {
+		const source = `---
+import { scriptJson as write } from "starbind/json";
+const { a, args } = Astro.props;
+const text = write(a);
+---
+<script type="application/json" set:html={text} />
+<script type="application/json" set:html={write("</script>")} />
+<script type="application/json" set:html={write(...args)} />
+<p data-a={write(a)}></p>`;
+		expect(await dataOf(source, ["line", "call", "breaks"])).toEqual([
+			{ line: 6, call: at(source, "write(a);"), breaks: false },
+			{ line: 7, call: at(source, 'write("'), breaks: false },
+			{ line: 8, call: null, breaks: false },
+		]);
+		expect((await astro.written(source)).attributes).toEqual([
+			{ attribute: "data-a", line: 9 },
+		]);
+	});
+
 	test("is not one a function around it declares, by the name of a `const` or as `JSON`", async () => {
 		expect(
 			await dataOf(

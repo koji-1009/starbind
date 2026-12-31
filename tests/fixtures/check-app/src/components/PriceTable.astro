@@ -1,4 +1,6 @@
 ---
+import { scriptJson } from "starbind/json";
+
 interface Props {
 	prices: { name: string; price: number; since: Date; note?: string }[];
 }
@@ -9,7 +11,7 @@ const { prices } = Astro.props;
 <script
 	type="application/json"
 	id="prices"
-	set:html={JSON.stringify(prices).replaceAll("<", "\\u003c")}
+	set:html={scriptJson(prices)}
 />
 <output id="total"></output>
 <ul id="names"></ul>

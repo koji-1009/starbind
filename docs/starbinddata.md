@@ -80,7 +80,7 @@ The types are those of the project of the `tsconfig.json` at Astro's root, as `t
 
 ### JSON that ends its script
 
-- `the data may end the <script> it is written in: add .replaceAll("<", "\\u003c") to the JSON.` An error, for a `<script set:html={JSON.stringify(data)} />` of any `type`, where some value of `data`'s type has a string with `</script>` in it, or `<!-- <script>`, after which the browser takes the script's own end tag for text. Written as `JSON.stringify(data).replaceAll("<", "\\u003c")`, the data is read the same, and [the elements after it stay required](guide.md#json-in-a-script).
+- `the data may end the <script> it is written in: write it with scriptJson(…) of starbind/json.` An error, for a `<script set:html={JSON.stringify(data)} />` of any `type`, where some value of `data`'s type has a string with `</script>` in it, or `<!-- <script>`, after which the browser takes the script's own end tag for text. Written as `scriptJson(data)`, or `JSON.stringify(data).replaceAll("<", "\\u003c")`, the data is read the same, and [the elements after it stay required](guide.md#json-in-a-script).
 
 A string is any that may hold a `<`: `string`, `any`, `unknown`, a literal type or a property's name with a `<`, and a key of `Record<string, T>`. Numbers, booleans, a `Date`, and literal types without a `<` have none. Where the text is a [build-time constant](guide.md#build-time-constants), it is reported only if that text does end the script.
 
@@ -113,7 +113,7 @@ const prices: Price[] = JSON.parse(bind(document).prices.text);
 
 ## Which data is compared
 
-What a template writes in the `set:html` of a `<script>`, as [JSON](specification.md#json) or without the `.replace`s, is compared with the type a script gives it.
+What a template writes in the `set:html` of a `<script>`, as [JSON](specification.md#json), by `scriptJson` or `JSON.stringify`, or without the `.replace`s, is compared with the type a script gives it.
 
 Not compared:
 

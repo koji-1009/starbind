@@ -43,6 +43,11 @@ import {
 
 const modules = fileURLToPath(new URL("../node_modules", import.meta.url));
 
+/** The module an app imports as `starbind/json`, which the projects do not have installed. */
+export const SCRIPT_JSON = fileURLToPath(
+	new URL("../src/script-json.ts", import.meta.url),
+);
+
 // As a dev server starts, Astro asks npm for its last version, and writes that it did in the
 // project's folder: maybe once the test has removed it.
 process.env.ASTRO_DISABLE_UPDATE_CHECK = "true";
@@ -218,6 +223,7 @@ export async function project(
 						updateConfig({
 							vite: {
 								plugins: [compiledTemplates(compiled), astroEnvironment()],
+								resolve: { alias: { "starbind/json": SCRIPT_JSON } },
 							},
 						});
 					},

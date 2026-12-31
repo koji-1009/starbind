@@ -58,14 +58,21 @@ Where the layout renders unknown HTML before its `<slot>`, the element is nullab
 
 #### JSON in a script
 
-JSON that a template writes for its script may hold any text, `</script>` included, which would end the `<script>` it is in. Replace every `<` in it, and the elements after it stay required:
+JSON that a template writes for its script may hold any text, `</script>` included, which would end the `<script>` it is in. Write it with `scriptJson`, and the elements after it stay required:
 
 ```astro
-<script type="application/json" id="prices" set:html={JSON.stringify(prices).replaceAll("<", "\\u003c")} />
+---
+import { scriptJson } from "starbind/json";
+
+const { prices } = Astro.props;
+---
+<script type="application/json" id="prices" set:html={scriptJson(prices)} />
 <output id="total"></output> <!-- ui.total: HTMLOutputElement -->
 ```
 
-`JSON.parse` reads `\u003c` as `<`. starbind reads the `JSON.stringify(…)` and the `.replaceAll("<", …)` or `.replace(/</g, …)` as they are written, in the `set:html` or in a `const` of the frontmatter. What a function of your own returns is still unknown HTML ([the exact rules](specification.md#json)).
+`scriptJson(value)` returns `JSON.stringify(value)` with every `<` written as `\u003c`, which `JSON.parse` reads as `<`. It throws on a value that has no JSON, such as `undefined`.
+
+`JSON.stringify(prices).replaceAll("<", "\\u003c")`, written out, is read the same, also with `.replace(/</g, …)`. starbind reads either in the `set:html` or in a `const` of the frontmatter. What a function of your own returns is still unknown HTML ([the exact rules](specification.md#json)).
 
 ### Conditions decided at build time
 

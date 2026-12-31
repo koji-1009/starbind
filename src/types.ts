@@ -9,7 +9,6 @@ import type {
 	CallExpression,
 	Expression,
 	Node,
-	PropertyAccessExpression,
 	SourceFile,
 } from "typescript/ast";
 import type { API, Project, Snapshot, Type } from "typescript/sync";
@@ -135,7 +134,7 @@ export function openTypes(
 const nameOf = ({ path }: Part) => (path === "" ? "the data" : `"${path}"`);
 
 const MAY_END =
-	'the data may end the <script> it is written in: add .replaceAll("<", "\\\\u003c") to the JSON.';
+	"the data may end the <script> it is written in: write it with scriptJson(…) of starbind/json.";
 const IS_ANY =
 	"the data is read as any, which no change is checked against: give it the type of what the template writes.";
 const lostMessage = (part: Part) =>
@@ -155,7 +154,7 @@ function compared(
 	/** The root, as TypeScript names a folder. */
 	const folder = path.resolve(root).replaceAll("\\", "/");
 	const types = jsonTypes(sync, project);
-	const { callsOf, positionOf, textOf, refOf, givenOf } = reading(
+	const { writesOf, parsesOf, positionOf, textOf, refOf, givenOf } = reading(
 		typescript,
 		project,
 	);
@@ -168,12 +167,7 @@ function compared(
 	for (const { module, file, name, data } of written) {
 		const source = program.getSourceFile(file);
 		if (source === undefined) continue;
-		const calls = new Map(
-			callsOf(source, "stringify").map(([call]) => [
-				positionOf(source, call),
-				call,
-			]),
-		);
+		const calls = writesOf(source);
 		for (const { names, line, call, breaks } of data) {
 			const [value] = calls.get(call ?? -1)?.arguments ?? [];
 			if (value === undefined) continue;
@@ -189,7 +183,7 @@ function compared(
 	for (const fileName of program.getSourceFileNames()) {
 		if (/\/node_modules\/|\.d\.[cm]?ts$/.test(fileName)) continue;
 		const source = program.getSourceFile(fileName) as SourceFile;
-		for (const [call, json] of callsOf(source, "parse")) {
+		for (const [call, json] of parsesOf(source)) {
 			const [text, ...others] = call.arguments;
 			if (text === undefined || others.length > 0) continue;
 			const element = textOf(text);
@@ -248,7 +242,7 @@ function compared(
 	}
 }
 
-/** What the check reads of the files' syntax trees: the calls of `JSON`, and how a script reads data. */
+/** What the check reads of the files' syntax trees: what writes JSON, and how a script reads data. */
 function reading({ ast, sync: { TypeFlags } }: TypeScript, project: Project) {
 	const { checker } = project;
 	const declarationOf = (node: Node) =>
@@ -264,31 +258,48 @@ function reading({ ast, sync: { TypeFlags } }: TypeScript, project: Project) {
 			? bare(node.expression)
 			: node;
 
-	/** The calls `JSON.<method>(…)` of a file, each with its `JSON`. */
-	function callsOf(
-		source: SourceFile,
-		method: string,
-	): [CallExpression, Node][] {
-		const calls: [CallExpression, Node][] = [];
+	/** The calls of a file, each with what it calls. */
+	function callsOf(source: SourceFile): [CallExpression, Expression][] {
+		const calls: [CallExpression, Expression][] = [];
 		const visit = (node: Node): void => {
-			const callee = ast.isCallExpression(node) ? bare(node.expression) : node;
-			const on = ast.isPropertyAccessExpression(callee)
-				? bare(callee.expression)
-				: null;
-			if (
-				ast.isCallExpression(node) &&
-				on !== null &&
-				ast.isIdentifier(on) &&
-				on.text === "JSON" &&
-				(callee as PropertyAccessExpression).name.text === method
-			)
-				calls.push([node, on]);
+			if (ast.isCallExpression(node)) calls.push([node, bare(node.expression)]);
 			node.forEachChild(visit);
 		};
-		// Most files have none.
-		if (source.text.includes("JSON")) visit(source);
+		visit(source);
 		return calls;
 	}
+
+	/** The `JSON` of a `JSON.<method>`; null for other code. */
+	function jsonOf(callee: Expression, method: string): Node | null {
+		if (!ast.isPropertyAccessExpression(callee) || callee.name.text !== method)
+			return null;
+		const on = bare(callee.expression);
+		return ast.isIdentifier(on) && on.text === "JSON" ? on : null;
+	}
+
+	/**
+	 * The calls of a file that may write JSON, by where each starts in it as it is written: of
+	 * `JSON.stringify`, and of a name, as `scriptJson` is imported by any. Which do, starbind says.
+	 */
+	const writesOf = (source: SourceFile): Map<number, CallExpression> =>
+		new Map(
+			callsOf(source)
+				.filter(
+					([, callee]) =>
+						ast.isIdentifier(callee) || jsonOf(callee, "stringify") !== null,
+				)
+				.map(([call]) => [positionOf(source, call), call]),
+		);
+
+	/** The calls `JSON.parse(…)` of a file, each with its `JSON`. */
+	const parsesOf = (source: SourceFile): [CallExpression, Node][] =>
+		// Most files have none.
+		source.text.includes("JSON")
+			? callsOf(source).flatMap(([call, callee]) => {
+					const json = jsonOf(callee, "parse");
+					return json === null ? [] : [[call, json]];
+				})
+			: [];
 
 	/** Where a node starts in the file as it is written, of which TypeScript reads another text. */
 	const positionOf = (source: SourceFile, node: Node): number => {
@@ -414,5 +425,5 @@ function reading({ ast, sync: { TypeFlags } }: TypeScript, project: Project) {
 		// In an async function, what is returned may be a promise of it too.
 		return type === undefined ? null : (checker.getAwaitedType(type) ?? type);
 	}
-	return { callsOf, positionOf, textOf, refOf, givenOf };
+	return { writesOf, parsesOf, positionOf, textOf, refOf, givenOf };
 }

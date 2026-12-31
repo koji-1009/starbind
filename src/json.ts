@@ -1,5 +1,6 @@
-// `JSON.stringify(…)` and the `.replace`s after it, as the source writes them → whether its text
-// may end the `<script>` it is written in (docs/specification.md, "Unknown HTML").
+// `JSON.stringify(…)`, or the `scriptJson(…)` of starbind/json, and the `.replace`s after it, as the
+// source writes them → whether its text may end the `<script>` it is written in
+// (docs/specification.md, "JSON").
 
 import { type Node, strip } from "./ast.ts";
 import { endsScript } from "./html.ts";
@@ -13,7 +14,7 @@ export type Json = "safe" | "unsafe" | "unknown";
 /** JSON as the source writes it. */
 export interface JsonExpression {
 	json: Json;
-	/** The call of `JSON.stringify`. */
+	/** The call of `JSON.stringify`, or of `scriptJson`. */
 	call: Node;
 }
 
@@ -39,6 +40,23 @@ interface Replace {
 	/** Whether what it writes has one. */
 	writes: boolean;
 }
+
+/** What `scriptJson` does to the JSON (src/script-json.ts). */
+const ESCAPE: Replace = {
+	apply: (json) => json.replaceAll("<", "\\u003c"),
+	removes: true,
+	writes: false,
+};
+
+/** Whether a name is that of `scriptJson`, by the declaration that imports it, if one does. */
+const isScriptJson = (name: string, declaration: Node | null | undefined) =>
+	declaration?.type === "ImportDeclaration" &&
+	(declaration.source as Node).value === "starbind/json" &&
+	(declaration.specifiers as Node[]).some(
+		({ local, imported }) =>
+			(local as Node).name === name &&
+			(imported as Node | undefined)?.name === "scriptJson",
+	);
 
 /** Reads a call's `.replace` or `.replaceAll`; null where its arguments are not literals. */
 function replaceOf(name: string, args: Node[]): Replace | null {
@@ -68,9 +86,10 @@ function replaceOf(name: string, args: Node[]): Replace | null {
 }
 
 /**
- * Reads an expression of a template as JSON: `JSON.stringify(…)`, maybe with `.replace`s after it,
- * also through the name of a `const` of the frontmatter; null for any other. `constants`: what the
- * frontmatter declares (`Module`); `shadowed`: the names the functions around the expression do.
+ * Reads an expression of a template as JSON: `JSON.stringify(…)` or `scriptJson(…)`, maybe with
+ * `.replace`s after it, also through the name of a `const` of the frontmatter; null for any other.
+ * `constants`: what the frontmatter declares (`Module`); `shadowed`: the names the functions around
+ * the expression do.
  */
 export function jsonOf(
 	expression: Node,
@@ -80,12 +99,14 @@ export function jsonOf(
 	const replaces: (Replace | null)[] = [];
 	const seen = new Set<string>();
 	let node = strip(expression);
+	/** What a name is declared as; undefined where nothing declares it. */
+	const declared = (name: string) =>
+		// The frontmatter's code is in none of those functions.
+		seen.size === 0 && shadowed.includes(name) ? null : constants.get(name);
 	for (;;) {
 		if (node.type === "Identifier") {
 			const name = node.name as string;
-			// The frontmatter's code is in none of those functions.
-			const value =
-				seen.size === 0 && shadowed.includes(name) ? null : constants.get(name);
+			const value = declared(name);
 			// `const a = b; const b = a;`
 			if (!value || seen.has(name)) return null;
 			seen.add(name);
@@ -94,18 +115,19 @@ export function jsonOf(
 		}
 		const callee =
 			node.type === "CallExpression" ? strip(node.callee as Node) : null;
+		if (callee?.type === "Identifier") {
+			const name = callee.name as string;
+			if (!isScriptJson(name, declared(name))) return null;
+			replaces.unshift(ESCAPE);
+			return { json: judge(replaces), call: node };
+		}
 		if (callee?.type !== "MemberExpression" || callee.computed) return null;
 		const on = strip(callee.object as Node);
 		const name = (callee.property as Node).name as string;
-		if (
-			name === "stringify" &&
-			on.type === "Identifier" &&
-			on.name === "JSON"
-		) {
-			const isOwn =
-				constants.has("JSON") || (seen.size === 0 && shadowed.includes("JSON"));
-			return isOwn ? null : { json: judge(replaces), call: node };
-		}
+		if (name === "stringify" && on.type === "Identifier" && on.name === "JSON")
+			return declared("JSON") === undefined
+				? { json: judge(replaces), call: node }
+				: null;
 		if (name !== "replace" && name !== "replaceAll") return null;
 		replaces.unshift(replaceOf(name, node.arguments as Node[]));
 		node = on;
